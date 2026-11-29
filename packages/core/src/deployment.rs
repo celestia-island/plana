@@ -41,6 +41,10 @@ pub const CONFIG_ENV: &str = "PLANA_CONFIG";
 pub const KEYS: &[(&str, &str)] = &[
     ("plana.agent_stale_days", "AGENT_STALE_DAYS"),
     (
+        "plana.archived_conversation_retention_days",
+        "ARCHIVED_CONVERSATION_RETENTION_DAYS",
+    ),
+    (
         "plana.archived_message_retention_days",
         "ARCHIVED_MESSAGE_RETENTION_DAYS",
     ),
@@ -165,6 +169,17 @@ pub fn store() -> Option<&'static ConfigStore> {
 #[must_use]
 pub(crate) fn value(key: &str) -> Option<String> {
     store()?.plain(key)
+}
+
+/// Whether `key` is one this crate declares.
+///
+/// A `lookup(..)` call for a key that is not declared here would be silently
+/// unconfigurable — the file would reject the name as unknown while the old
+/// environment variable no longer serves it. `every_lookup_key_is_declared`
+/// pins that.
+#[must_use]
+pub fn is_declared(key: &str) -> bool {
+    KEYS.iter().any(|(declared, _)| *declared == key)
 }
 
 /// The key for an environment name, for callers that kept the old constant.

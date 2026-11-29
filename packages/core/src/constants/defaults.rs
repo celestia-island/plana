@@ -375,3 +375,58 @@ mod deployment_seam_tests {
         assert_eq!(tuning.retry_max_count, 3);
     }
 }
+
+#[cfg(test)]
+mod key_table_tests {
+    use super::*;
+
+    /// Every key the structs ask for must be declared.
+    ///
+    /// Review R3's S1: the first key table was generated from a single-line
+    /// regex, so thirteen names that rustfmt had wrapped onto their own line
+    /// were absent — unconfigurable through the file, silently ignored through
+    /// the environment. This walks the REAL lookups of both structs and
+    /// demands each key be declared. MUT:key-missing-from-table.
+    #[test]
+    fn every_lookup_key_is_declared() {
+        use std::cell::RefCell;
+        let asked: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        let lookup = |key: &str| -> Option<String> {
+            asked.borrow_mut().push(key.to_string());
+            None
+        };
+        let _ = RuntimeTuningConfig::from_lookup(&lookup);
+        let _ = StorageLifecycleConfig::from_lookup(&lookup);
+
+        let asked = asked.into_inner();
+        assert!(!asked.is_empty(), "the structs must ask for keys");
+        let undeclared: Vec<&String> = asked
+            .iter()
+            .filter(|key| !crate::deployment::is_declared(key))
+            .collect();
+        assert!(
+            undeclared.is_empty(),
+            "these keys are read but not declared, so the file cannot set them: {undeclared:?}"
+        );
+    }
+
+    /// And the reverse: a declared key that nothing reads is dead weight.
+    #[test]
+    fn every_declared_key_is_read() {
+        use std::cell::RefCell;
+        let asked: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        let lookup = |key: &str| -> Option<String> {
+            asked.borrow_mut().push(key.to_string());
+            None
+        };
+        let _ = RuntimeTuningConfig::from_lookup(&lookup);
+        let _ = StorageLifecycleConfig::from_lookup(&lookup);
+        let asked = asked.into_inner();
+        for (key, _) in crate::deployment::KEYS {
+            assert!(
+                asked.iter().any(|used| used == key),
+                "{key} is declared but no struct reads it"
+            );
+        }
+    }
+}
