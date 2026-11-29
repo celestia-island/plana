@@ -4,7 +4,13 @@ export type PolemosDeviceInfo = { node_id: string, name: string, address: string
 
 export type PolemosDeviceListParams = { devices: Array<PolemosDeviceInfo>, };
 
-export type RegisterPolemosDeviceResponseParams = { success: boolean, error?: string, device?: PolemosDeviceInfo, };
+export type RegisterPolemosDeviceResponseParams = { success: boolean, error?: string, device?: PolemosDeviceInfo, 
+/**
+ * The minted per-node credential, in clear, exactly once — on the reply to
+ * the operator's approval only. Mirrors the wire field of the same name;
+ * absent everywhere else.
+ */
+registration_secret?: string, };
 
 export type SwitchWorkspaceResponseParams = { success: boolean, workspace_id: string, error?: string, };
 
