@@ -4,11 +4,15 @@ name = "plana-state-sync"
 # re-exported error-code surface is breaking-answered on this line — the
 # 0.3.0 bump answered the SwarmCursorProjection variant, 0.4.0 answers the
 # DependencyDown variant, 0.5.0 answers the AgentBusy / BudgetExhausted
-# variants added to the re-exported plana-core enum. 0.8.2 is a PATCH on
-# purpose: it only adds an optional field to an existing reply variant, so
-# every 0.8.x consumer keeps compiling and keeps behaving as before (the same
-# judgement #399 made for `extra_sources`, which did not even bump this line).
-version = "0.8.2"
+# variants added to the re-exported plana-core enum. 0.9.0 answers the
+# `registration_secret` field added to RegisterPolemosDeviceResponse: an
+# additive field on an ENUM VARIANT is source-breaking for an exhaustive
+# literal (`E0063` — a struct would have been saved by `..Default::default()`,
+# a variant is not), and the release wave's own semver gate agrees:
+# `cargo-semver-checks` reports `enum_struct_variant_field_added` and refuses
+# anything smaller than the 0.x equivalent of a major bump. The first attempt
+# at 0.8.2 was rejected by exactly that gate.
+version = "0.9.0"
 edition.workspace = true
 rust-version.workspace = true
 publish = true
