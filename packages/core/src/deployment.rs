@@ -168,6 +168,16 @@ pub fn store() -> Option<&'static ConfigStore> {
 /// or the key is unset — both mean "use the built-in default").
 #[must_use]
 pub(crate) fn value(key: &str) -> Option<String> {
+    // R4's residual: the two-way guards walk the `from_lookup` closures, so a
+    // future struct calling `value()` directly for an undeclared key would
+    // slip past them. This turns that into a loud failure in the builds where
+    // a developer would notice (tests and debug runs), which is the only place
+    // a new call site gets written.
+    debug_assert!(
+        is_declared(key),
+        "{key} is read from the deployment store but not declared in KEYS: the file would \
+         reject it as unknown and the old environment variable no longer serves it"
+    );
     store()?.plain(key)
 }
 
@@ -269,6 +279,15 @@ mod tests {
                 .load()
                 .is_err()
         );
+    }
+
+    #[test]
+    #[should_panic(expected = "not declared in KEYS")]
+    fn an_undeclared_key_is_a_loud_failure_in_developer_builds() {
+        // R4's residual, pinned: a direct `value()` call for a key the table
+        // does not declare must not quietly return None (which would look
+        // exactly like "unset" and lose the setting).
+        let _ = value("plana.this_key_does_not_exist");
     }
 
     #[test]
