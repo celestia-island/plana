@@ -12,13 +12,16 @@
   // Each entry exposes the primary accent and the background for dark/light,
   // so the pre-paint loading screen matches the theme the main app will apply.
   // The stock table is ONE theme: the four editor-derived presets collapsed
-  // into `default`, whose dark scheme is the black-floor pair and whose
-  // light scheme is the pink/white pair (the family floor pairing — the
-  // navy family lives in the surface slots).
+  // into `default`, whose dark scheme is the lifted-ink floor pair and whose
+  // light scheme is the paper-gray pair (the family floor pairing — the
+  // navy family lives in the surface slots). The floors sit just off the
+  // scale's extremes (#15181D / #F6F7F9): the pure black / pure white pair
+  // retired family-wide on 2026-11-29 (hikari #1652), so no site flashes a
+  // full-black canvas before the app paints.
   var THEMES = {
     default: {
-      dark:  { primary: [136, 192, 208], bg: [0, 0, 0],      surface: [34, 40, 54] },
-      light: { primary: [214, 51, 132],  bg: [255, 255, 255], surface: [255, 255, 255] }
+      dark:  { primary: [136, 192, 208], bg: [21, 24, 29],   surface: [34, 40, 54] },
+      light: { primary: [214, 51, 132],  bg: [246, 247, 249], surface: [255, 255, 255] }
     }
   };
   var FALLBACK_THEME = THEMES.default;
