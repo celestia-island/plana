@@ -4,7 +4,7 @@
 //! writes a process-global `OnceLock`: installing inside the unit-test process
 //! would permanently occupy it and make the "nothing installed" controls lie.
 //! A separate binary is a separate process, so the installation here is honest
-//! and the unit tests keep their clean slate.
+//! and the unit tests **never** see an installed store.
 //!
 //! Review R2's S3: a mutant that made `from_deployment()` ignore the installed
 //! store survived the suite, because every existing test proved the *negative*
