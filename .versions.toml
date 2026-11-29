@@ -24,6 +24,11 @@
 # master CI run; caught by #461's verify-versions run, 2026-10-21), while
 # celestia-types is exempted below as its own line.
 npm = "0.1.14"
+# The cargo baseline is pinned for the same reason as in the other family
+# repositories: inferred from the root Cargo.toml, a change to that one line
+# would agree with its own baseline and stay green (2026-11-29, ledger L14352).
+# The exempted crates below keep their own lines.
+cargo = "0.8.1"
 
 [exempt.cargo]
 "packages/celestia-types" = "independently published line"
