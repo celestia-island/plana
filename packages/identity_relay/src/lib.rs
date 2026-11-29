@@ -349,15 +349,20 @@ mod tests {
             .mount(&server)
             .await;
 
-        let meta = ProviderMetadata {
-            provider: "example-idp".to_owned(),
-            issuer: Some(issuer.clone()),
-            authorize_url: base(&server, "/oauth/authorize"),
-            token_url: base(&server, "/oauth/token"),
-            userinfo_url: Some(base(&server, "/oauth/userinfo")),
-            token_body: TokenBody::Form,
-            scopes: vec!["openid".to_owned()],
-        };
+        // Built through kirino's constructor, not a struct literal: the
+        // literal broke the moment kirino gained a public field
+        // (token_response_envelope, 0.9.7) — the same break ayane hit with a
+        // fresh resolution (ledger L970). The constructor's signature is
+        // stable across field additions.
+        let meta = ProviderMetadata::new(
+            "example-idp",
+            base(&server, "/oauth/authorize"),
+            base(&server, "/oauth/token"),
+        )
+        .with_issuer(issuer.clone())
+        .with_userinfo_url(base(&server, "/oauth/userinfo"))
+        .with_token_body(TokenBody::Form)
+        .with_scopes(["openid"]);
         let client = ClientAuth::Public {
             client_id: "cid".to_owned(),
         };
