@@ -282,6 +282,10 @@ mod tests {
     }
 
     #[test]
+    // `debug_assert!` is compiled out under `--release`, so the pill only has
+    // meaning where the guard exists. Without this gate
+    // `cargo test --release` fails on a test that is correctly not panicking.
+    #[cfg(debug_assertions)]
     #[should_panic(expected = "not declared in KEYS")]
     fn an_undeclared_key_is_a_loud_failure_in_developer_builds() {
         // R4's residual, pinned: a direct `value()` call for a key the table
