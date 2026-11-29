@@ -331,6 +331,40 @@ mod deployment_seam_tests {
         assert_eq!(lifecycle.conversation_ttl_days, 7);
     }
 
+    /// The hard cut on the REAL path.
+    ///
+    /// The module-level negative control asserts on `ConfigStore::plain`, which
+    /// a regression inside `deployment::value()` would never touch: restoring an
+    /// environment fallback there would tune the crate again while every store
+    /// assertion stayed green (review R1 S1). This drives the path the crate
+    /// actually uses — `from_deployment()` → `deployment::value()` — with the
+    /// legacy variable set, and demands the default.
+    /// MUT:value-falls-back-to-env.
+    #[test]
+    fn a_legacy_environment_value_cannot_tune_the_crate() {
+        // SAFETY: test process; the variable is removed before returning, and
+        // the assertion is that it is IGNORED, so a concurrent reader cannot
+        // make this pass by accident.
+        unsafe {
+            std::env::set_var("CACHE_TTL_SECS", "9999");
+            std::env::set_var("CONVERSATION_TTL_DAYS", "9999");
+        }
+        let tuning = RuntimeTuningConfig::from_deployment();
+        let lifecycle = StorageLifecycleConfig::from_deployment();
+        unsafe {
+            std::env::remove_var("CACHE_TTL_SECS");
+            std::env::remove_var("CONVERSATION_TTL_DAYS");
+        }
+        assert_eq!(
+            tuning.cache_ttl_secs, 3600,
+            "CACHE_TTL_SECS must no longer tune cache_ttl_secs"
+        );
+        assert_eq!(
+            lifecycle.conversation_ttl_days, 90,
+            "CONVERSATION_TTL_DAYS must no longer tune conversation_ttl_days"
+        );
+    }
+
     /// Nothing installed anywhere: every knob is its default, which is exactly
     /// what an unconfigured deployment had before the migration.
     #[test]
