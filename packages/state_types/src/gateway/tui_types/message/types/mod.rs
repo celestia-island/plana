@@ -1684,6 +1684,21 @@ pub enum SyncMessage {
         success: bool,
         error: Option<String>,
         device: Option<PolemosDeviceInfo>,
+        /// Per-node credential minted by the approval, in clear, exactly once.
+        ///
+        /// The operator's approval is what authorises a paired node to appear in
+        /// the workspace source picker, and this is the only channel that
+        /// carries the proof back to that node: the pairing request table
+        /// deliberately stores no secret and no hash, and the node is the one
+        /// party that can keep it. The value is therefore returned here, at
+        /// approval time, and is absent on every later read of the entry.
+        ///
+        /// Absent when the caller is not entitled to it (a re-registration of a
+        /// node that already has a secret — re-issuing would silently rotate a
+        /// credential the node is still using) and in older peers, which ignore
+        /// the field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        registration_secret: Option<String>,
     },
     // ── Industrial push events (scepter → shittim-chest) ──────────
     /// One-way telemetry push (scepter → shittim-chest webui), in single-reading
