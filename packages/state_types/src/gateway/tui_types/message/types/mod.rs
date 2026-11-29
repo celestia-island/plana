@@ -2931,7 +2931,7 @@ mod tests {
 
         // A minted secret must survive the jsonrpc bridge path.
         let parsed = plana::jsonrpc::deserialize_from_jsonrpc::<Message>(
-            r#"{"jsonrpc":"2.0","method":"Sync.RegisterPolemosDeviceResponse","params":{"success":true,"error":null,"device":null,"registration_secret":"0123456789abcdef0123456789abcdef"}}"#,
+            r#"{"jsonrpc":"2.0","method":"Sync.RegisterPolemosDeviceResponse","params":{"success":true,"error":null,"device":null,"registration_secret":"fixture-not-a-credential-0123456789"}}"#,
         )
         .expect("jsonrpc parse must succeed");
         let Some(Message::Sync(sync)) = parsed else {
@@ -2946,7 +2946,7 @@ mod tests {
         };
         assert_eq!(
             registration_secret.as_deref(),
-            Some("0123456789abcdef0123456789abcdef"),
+            Some("fixture-not-a-credential-0123456789"),
             "the minted secret must survive the bridge path"
         );
     }
