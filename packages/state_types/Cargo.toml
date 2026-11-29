@@ -4,8 +4,11 @@ name = "plana-state-sync"
 # re-exported error-code surface is breaking-answered on this line — the
 # 0.3.0 bump answered the SwarmCursorProjection variant, 0.4.0 answers the
 # DependencyDown variant, 0.5.0 answers the AgentBusy / BudgetExhausted
-# variants added to the re-exported plana-core enum.
-version = "0.8.0"
+# variants added to the re-exported plana-core enum. 0.8.2 is a PATCH on
+# purpose: it only adds an optional field to an existing reply variant, so
+# every 0.8.x consumer keeps compiling and keeps behaving as before (the same
+# judgement #399 made for `extra_sources`, which did not even bump this line).
+version = "0.8.2"
 edition.workspace = true
 rust-version.workspace = true
 publish = true

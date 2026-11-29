@@ -1684,6 +1684,25 @@ pub enum SyncMessage {
         success: bool,
         error: Option<String>,
         device: Option<PolemosDeviceInfo>,
+        /// Per-node credential minted by the approval, in clear, exactly once.
+        ///
+        /// The operator's approval is what authorises a paired node to appear in
+        /// the workspace source picker, and this is the only channel that
+        /// carries the proof back to that node: the pairing request table
+        /// deliberately stores no secret and no hash, and the node is the one
+        /// party that can keep it. The value is therefore returned here, at
+        /// approval time, and is absent on every later read of the entry.
+        ///
+        /// Absent when the caller is not entitled to it — a re-registration of
+        /// a node that already has a secret, since re-issuing would silently
+        /// rotate a credential the node is still using. Peers that predate this
+        /// field simply never emit it, and ignore it if they receive it.
+        ///
+        /// Consumer rule: an empty string is treated as "not supplied", never
+        /// as a credential, so a caller that fills the `Some` arm with `""`
+        /// cannot authenticate anything.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        registration_secret: Option<String>,
     },
     // ── Industrial push events (scepter → shittim-chest) ──────────
     /// One-way telemetry push (scepter → shittim-chest webui), in single-reading
@@ -2856,6 +2875,79 @@ mod tests {
             *estimated_degrees,
             Some(0_i64),
             "Some(0) must survive the wire"
+        );
+    }
+
+    /// `RegisterPolemosDeviceResponse.registration_secret` is an additive
+    /// optional field, and it carries a credential — so both directions of the
+    /// compatibility claim are pinned here, not just described in the doc:
+    ///
+    /// * a pre-approval emitter's payload (no such key) must deserialize to
+    ///   `None`, and a `None` value must not serialize the key at all (an
+    ///   empty key would read as "a credential is present" downstream);
+    /// * a payload carrying one must survive the jsonrpc bridge path intact.
+    ///
+    /// The absence case rests on serde's own `Option` semantics — a missing key
+    /// deserializes to `None` regardless of `#[serde(default)]`, which is why
+    /// that attribute is a statement of intent here rather than the mechanism.
+    /// The two guarantees with real teeth are the other two, and they are the
+    /// ones a regression would trip.
+    #[test]
+    fn register_polemos_device_response_secret_is_additive_and_round_trips() {
+        // Legacy shape: absent key → None, byte-compatible with old emitters.
+        let legacy: Message = serde_json::from_value(serde_json::json!({
+            "type": "Sync",
+            "data": {
+                "action": "RegisterPolemosDeviceResponse",
+                "success": true,
+                "error": null,
+                "device": null
+            }
+        }))
+        .expect("payload without registration_secret must deserialize");
+        let Message::Sync(sync) = legacy else {
+            panic!("expected Sync variant");
+        };
+        let SyncMessage::RegisterPolemosDeviceResponse {
+            registration_secret,
+            success,
+            ..
+        } = &*sync
+        else {
+            panic!("expected RegisterPolemosDeviceResponse variant");
+        };
+        assert!(success);
+        assert!(
+            registration_secret.is_none(),
+            "absent field must read as None, never as an empty credential"
+        );
+
+        // None must not reach the wire at all.
+        let none_wire = serde_json::to_value(&*sync).expect("serialize the legacy reply");
+        assert!(
+            none_wire.get("registration_secret").is_none(),
+            "None must omit the key entirely, got {none_wire}"
+        );
+
+        // A minted secret must survive the jsonrpc bridge path.
+        let parsed = plana::jsonrpc::deserialize_from_jsonrpc::<Message>(
+            r#"{"jsonrpc":"2.0","method":"Sync.RegisterPolemosDeviceResponse","params":{"success":true,"error":null,"device":null,"registration_secret":"fixture-not-a-credential-0123456789"}}"#,
+        )
+        .expect("jsonrpc parse must succeed");
+        let Some(Message::Sync(sync)) = parsed else {
+            panic!("expected Sync variant");
+        };
+        let SyncMessage::RegisterPolemosDeviceResponse {
+            registration_secret,
+            ..
+        } = &*sync
+        else {
+            panic!("expected RegisterPolemosDeviceResponse variant");
+        };
+        assert_eq!(
+            registration_secret.as_deref(),
+            Some("fixture-not-a-credential-0123456789"),
+            "the minted secret must survive the bridge path"
         );
     }
 

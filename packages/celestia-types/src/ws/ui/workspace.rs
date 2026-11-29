@@ -59,6 +59,12 @@ pub struct RegisterPolemosDeviceResponseParams {
     #[serde(default)]
     #[ts(optional)]
     pub device: Option<PolemosDeviceInfo>,
+    /// The minted per-node credential, in clear, exactly once — on the reply to
+    /// the operator's approval only. Mirrors the wire field of the same name;
+    /// absent everywhere else.
+    #[serde(default)]
+    #[ts(optional)]
+    pub registration_secret: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
