@@ -2886,6 +2886,12 @@ mod tests {
     ///   `None`, and a `None` value must not serialize the key at all (an
     ///   empty key would read as "a credential is present" downstream);
     /// * a payload carrying one must survive the jsonrpc bridge path intact.
+    ///
+    /// The absence case rests on serde's own `Option` semantics — a missing key
+    /// deserializes to `None` regardless of `#[serde(default)]`, which is why
+    /// that attribute is a statement of intent here rather than the mechanism.
+    /// The two guarantees with real teeth are the other two, and they are the
+    /// ones a regression would trip.
     #[test]
     fn register_polemos_device_response_secret_is_additive_and_round_trips() {
         // Legacy shape: absent key → None, byte-compatible with old emitters.
