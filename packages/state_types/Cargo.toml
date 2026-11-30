@@ -12,7 +12,12 @@ name = "plana-state-sync"
 # `cargo-semver-checks` reports `enum_struct_variant_field_added` and refuses
 # anything smaller than the 0.x equivalent of a major bump. The first attempt
 # at 0.8.2 was rejected by exactly that gate.
-version = "0.9.0"
+# Own bump (does not track [workspace.package]): 0.9.0 on the registry was
+# built against plana-core 0.8.3, so its API carried the OLD AgentId — the
+# type every consumer of plana-state-sync unifies on. Re-shipping it against
+# plana-core 0.9.2 is what lets entelecheia raise its own pin (ledger
+# L14369's lesson, third application: content changed, so the number moves).
+version = "0.9.1"
 edition.workspace = true
 rust-version.workspace = true
 publish = true
