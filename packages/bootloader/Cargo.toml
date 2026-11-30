@@ -36,6 +36,9 @@ serde = { workspace = true, features = ["derive"] }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "process", "fs", "io-util"] }
 toml.workspace = true
 tracing.workspace = true
+plana-config = { path = "../config", version = "^0.8" }
+kirino-config = "^0.9"
+
 [dev-dependencies]
 
 tempfile.workspace = true

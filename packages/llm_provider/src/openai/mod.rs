@@ -349,8 +349,7 @@ fn maybe_disable_thinking() -> Option<serde_json::Value> {
     // support tool use, thinking should NOT be disabled — the model needs
     // reasoning to decide which tools to call. Only disable when explicitly
     // set via env var.
-    let disabled = std::env::var("LLM_DISABLE_THINKING")
-        .ok()
+    let disabled = plana_config::deployment::value("plana.llm_disable_thinking")
         .map(|v| {
             matches!(
                 v.trim().to_ascii_lowercase().as_str(),

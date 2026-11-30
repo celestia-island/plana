@@ -19,10 +19,16 @@ pub fn init_logger_text() {
     fmt().with_env_filter(env_filter).pretty().init();
 }
 
+/// The key the TUI logger reads its directory from. Defined here — next to
+/// the only direct [`crate::deployment::value`] reader outside the tuning
+/// structs — so the key-table guards can name it without a second source of
+/// truth.
+pub(crate) const LOG_DIR_KEY: &str = "plana.log_dir";
+
 /// Initialize logger (TUI mode, writes to temp file)
 pub fn init_logger_tui() -> Result<String, std::io::Error> {
-    let log_dir = std::env::var("LOG_DIR")
-        .unwrap_or_else(|_| std::env::temp_dir().to_string_lossy().to_string());
+    let log_dir = crate::deployment::value(LOG_DIR_KEY)
+        .unwrap_or_else(|| std::env::temp_dir().to_string_lossy().to_string());
 
     let log_dir = PathBuf::from(log_dir);
     std::fs::create_dir_all(&log_dir)?;

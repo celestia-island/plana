@@ -14,6 +14,7 @@ pub mod async_protocol;
 pub mod constants;
 pub mod context_config;
 pub mod dangerous_flags;
+pub mod deployment;
 pub mod embedding_models;
 pub mod errors;
 mod event_bus;

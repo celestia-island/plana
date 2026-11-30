@@ -39,8 +39,10 @@ pub enum ProxyDecision {
 }
 
 /// Resolve the decision: `override` (from the bridge's persisted
-/// settings) wins; otherwise the `PLANA_PROXY` / `PLANA_PROXY_SCHEME`
-/// (etc.) environment pair; otherwise direct.
+/// settings) wins; otherwise the configuration file's `plana.proxy` /
+/// `plana.proxy_scheme` / `plana.proxy_username` / `plana.proxy_password`
+/// (the retired `PLANA_PROXY*` environment names deliberately no longer
+/// serve them); otherwise direct.
 pub fn resolve(override_config: Option<&ProxyConfig>) -> ProxyDecision {
     if let Some(config) = override_config {
         if config.host.trim().is_empty() {
@@ -48,12 +50,13 @@ pub fn resolve(override_config: Option<&ProxyConfig>) -> ProxyDecision {
         }
         return ProxyDecision::Through(config.clone());
     }
-    match std::env::var("PLANA_PROXY") {
-        Ok(host) if !host.trim().is_empty() => ProxyDecision::Through(ProxyConfig {
-            scheme: std::env::var("PLANA_PROXY_SCHEME").unwrap_or_else(|_| "http".into()),
+    match plana_config::deployment::value("plana.proxy") {
+        Some(host) if !host.trim().is_empty() => ProxyDecision::Through(ProxyConfig {
+            scheme: plana_config::deployment::value("plana.proxy_scheme")
+                .unwrap_or_else(|| "http".into()),
             host,
-            username: std::env::var("PLANA_PROXY_USERNAME").ok(),
-            password: std::env::var("PLANA_PROXY_PASSWORD").ok(),
+            username: plana_config::deployment::value("plana.proxy_username"),
+            password: plana_config::deployment::value("plana.proxy_password"),
         }),
         _ => ProxyDecision::Direct,
     }

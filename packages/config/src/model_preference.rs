@@ -308,16 +308,18 @@ const PREFS_FILENAME: &str = "agent_model_prefs.toml";
 /// Return the priority-ordered candidate paths for `agent_model_prefs.toml`.
 ///
 /// Layer priority (first wins):
-///   [1] ENV: `ENTELECHEIA_PREFS_PATH` (explicit file)
-///   [2] ENV: `ENTELECHEIA_CONFIG_DIR/agent_model_prefs.toml`
+///   [1] FILE: `plana.entelecheia_prefs_path` (explicit file)
+///   [2] FILE: `plana.entelecheia_config_dir/agent_model_prefs.toml`
 ///   [3] GLOBAL: `UserConfig::config_dir()/agent_model_prefs.toml`
+/// (The retired `ENTELECHEIA_PREFS_PATH` / `ENTELECHEIA_CONFIG_DIR`
+/// environment names deliberately no longer serve these layers.)
 fn prefs_config_chain() -> Vec<std::path::PathBuf> {
     let mut chain: Vec<std::path::PathBuf> = Vec::new();
 
-    if let Ok(p) = std::env::var("ENTELECHEIA_PREFS_PATH") {
+    if let Some(p) = crate::deployment::value("plana.entelecheia_prefs_path") {
         chain.push(std::path::PathBuf::from(p));
     }
-    if let Ok(dir) = std::env::var("ENTELECHEIA_CONFIG_DIR") {
+    if let Some(dir) = crate::deployment::value("plana.entelecheia_config_dir") {
         chain.push(std::path::PathBuf::from(&dir).join(PREFS_FILENAME));
     }
     chain.push(crate::app_config::UserConfig::config_dir().join(PREFS_FILENAME));

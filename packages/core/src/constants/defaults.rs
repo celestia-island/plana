@@ -422,10 +422,15 @@ mod key_table_tests {
         let _ = RuntimeTuningConfig::from_lookup(&lookup);
         let _ = StorageLifecycleConfig::from_lookup(&lookup);
         let asked = asked.into_inner();
+        // Keys read directly through `deployment::value` outside the tuning
+        // structs (currently only the TUI logger). The constant lives next to
+        // its read site, so it is updated together with it.
+        let mut read = asked;
+        read.push(crate::logger::LOG_DIR_KEY.to_string());
         for (key, _) in crate::deployment::KEYS {
             assert!(
-                asked.iter().any(|used| used == key),
-                "{key} is declared but no struct reads it"
+                read.iter().any(|used| used == key),
+                "{key} is declared but nothing reads it"
             );
         }
     }

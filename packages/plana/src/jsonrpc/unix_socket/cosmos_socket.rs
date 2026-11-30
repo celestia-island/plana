@@ -5,9 +5,9 @@ pub const COSMOS_SOCKET_SUFFIX: &str = ".socket";
 pub const COSMOS_BRIDGE_SOCKET: &str = "haplotes-bridge.socket";
 
 pub fn cosmos_socket_dir() -> PathBuf {
-    std::env::var("COSMOS_SOCKET_DIR")
+    plana_config::deployment::value("plana.cosmos_socket_dir")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(COSMOS_SOCKET_DIR))
+        .unwrap_or_else(|| PathBuf::from(COSMOS_SOCKET_DIR))
 }
 
 pub fn cosmos_socket_path(instance_uuid: impl std::fmt::Display) -> PathBuf {

@@ -45,16 +45,17 @@ pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(120);
 ///
 /// (Original evidence: entelecheia service.rs:299-301, evernight_daemon.rs.)
 pub fn socket_dir_ext4() -> String {
-    std::env::var("EVERNIGHT_SOCKET_DIR")
-        .unwrap_or_else(|_| "/tmp/entelecheia-unix-socket".to_string())
+    plana_config::deployment::value("plana.evernight_socket_dir")
+        .unwrap_or_else(|| "/tmp/entelecheia-unix-socket".to_string())
 }
 
 /// tmpfs socket dir — used by the TUI unix socket and bind-mounted into the
 /// scepter container, but NOT for evernight's IPC socket (see socket_dir_ext4).
 ///
-/// Overridable via `ENTELECHEIA_SOCKET_DIR` env.
+/// Overridable via `plana.evernight_socket_dir` in the configuration file.
 pub fn socket_dir_tmpfs() -> String {
-    std::env::var("ENTELECHEIA_SOCKET_DIR").unwrap_or_else(|_| "/run/entelecheia".to_string())
+    plana_config::deployment::value("plana.entelecheia_socket_dir")
+        .unwrap_or_else(|| "/run/entelecheia".to_string())
 }
 
 /// Configuration for a stack bring-up. Every field has a sensible default so a

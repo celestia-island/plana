@@ -8,8 +8,8 @@ static ASN_READER: OnceLock<Option<maxminddb::Reader<Vec<u8>>>> = OnceLock::new(
 fn geoip_reader() -> Option<&'static maxminddb::Reader<Vec<u8>>> {
     GEOIP_READER
         .get_or_init(|| {
-            let path = std::env::var("GEOIP_DB_PATH")
-                .unwrap_or_else(|_| "/usr/share/GeoIP/GeoLite2-Country.mmdb".into());
+            let path = plana_config::deployment::value("plana.geoip_db_path")
+                .unwrap_or_else(|| "/usr/share/GeoIP/GeoLite2-Country.mmdb".into());
             match maxminddb::Reader::open_readfile(&path) {
                 Ok(r) => Some(r),
                 Err(e) => {
@@ -24,8 +24,8 @@ fn geoip_reader() -> Option<&'static maxminddb::Reader<Vec<u8>>> {
 fn asn_reader() -> Option<&'static maxminddb::Reader<Vec<u8>>> {
     ASN_READER
         .get_or_init(|| {
-            let path = std::env::var("ASN_DB_PATH")
-                .unwrap_or_else(|_| "/usr/share/GeoIP/GeoLite2-ASN.mmdb".into());
+            let path = plana_config::deployment::value("plana.asn_db_path")
+                .unwrap_or_else(|| "/usr/share/GeoIP/GeoLite2-ASN.mmdb".into());
             match maxminddb::Reader::open_readfile(&path) {
                 Ok(r) => Some(r),
                 Err(e) => {
