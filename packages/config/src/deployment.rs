@@ -282,8 +282,9 @@ mod tests {
 /// plana-core has a runtime two-way guard because its readers share one
 /// `from_lookup` closure. plana-config's readers are scattered across six
 /// files and read `value()` directly, so this is a text-level guard over
-/// those files: mechanical, but it makes a dropped row (review R4's
-/// INVALID mutation was invisible here) impossible to miss.
+/// those files: mechanical, but it catches a dropped row and a renamed
+/// reader key in either direction (review R4's INVALID mutation was invisible
+/// here precisely because this guard did not exist).
 /// MUT:config-key-row-dropped / MUT:config-reader-renamed.
 #[test]
 fn the_key_table_and_the_readers_agree() {
