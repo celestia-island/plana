@@ -26,6 +26,7 @@ pub mod agent_badge;
 pub mod cli;
 pub mod constants;
 pub mod credentials;
+pub mod deployment;
 pub mod enums;
 pub mod errors;
 pub mod execution_mode;

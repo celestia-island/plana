@@ -53,127 +53,112 @@ fn parse_u64_list(s: &str) -> Vec<u64> {
 }
 
 impl RuntimeTuningConfig {
-    pub fn from_env() -> Self {
-        let retry_backoff_secs = std::env::var("RETRY_BACKOFF_SECS")
-            .ok()
+    /// The knobs as this process is deployed: from the installed
+    /// configuration store, falling back to each built-in default.
+    ///
+    /// This used to be `from_env`; the environment is deliberately no longer a
+    /// source (see [`crate::deployment`]).
+    pub fn from_deployment() -> Self {
+        Self::from_lookup(&|key| crate::deployment::value(key))
+    }
+
+    /// The same knobs over an injected lookup (the store, or a test double).
+    pub fn from_lookup(lookup: &dyn Fn(&str) -> Option<String>) -> Self {
+        let retry_backoff_secs = lookup("plana.retry_backoff_secs")
             .map(|v| parse_u64_list(&v))
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| vec![5, 10, 30, 60, 120]);
 
-        let task_queue_poll_intervals_ms = std::env::var("TASK_QUEUE_POLL_INTERVALS_MS")
-            .ok()
+        let task_queue_poll_intervals_ms = lookup("plana.task_queue_poll_intervals_ms")
             .map(|v| parse_u64_list(&v))
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| vec![100, 200, 500]);
 
-        let timeout_thresholds_secs = std::env::var("TIMEOUT_THRESHOLDS_SECS")
-            .ok()
+        let timeout_thresholds_secs = lookup("plana.timeout_thresholds_secs")
             .map(|v| parse_u64_list(&v))
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| vec![300, 600, 7200]);
 
         Self {
             retry_backoff_secs,
-            retry_interval_ms: std::env::var("RETRY_INTERVAL_MS")
-                .ok()
+            retry_interval_ms: lookup("plana.retry_interval_ms")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(1000),
-            retry_max_count: std::env::var("RETRY_MAX_COUNT")
-                .ok()
+            retry_max_count: lookup("plana.retry_max_count")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(3),
 
             timeout_thresholds_secs,
 
-            cache_default_size: std::env::var("CACHE_DEFAULT_SIZE")
-                .ok()
+            cache_default_size: lookup("plana.cache_default_size")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(1000),
-            cache_max_size: std::env::var("CACHE_MAX_SIZE")
-                .ok()
+            cache_max_size: lookup("plana.cache_max_size")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(10000),
-            cache_ttl_secs: std::env::var("CACHE_TTL_SECS")
-                .ok()
+            cache_ttl_secs: lookup("plana.cache_ttl_secs")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(3600),
 
             task_queue_poll_intervals_ms,
 
-            batch_default_size: std::env::var("BATCH_DEFAULT_SIZE")
-                .ok()
+            batch_default_size: lookup("plana.batch_default_size")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(100),
-            batch_wait_ms: std::env::var("BATCH_WAIT_MS")
-                .ok()
+            batch_wait_ms: lookup("plana.batch_wait_ms")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(100),
-            batch_processor_wait_ms: std::env::var("BATCH_PROCESSOR_WAIT_MS")
-                .ok()
+            batch_processor_wait_ms: lookup("plana.batch_processor_wait_ms")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(5000),
 
-            dialogue_timeout_ms: std::env::var("DIALOGUE_TIMEOUT_MS")
-                .ok()
+            dialogue_timeout_ms: lookup("plana.dialogue_timeout_ms")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(300_000),
-            max_dialogue_history_len: std::env::var("MAX_DIALOGUE_HISTORY_LEN")
-                .ok()
+            max_dialogue_history_len: lookup("plana.max_dialogue_history_len")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(100),
-            max_dialogue_records: std::env::var("MAX_DIALOGUE_RECORDS")
-                .ok()
+            max_dialogue_records: lookup("plana.max_dialogue_records")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(1000),
-            max_priority: std::env::var("MAX_PRIORITY")
-                .ok()
+            max_priority: lookup("plana.max_priority")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(100),
 
-            max_performance_reports: std::env::var("MAX_PERFORMANCE_REPORTS")
-                .ok()
+            max_performance_reports: lookup("plana.max_performance_reports")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(100),
 
-            llm_max_tokens: std::env::var("LLM_MAX_TOKENS")
-                .ok()
+            llm_max_tokens: lookup("plana.llm_max_tokens")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(16384),
-            llm_safety_filter_sample_size: std::env::var("LLM_SAFETY_FILTER_SAMPLE_SIZE")
-                .ok()
+            llm_safety_filter_sample_size: lookup("plana.llm_safety_filter_sample_size")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(10000),
 
-            skill_max_retries: std::env::var("SKILL_MAX_RETRIES")
-                .ok()
+            skill_max_retries: lookup("plana.skill_max_retries")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(3),
 
-            negotiation_round_timeout_secs: std::env::var("NEGOTIATION_ROUND_TIMEOUT_SECS")
-                .ok()
+            negotiation_round_timeout_secs: lookup("plana.negotiation_round_timeout_secs")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(120),
-            negotiation_total_timeout_secs: std::env::var("NEGOTIATION_TOTAL_TIMEOUT_SECS")
-                .ok()
+            negotiation_total_timeout_secs: lookup("plana.negotiation_total_timeout_secs")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(600),
-            max_message_length: std::env::var("MAX_MESSAGE_LENGTH")
-                .ok()
+            max_message_length: lookup("plana.max_message_length")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0),
 
-            recovery_threshold_secs: std::env::var("RECOVERY_THRESHOLD_SECS")
-                .ok()
+            recovery_threshold_secs: lookup("plana.recovery_threshold_secs")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(300),
 
-            skill_chain_temperature: std::env::var("SKILL_CHAIN_TEMPERATURE")
-                .ok()
+            skill_chain_temperature: lookup("plana.skill_chain_temperature")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0.0),
 
-            skill_chain_force_tool_choice: std::env::var("SKILL_CHAIN_FORCE_TOOL_CHOICE")
-                .ok()
+            skill_chain_force_tool_choice: lookup("plana.skill_chain_force_tool_choice")
                 .map(|v| {
                     !matches!(
                         v.trim().to_ascii_lowercase().as_str(),
@@ -206,76 +191,70 @@ pub struct StorageLifecycleConfig {
 }
 
 impl StorageLifecycleConfig {
-    pub fn from_env() -> Self {
+    /// The knobs as this process is deployed: from the installed
+    /// configuration store, falling back to each built-in default.
+    ///
+    /// This used to be `from_env`; the environment is deliberately no longer a
+    /// source (see [`crate::deployment`]).
+    pub fn from_deployment() -> Self {
+        Self::from_lookup(&|key| crate::deployment::value(key))
+    }
+
+    /// The same knobs over an injected lookup — see
+    /// [`RuntimeTuningConfig::from_lookup`].
+    pub fn from_lookup(lookup: &dyn Fn(&str) -> Option<String>) -> Self {
         Self {
-            conversation_ttl_days: std::env::var("CONVERSATION_TTL_DAYS")
-                .ok()
+            conversation_ttl_days: lookup("plana.conversation_ttl_days")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(90),
-            archived_conversation_retention_days: std::env::var(
-                "ARCHIVED_CONVERSATION_RETENTION_DAYS",
+            archived_conversation_retention_days: lookup(
+                "plana.archived_conversation_retention_days",
             )
-            .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(7),
-            orphan_conversation_ttl_days: std::env::var("ORPHAN_CONVERSATION_TTL_DAYS")
-                .ok()
+            orphan_conversation_ttl_days: lookup("plana.orphan_conversation_ttl_days")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(30),
-            child_session_retention_days: std::env::var("CHILD_SESSION_RETENTION_DAYS")
-                .ok()
+            child_session_retention_days: lookup("plana.child_session_retention_days")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(7),
-            archived_message_retention_days: std::env::var("ARCHIVED_MESSAGE_RETENTION_DAYS")
-                .ok()
+            archived_message_retention_days: lookup("plana.archived_message_retention_days")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(7),
-            max_dialogue_history_len: std::env::var("MAX_DIALOGUE_HISTORY_LEN")
-                .ok()
+            max_dialogue_history_len: lookup("plana.max_dialogue_history_len")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(100),
-            max_dialogue_records: std::env::var("MAX_DIALOGUE_RECORDS")
-                .ok()
+            max_dialogue_records: lookup("plana.max_dialogue_records")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(1000),
-            dialogue_timeout_ms: std::env::var("DIALOGUE_TIMEOUT_MS")
-                .ok()
+            dialogue_timeout_ms: lookup("plana.dialogue_timeout_ms")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(300_000),
-            cleanup_interval_minutes: std::env::var("CLEANUP_INTERVAL_MINUTES")
-                .ok()
+            cleanup_interval_minutes: lookup("plana.cleanup_interval_minutes")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(60),
-            retention_log_days: std::env::var("RETENTION_LOG_DAYS")
-                .ok()
+            retention_log_days: lookup("plana.retention_log_days")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(30),
-            chat_log_enabled: std::env::var("CHAT_LOG_ENABLED")
-                .ok()
+            chat_log_enabled: lookup("plana.chat_log_enabled")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(false),
-            chat_log_retention_days: std::env::var("CHAT_LOG_RETENTION_DAYS")
-                .ok()
+            chat_log_retention_days: lookup("plana.chat_log_retention_days")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(7),
-            dialogue_event_retention_days: std::env::var("DIALOGUE_EVENT_RETENTION_DAYS")
-                .ok()
+            dialogue_event_retention_days: lookup("plana.dialogue_event_retention_days")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(30),
-            agent_stale_days: std::env::var("AGENT_STALE_DAYS")
-                .ok()
+            agent_stale_days: lookup("plana.agent_stale_days")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(7),
-            rbac_audit_retention_days: std::env::var("RBAC_AUDIT_RETENTION_DAYS")
-                .ok()
+            rbac_audit_retention_days: lookup("plana.rbac_audit_retention_days")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(90),
-            model_usage_retention_days: std::env::var("MODEL_USAGE_RETENTION_DAYS")
-                .ok()
+            model_usage_retention_days: lookup("plana.model_usage_retention_days")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(90),
-            container_snapshot_retention_days: std::env::var("CONTAINER_SNAPSHOT_RETENTION_DAYS")
-                .ok()
+            container_snapshot_retention_days: lookup("plana.container_snapshot_retention_days")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(30),
         }
@@ -320,6 +299,134 @@ impl StorageLifecycleConfig {
             Ok(())
         } else {
             Err(errors.join("; "))
+        }
+    }
+}
+
+#[cfg(test)]
+mod deployment_seam_tests {
+    use super::*;
+
+    /// The seam the migration introduced: the struct takes its values from the
+    /// injected lookup, not from the process environment.
+    /// MUT:lookup-ignored-in-from_lookup.
+    #[test]
+    fn from_lookup_reads_the_injected_source() {
+        let tuning = RuntimeTuningConfig::from_lookup(&|key| match key {
+            "plana.cache_ttl_secs" => Some("1800".to_string()),
+            "plana.cache_max_size" => Some("42".to_string()),
+            "plana.retry_backoff_secs" => Some("1,2,3".to_string()),
+            _ => None,
+        });
+        assert_eq!(tuning.cache_ttl_secs, 1800);
+        assert_eq!(tuning.cache_max_size, 42);
+        assert_eq!(tuning.retry_backoff_secs, vec![1, 2, 3]);
+        // An unset key keeps its built-in default.
+        assert_eq!(tuning.cache_default_size, 1000);
+
+        let lifecycle = StorageLifecycleConfig::from_lookup(&|key| match key {
+            "plana.conversation_ttl_days" => Some("7".to_string()),
+            _ => None,
+        });
+        assert_eq!(lifecycle.conversation_ttl_days, 7);
+    }
+
+    /// The hard cut on the REAL path.
+    ///
+    /// The module-level negative control asserts on `ConfigStore::plain`, which
+    /// a regression inside `deployment::value()` would never touch: restoring an
+    /// environment fallback there would tune the crate again while every store
+    /// assertion stayed green (review R1 S1). This drives the path the crate
+    /// actually uses — `from_deployment()` → `deployment::value()` — with the
+    /// legacy variable set, and demands the default.
+    /// MUT:value-falls-back-to-env.
+    #[test]
+    fn a_legacy_environment_value_cannot_tune_the_crate() {
+        // SAFETY: test process; the variable is removed before returning, and
+        // the assertion is that it is IGNORED, so a concurrent reader cannot
+        // make this pass by accident.
+        unsafe {
+            std::env::set_var("CACHE_TTL_SECS", "9999");
+            std::env::set_var("CONVERSATION_TTL_DAYS", "9999");
+        }
+        let tuning = RuntimeTuningConfig::from_deployment();
+        let lifecycle = StorageLifecycleConfig::from_deployment();
+        unsafe {
+            std::env::remove_var("CACHE_TTL_SECS");
+            std::env::remove_var("CONVERSATION_TTL_DAYS");
+        }
+        assert_eq!(
+            tuning.cache_ttl_secs, 3600,
+            "CACHE_TTL_SECS must no longer tune cache_ttl_secs"
+        );
+        assert_eq!(
+            lifecycle.conversation_ttl_days, 90,
+            "CONVERSATION_TTL_DAYS must no longer tune conversation_ttl_days"
+        );
+    }
+
+    /// Nothing installed anywhere: every knob is its default, which is exactly
+    /// what an unconfigured deployment had before the migration.
+    #[test]
+    fn from_deployment_without_a_store_is_all_defaults() {
+        let tuning = RuntimeTuningConfig::from_deployment();
+        assert_eq!(tuning.cache_ttl_secs, 3600);
+        assert_eq!(tuning.batch_default_size, 100);
+        assert_eq!(tuning.retry_max_count, 3);
+    }
+}
+
+#[cfg(test)]
+mod key_table_tests {
+    use super::*;
+
+    /// Every key the structs ask for must be declared.
+    ///
+    /// Review R3's S1: the first key table was generated from a single-line
+    /// regex, so thirteen names that rustfmt had wrapped onto their own line
+    /// were absent — unconfigurable through the file, silently ignored through
+    /// the environment. This walks the REAL lookups of both structs and
+    /// demands each key be declared. MUT:key-missing-from-table.
+    #[test]
+    fn every_lookup_key_is_declared() {
+        use std::cell::RefCell;
+        let asked: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        let lookup = |key: &str| -> Option<String> {
+            asked.borrow_mut().push(key.to_string());
+            None
+        };
+        let _ = RuntimeTuningConfig::from_lookup(&lookup);
+        let _ = StorageLifecycleConfig::from_lookup(&lookup);
+
+        let asked = asked.into_inner();
+        assert!(!asked.is_empty(), "the structs must ask for keys");
+        let undeclared: Vec<&String> = asked
+            .iter()
+            .filter(|key| !crate::deployment::is_declared(key))
+            .collect();
+        assert!(
+            undeclared.is_empty(),
+            "these keys are read but not declared, so the file cannot set them: {undeclared:?}"
+        );
+    }
+
+    /// And the reverse: a declared key that nothing reads is dead weight.
+    #[test]
+    fn every_declared_key_is_read() {
+        use std::cell::RefCell;
+        let asked: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        let lookup = |key: &str| -> Option<String> {
+            asked.borrow_mut().push(key.to_string());
+            None
+        };
+        let _ = RuntimeTuningConfig::from_lookup(&lookup);
+        let _ = StorageLifecycleConfig::from_lookup(&lookup);
+        let asked = asked.into_inner();
+        for (key, _) in crate::deployment::KEYS {
+            assert!(
+                asked.iter().any(|used| used == key),
+                "{key} is declared but no struct reads it"
+            );
         }
     }
 }

@@ -35,6 +35,10 @@ uuid.workspace = true
 # (`AgentErrorCode`); the kirino 0.6-line split noted in celestia-types'
 # Cargo.toml does not apply here.
 yuuka = { version = "^0.10" }
+# The family configuration facility (kirino): plana's tuning knobs come from
+# one explicit file rather than the process environment.
+kirino-config = "^0.9"
+
 [dev-dependencies]
 
 criterion = "^0.5"
