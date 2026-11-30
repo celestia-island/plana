@@ -13,16 +13,20 @@
 //! file must be loaded through ONE merged schema and installed into BOTH
 //! modules. This module provides the merge:
 //!
+//! This crate sits BELOW plana-core in the dependency graph, so the example
+//! here cannot name `plana_core` — the working two-module example lives in
+//! `tests/deployment_install.rs`, and `load_merged` takes whatever keys the
+//! embedder's other modules declare:
+//!
 //! ```no_run
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! // plana-core's tuning keys + this module's keys, one file, one store.
-//! let store = plana_config::deployment::load_merged(
-//!     plana_core::deployment::key_specs(),
-//! )?; // `PLANA_CONFIG=/etc/celestia/plana.toml`
-//! // Install into every module that reads from it; `install` returns the
-//! // store back when the slot was already taken.
-//! let _ = plana_config::deployment::install(store.clone());
-//! let _ = plana_core::deployment::install(store);
+//! // `PLANA_CONFIG=/etc/celestia/plana.toml`. Merge this module's keys with
+//! // whatever the embedding crates declare — plana-core's tuning keys come
+//! // from `plana_core::deployment::key_specs()`, named by the embedder,
+//! // which depends on both crates.
+//! let extra = vec![kirino_config::KeySpec::plain("plana.cache_ttl_secs")];
+//! let store = plana_config::deployment::load_merged(extra)?;
+//! let _ = plana_config::deployment::install(store);
 //! # Ok(()) }
 //! ```
 //!
