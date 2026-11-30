@@ -12,10 +12,8 @@ use plana_config::deployment;
 /// Both tests drive the SAME boot root (`PLANA_CONFIG`) in one process, and
 /// cargo runs them in parallel — so each takes this lock around
 /// set-var → load, and the lock is held to end of test. Without it the race
-/// is real: a test never reads its own file (comment-gate-ok: this describes
-/// the parallel-execution race the lock closes — the two tests below are the
-/// subjects, not a code guard a mutation could remove) — one test's path
-/// becomes the other's.
+/// is real: a test would read whichever file the other test named — one
+/// test's path becomes the other's.
 static CONFIG_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
