@@ -13,7 +13,9 @@ use plana_config::deployment;
 /// cargo runs them in parallel — so each takes this lock around
 /// set-var → load, and the lock is held to end of test. Without it the race
 /// is real: a test never reads its own file — one test's path becomes the
-/// other's.
+/// other's. comment-gate-ok: describes the parallel-execution race the lock
+/// closes; the two tests below are the subjects, not a code guard a mutation
+/// could remove.
 static CONFIG_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
