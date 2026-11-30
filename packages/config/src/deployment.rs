@@ -22,7 +22,7 @@
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! // `PLANA_CONFIG=/etc/celestia/plana.toml`. Merge this module's keys with
 //! // whatever the embedding crates declare — plana-core's tuning keys come
-//! // from `plana_core::deployment::key_specs()`, named by the embedder,
+//! // from `plana_core::deployment::schema().keys().to_vec()`, named by the embedder,
 //! // which depends on both crates.
 //! let extra = vec![kirino_config::KeySpec::plain("plana.cache_ttl_secs")];
 //! let store = plana_config::deployment::load_merged(extra)?;
@@ -130,7 +130,7 @@ pub fn schema() -> Schema {
 }
 
 /// This module's keys **plus** an embedder's own — the merge the module docs
-/// describe. `plana_core::deployment::key_specs()` is the expected argument.
+/// describe. `plana_core::deployment::schema().keys().to_vec()` is the expected argument.
 ///
 /// ```
 /// # fn main() -> Result<(), kirino_config::ConfigError> {
