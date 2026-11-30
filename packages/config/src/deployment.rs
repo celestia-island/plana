@@ -304,10 +304,19 @@ fn the_key_table_and_the_readers_agree() {
         "../prompt/src/soul_loader.rs",
         "../llm_provider/src/openai/mod.rs",
     ];
+    // A missing reader file must fail LOUDLY: `unwrap_or_default` would let a
+    // renamed or moved file silently drop out of the reader-side check while
+    // the declared-key direction kept passing.
     let corpus: String = READER_FILES
         .iter()
-        .map(|f| std::fs::read_to_string(f).unwrap_or_default())
+        .map(|f| {
+            std::fs::read_to_string(f).unwrap_or_else(|e| panic!("reader file missing: {f} ({e})"))
+        })
         .collect();
+    assert!(
+        corpus.len() > 1000,
+        "the reader corpus is suspiciously small; READER_FILES paths are wrong"
+    );
 
     for (key, _, _) in KEYS {
         assert!(
