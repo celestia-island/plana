@@ -11,7 +11,9 @@ use plana_config::deployment;
 
 /// Both tests drive the SAME boot root (`PLANA_CONFIG`) in one process, and
 /// cargo runs them in parallel — so each takes this lock around
-/// set-var → load, or one test's file path becomes the other's.
+/// set-var → load. The lock is held to end of test: the race closes only
+/// when every setter holds it, otherwise one test's file path becomes the
+/// other's.
 static CONFIG_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
