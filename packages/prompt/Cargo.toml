@@ -11,7 +11,7 @@ description = "Prompt loading, templating, and agent soul management"
 workspace = true
 
 [dependencies]
-plana-config = { path = "../config", version = "^0.8" }
+plana-config = { path = "../config", version = "^0.9" }
 kirino-config = "^0.9"
 
 plana_core = { workspace = true }
