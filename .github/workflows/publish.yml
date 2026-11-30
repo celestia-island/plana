@@ -186,8 +186,13 @@ jobs:
           }
 
           # Sequential order matters: plana-celestia-types depends on
-          # plana-protocol-core, and the plana umbrella depends on all three.
-          publish_crate plana packages/plana/Cargo.toml
+          # plana-protocol-core, and the plana umbrella depends on all three —
+          # including plana-config, whose `deployment` module the umbrella's
+          # package-verify step resolves from the registry. The umbrella must
+          # therefore sort AFTER plana-config, not before it (an earlier order
+          # shipped the umbrella first and the verify step pulled the old
+          # plana-config 0.9.0, failing on plana_config::deployment — ledger
+          # L14369). plana-config is published further down this list.
           publish_crate plana-rpc-server packages/rpc-server/Cargo.toml
           publish_crate plana-rpc-client packages/rpc-client/Cargo.toml
           # --no-verify: the default bridge feature pulls the GTK/WebKit
@@ -202,6 +207,9 @@ jobs:
           # Names are service-agnostic per the naming ruling; order respects
           # the intra-wave dependency (llm_provider depends on config).
           publish_crate plana-config packages/config/Cargo.toml
+          # The umbrella is the wave marker and depends on every crate above:
+          # it must be the LAST plana-family crate published.
+          publish_crate plana packages/plana/Cargo.toml
           publish_crate plana-llm-provider packages/llm_provider/Cargo.toml
           publish_crate plana-infra-utils packages/infra_utils/Cargo.toml
           publish_crate plana-build-info packages/build_info/Cargo.toml
