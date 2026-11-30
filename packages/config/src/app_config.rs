@@ -164,12 +164,14 @@ impl UserConfig {
     /// # Returns
     /// PathBuf of the config directory
     pub fn config_dir() -> PathBuf {
-        // [1] ENV override — only when the allow-env-overrides feature is
-        // enabled (e.g. mock/dev builds). In production this is OFF so
-        // ENTELECHEIA_CONFIG_DIR is never read from the environment,
-        // preventing remote attackers from redirecting config paths.
+        // [1] Configuration-file layer. The allow-env-overrides feature used
+        // to re-enable an ENTELECHEIA_CONFIG_DIR environment read for dev
+        // builds; since the migration that override lives in the file
+        // (`plana.entelecheia_config_dir`, optionally `age:v1:` encrypted), so
+        // both lanes read the same store and the production security posture
+        // (no environment-sourced config path) is unchanged.
         #[cfg(feature = "allow-env-overrides")]
-        if let Ok(dir) = crate::deployment::value("plana.entelecheia_config_dir") {
+        if let Some(dir) = crate::deployment::value("plana.entelecheia_config_dir") {
             return PathBuf::from(dir);
         }
         // [2] XDG / HOME — standard user config directory. Always absolute;

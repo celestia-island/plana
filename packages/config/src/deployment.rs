@@ -276,3 +276,56 @@ mod tests {
         }
     }
 }
+/// Every declared key must appear in at least one in-crate reader file, and
+/// every file-layer reader must name a declared key.
+///
+/// plana-core has a runtime two-way guard because its readers share one
+/// `from_lookup` closure. plana-config's readers are scattered across six
+/// files and read `value()` directly, so this is a text-level guard over
+/// those files: mechanical, but it makes a dropped row (review R4's
+/// INVALID mutation was invisible here) impossible to miss.
+/// MUT:config-key-row-dropped / MUT:config-reader-renamed.
+#[test]
+fn the_key_table_and_the_readers_agree() {
+    // Readers live across the workspace: in this crate AND in the binary
+    // / rpc-client / bootloader / prompt / llm_provider crates (paths are
+    // relative to this crate's manifest, i.e. packages/config).
+    const READER_FILES: &[&str] = &[
+        "src/app_config.rs",
+        "src/provider_config.rs",
+        "src/context_config.rs",
+        "src/model_preference.rs",
+        "../plana/src/rpc_server/network.rs",
+        "../plana/src/jsonrpc/unix_transport/unix_impl.rs",
+        "../plana/src/jsonrpc/unix_socket/log_socket.rs",
+        "../plana/src/jsonrpc/unix_socket/cosmos_socket.rs",
+        "../rpc-client/src/relay/proxy.rs",
+        "../bootloader/src/stack.rs",
+        "../prompt/src/soul_loader.rs",
+        "../llm_provider/src/openai/mod.rs",
+    ];
+    let corpus: String = READER_FILES
+        .iter()
+        .map(|f| std::fs::read_to_string(f).unwrap_or_default())
+        .collect();
+
+    for (key, _, _) in KEYS {
+        assert!(
+            corpus.contains(&format!("\"{key}\"")),
+            "{key} is declared but no in-crate reader names it"
+        );
+    }
+
+    // Reader call sites come in two shapes: `deployment::value("…")` and
+    // the injected `lookup("…")` closures. Capture both.
+    for marker in ["deployment::value(\"", "lookup(\""] {
+        for (i, _) in corpus.match_indices(marker) {
+            let rest = &corpus[i + marker.len()..];
+            let captured = rest.split('"').next().unwrap_or_default().to_string();
+            assert!(
+                KEYS.iter().any(|(k, _, _)| *k == captured),
+                "reader names {captured:?}, which the key table does not declare"
+            );
+        }
+    }
+}

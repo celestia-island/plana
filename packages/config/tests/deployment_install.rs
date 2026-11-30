@@ -72,7 +72,7 @@ fn an_installed_store_feeds_value_and_secrets_stay_redacted() {
 /// The merge the module docs describe: one file carrying BOTH this module's
 /// keys and plana-core's tuning keys loads through one merged schema. This
 /// test lives here rather than in plana-config's unit tests because the merge
-/// needs a `plana_core::deployment::key_specs()`-shaped argument — and the
+/// needs core-shaped arguments (`plana_core::deployment::schema().keys()` — the
 /// dependency direction is plana-core → plana-config — so the argument is
 /// hand-built to the same shape instead of imported.
 #[test]
