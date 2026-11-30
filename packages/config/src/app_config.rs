@@ -188,7 +188,9 @@ impl UserConfig {
     pub fn discover_config_root() -> PathBuf {
         // Same resolution as config_dir() — no CWD walk-up, no project-layer
         // probing. The config location must be explicitly communicated via
-        // environment (XDG_CONFIG_HOME, HOME, or ENTELECHEIA_CONFIG_DIR),
+        // environment (XDG_CONFIG_HOME, HOME, or the configuration file's
+        // `plana.entelecheia_config_dir` — the retired ENTELECHEIA_CONFIG_DIR
+        // name no longer serves it),
         // never guessed from the working directory. Inside containers /home
         // is a workspace bind-mount, not a place for config files.
         Self::config_dir()
