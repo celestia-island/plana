@@ -35,6 +35,7 @@ pub mod llm_image_content;
 pub mod logger;
 pub mod model_tier;
 pub mod ref_namespace;
+pub mod relay_forward;
 pub mod shell_safety;
 pub mod state_tree;
 pub mod thread_types;
