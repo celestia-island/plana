@@ -28,7 +28,7 @@ npm = "0.1.14"
 # repositories: inferred from the root Cargo.toml, a change to that one line
 # would agree with its own baseline and stay green (2026-11-29, ledger L14352).
 # The exempted crates below keep their own lines.
-cargo = "0.9.3"
+cargo = "0.9.4"
 
 [exempt.cargo]
 "packages/config" = "independently published line: 0.9.2 is the first number carrying the `deployment` module (ledger L14369)"
