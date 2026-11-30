@@ -39,8 +39,10 @@ pub enum ProxyDecision {
 }
 
 /// Resolve the decision: `override` (from the bridge's persisted
-/// settings) wins; otherwise the `PLANA_PROXY` / `PLANA_PROXY_SCHEME`
-/// (etc.) environment pair; otherwise direct.
+/// settings) wins; otherwise the configuration file's `plana.proxy` /
+/// `plana.proxy_scheme` / `plana.proxy_username` / `plana.proxy_password`
+/// (the retired `PLANA_PROXY*` environment names deliberately no longer
+/// serve them); otherwise direct.
 pub fn resolve(override_config: Option<&ProxyConfig>) -> ProxyDecision {
     if let Some(config) = override_config {
         if config.host.trim().is_empty() {

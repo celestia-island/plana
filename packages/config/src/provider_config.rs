@@ -459,8 +459,10 @@ impl ProviderConfigData {
 /// paths (descending priority — first entry wins).
 ///
 /// Priority layers:
-///   [1] ENV layer — `ENTELECHEIA_CONFIG_PATH` (explicit file) then
-///       `ENTELECHEIA_CONFIG_DIR/provider_config.toml` (explicit directory)
+///   [1] FILE layer — `plana.entelecheia_config_path` (explicit file) then
+///       `plana.entelecheia_config_dir/provider_config.toml` (explicit
+///       directory); the retired `ENTELECHEIA_CONFIG_*` environment names
+///       no longer serve these keys
 ///   [2] GLOBAL layer — `UserConfig::config_dir()/provider_config.toml`
 ///       (resolved via XDG_CONFIG_HOME / HOME, never CWD)
 fn config_chain() -> Vec<PathBuf> {

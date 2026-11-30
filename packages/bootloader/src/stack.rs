@@ -52,7 +52,7 @@ pub fn socket_dir_ext4() -> String {
 /// tmpfs socket dir — used by the TUI unix socket and bind-mounted into the
 /// scepter container, but NOT for evernight's IPC socket (see socket_dir_ext4).
 ///
-/// Overridable via `ENTELECHEIA_SOCKET_DIR` env.
+/// Overridable via `plana.evernight_socket_dir` in the configuration file.
 pub fn socket_dir_tmpfs() -> String {
     plana_config::deployment::value("plana.entelecheia_socket_dir")
         .unwrap_or_else(|| "/run/entelecheia".to_string())
