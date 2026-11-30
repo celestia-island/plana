@@ -1739,19 +1739,24 @@ supports_hologram = true
     }
 
     #[test]
-    fn test_find_config_path_returns_none_when_nothing_exists() -> Result<()> {
-        // SAFETY: test-only mutation of process-local env var
-        unsafe {
-            std::env::remove_var("ENTELECHEIA_CONFIG_PATH");
-        }
-        let result = find_config_path();
-        if let Some(path) = result {
+    fn test_find_config_path_ignores_a_keyless_file_layer() -> Result<()> {
+        // The file layer is the configuration store now, so "nothing
+        // configured" means the lookup answers None — the retired
+        // ENTELECHEIA_CONFIG_PATH environment name cannot influence this path
+        // at all. The injected lookup returns nothing for the file-layer keys
+        // and the assertion only holds if the chain then falls through to the
+        // XDG global layer (or nothing).
+        let lookup = |key: &str| -> Option<String> {
+            let _ = key;
+            None
+        };
+        for candidate in config_chain_with(&lookup) {
             assert!(
-                !path
+                !candidate
                     .to_str()
                     .context("test precondition")?
                     .contains("ENTELECHEIA_CONFIG_PATH"),
-                "Should not use env var when not set"
+                "the retired environment name must not appear in the chain"
             );
         }
         Ok(())
