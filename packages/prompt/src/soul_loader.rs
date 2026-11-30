@@ -160,7 +160,7 @@ impl SoulLoader {
     }
 
     pub fn get_default_lang() -> String {
-        std::env::var("APP_LANG").unwrap_or_else(|_| "zh-Hans".to_string())
+        plana_config::deployment::value("plana.app_lang").unwrap_or_else(|| "zh-Hans".to_string())
     }
 
     pub fn is_valid_lang(lang: &str) -> bool {

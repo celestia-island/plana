@@ -464,14 +464,24 @@ impl ProviderConfigData {
 ///   [2] GLOBAL layer — `UserConfig::config_dir()/provider_config.toml`
 ///       (resolved via XDG_CONFIG_HOME / HOME, never CWD)
 fn config_chain() -> Vec<PathBuf> {
+    config_chain_with(&|key| crate::deployment::value(key))
+}
+
+/// [`config_chain`] over an injected lookup — the seam that keeps the layering
+/// rules testable without touching the process-global store.
+fn config_chain_with(lookup: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
     const FILENAME: &str = "provider_config.toml";
     let mut chain: Vec<PathBuf> = Vec::new();
 
-    // ── [1] ENV layer ─────────────────────────────────────────
-    if let Ok(p) = std::env::var("ENTELECHEIA_CONFIG_PATH") {
+    // ── [1] FILE layer — `entelecheia.config_path` (explicit file) then
+    //       `entelecheia.config_dir/provider_config.toml` (explicit directory),
+    //       both from the configuration file. The old
+    //       `ENTELECHEIA_CONFIG_PATH` / `_DIR` environment names deliberately
+    //       no longer serve these keys.
+    if let Some(p) = lookup("plana.entelecheia_config_path") {
         chain.push(PathBuf::from(p));
     }
-    if let Ok(dir) = std::env::var("ENTELECHEIA_CONFIG_DIR") {
+    if let Some(dir) = lookup("plana.entelecheia_config_dir") {
         chain.push(PathBuf::from(&dir).join(FILENAME));
     }
 
@@ -1696,41 +1706,33 @@ supports_hologram = true
     #[test]
     fn test_find_config_path_env_var_takes_priority() -> Result<()> {
         let tmp = std::env::temp_dir();
-        let env_path = tmp.join("entelecheia_test_env_config.toml");
-        std::fs::write(&env_path, "[test]\nkey = \"value\"").context("test precondition")?;
+        let file_path = tmp.join("entelecheia_test_env_config.toml");
+        std::fs::write(&file_path, "[test]\nkey = \"value\"").context("test precondition")?;
 
-        let xdg_path = dirs::config_dir().map(|d| d.join("entelecheia/provider_config.toml"));
+        let lookup = |key: &str| -> Option<String> {
+            (key == "plana.entelecheia_config_path")
+                .then(|| file_path.to_string_lossy().into_owned())
+        };
+        let result = config_chain_with(&lookup).into_iter().find(|p| p.exists());
 
-        // SAFETY: test-only mutation of process-local env var
-        unsafe {
-            std::env::set_var(
-                "ENTELECHEIA_CONFIG_PATH",
-                env_path.to_str().context("test precondition")?,
-            );
-        }
-        let result = find_config_path();
-        unsafe {
-            std::env::remove_var("ENTELECHEIA_CONFIG_PATH");
-        }
-
-        let _ = std::fs::remove_file(&env_path);
+        let _ = std::fs::remove_file(&file_path);
 
         assert!(
             result.is_some(),
-            "Should find config at ENTELECHEIA_CONFIG_PATH"
+            "Should find config at the file-layer path"
         );
         let found = result.context("test precondition")?;
         assert_eq!(
-            found, env_path,
-            "ENTELECHEIA_CONFIG_PATH should take priority over other paths"
+            found, file_path,
+            "the file-layer key should take priority over other paths"
         );
 
-        if let Some(xdg) = xdg_path
+        if let Some(xdg) = dirs::config_dir().map(|d| d.join("entelecheia/provider_config.toml"))
             && xdg.exists()
         {
             assert_ne!(
                 found, xdg,
-                "Should NOT match XDG path when ENTELECHEIA_CONFIG_PATH is set"
+                "Should NOT match the XDG path when the file-layer key is set"
             );
         }
         Ok(())

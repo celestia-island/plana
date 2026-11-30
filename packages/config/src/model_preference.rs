@@ -314,10 +314,10 @@ const PREFS_FILENAME: &str = "agent_model_prefs.toml";
 fn prefs_config_chain() -> Vec<std::path::PathBuf> {
     let mut chain: Vec<std::path::PathBuf> = Vec::new();
 
-    if let Ok(p) = std::env::var("ENTELECHEIA_PREFS_PATH") {
+    if let Some(p) = crate::deployment::value("plana.entelecheia_prefs_path") {
         chain.push(std::path::PathBuf::from(p));
     }
-    if let Ok(dir) = std::env::var("ENTELECHEIA_CONFIG_DIR") {
+    if let Some(dir) = crate::deployment::value("plana.entelecheia_config_dir") {
         chain.push(std::path::PathBuf::from(&dir).join(PREFS_FILENAME));
     }
     chain.push(crate::app_config::UserConfig::config_dir().join(PREFS_FILENAME));

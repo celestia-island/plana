@@ -169,7 +169,7 @@ impl UserConfig {
         // ENTELECHEIA_CONFIG_DIR is never read from the environment,
         // preventing remote attackers from redirecting config paths.
         #[cfg(feature = "allow-env-overrides")]
-        if let Ok(dir) = std::env::var("ENTELECHEIA_CONFIG_DIR") {
+        if let Ok(dir) = crate::deployment::value("plana.entelecheia_config_dir") {
             return PathBuf::from(dir);
         }
         // [2] XDG / HOME — standard user config directory. Always absolute;
@@ -447,8 +447,7 @@ fn default_database_url() -> String {
 }
 
 fn default_max_connections() -> u32 {
-    std::env::var("DATABASE_MAX_CONNECTIONS")
-        .ok()
+    crate::deployment::value("plana.database_max_connections")
         .and_then(|s| s.parse().ok())
         .unwrap_or(10)
 }
@@ -563,10 +562,9 @@ impl AppConfig {
             database: DatabaseConfig::from_env(),
             llm: LlmConfig::from_env(),
             websocket: WebSocketConfig {
-                bind_address: std::env::var("WS_BIND_ADDRESS")
-                    .unwrap_or_else(|_| "127.0.0.1:8424".to_string()),
-                max_connections: std::env::var("WS_MAX_CONNECTIONS")
-                    .ok()
+                bind_address: crate::deployment::value("plana.ws_bind_address")
+                    .unwrap_or_else(|| "127.0.0.1:8424".to_string()),
+                max_connections: crate::deployment::value("plana.ws_max_connections")
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(100),
             },

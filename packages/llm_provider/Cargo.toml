@@ -11,6 +11,7 @@ license-file.workspace = true
 workspace = true
 
 [dependencies]
+kirino-config = "^0.9"
 
 plana-config = { workspace = true }
 anyhow.workspace = true

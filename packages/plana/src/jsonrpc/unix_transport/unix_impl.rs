@@ -74,8 +74,7 @@ impl JsonRpcTransport {
             }
             TimeoutPolicy::Persistent => {
                 let started_at = Instant::now();
-                let secs = std::env::var("JSONRPC_PERSISTENT_TIMEOUT_SECS")
-                    .ok()
+                let secs = plana_config::deployment::value("plana.jsonrpc_persistent_timeout_secs")
                     .and_then(|v| v.parse::<u64>().ok())
                     .unwrap_or(30);
                 let deadline = started_at + Duration::from_secs(secs);

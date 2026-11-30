@@ -30,6 +30,10 @@ tracing.workspace = true
 ts-rs.workspace = true
 url.workspace = true
 uuid.workspace = true
+# The family configuration facility (kirino): plana's non-tuning deployment
+# settings (paths / sockets / proxy) come from one explicit file.
+kirino-config = "^0.9"
+
 [features]
 # When enabled (via scepter's embedded-db), trusted env vars like
 # ENTELECHEIA_CONFIG_DIR and ENTELECHEIA_DB_PATH are read at startup.

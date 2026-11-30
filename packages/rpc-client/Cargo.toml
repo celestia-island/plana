@@ -36,6 +36,9 @@ tokio = { workspace = true }
 tokio-tungstenite = { workspace = true }
 tracing = { workspace = true }
 
+plana-config = { path = "../config", version = "^0.8" }
+kirino-config = "^0.9"
+
 [dev-dependencies]
 
 axum = { workspace = true }

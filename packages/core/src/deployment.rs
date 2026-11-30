@@ -117,6 +117,7 @@ pub const KEYS: &[(&str, &str)] = &[
         "TASK_QUEUE_POLL_INTERVALS_MS",
     ),
     ("plana.timeout_thresholds_secs", "TIMEOUT_THRESHOLDS_SECS"),
+    (crate::logger::LOG_DIR_KEY, "LOG_DIR"),
 ];
 
 /// plana's declared keys.

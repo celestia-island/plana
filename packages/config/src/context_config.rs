@@ -54,9 +54,9 @@ impl ConnectionContext {
         if let Some(ref p) = self.socket_path {
             std::path::PathBuf::from(p)
         } else {
-            let dir = std::env::var("ENTELECHEIA_SOCKET_DIR")
+            let dir = crate::deployment::value("plana.entelecheia_socket_dir")
                 .map(std::path::PathBuf::from)
-                .unwrap_or_else(|_| std::path::PathBuf::from("/run/entelecheia"));
+                .unwrap_or_else(|| std::path::PathBuf::from("/run/entelecheia"));
             dir.join("entelecheia-tui.sock")
         }
     }

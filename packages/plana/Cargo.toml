@@ -30,6 +30,8 @@ rpc-server = ["dep:maxminddb"]
 tracing-helpers = ["dep:chrono", "dep:tracing-subscriber"]
 
 [dependencies]
+plana-config = { path = "../config", version = "^0.8" }
+kirino-config = "^0.9"
 # ── absorbed from plana-jsonrpc ─────────────────────────────────
 anyhow = { workspace = true }
 axum = { workspace = true }
