@@ -37,7 +37,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.9.5"
+version = "0.10.0"
 edition = "2024"
 rust-version = "1.96"
 authors = ["langyo <langyo.china@gmail.com>"]
@@ -58,19 +58,19 @@ all = "deny"
 # ── Internal workspace crates (path deps; hyphenated names are the published
 #    crate names, legacy underscore keys alias them via package =) ──
 plana-config = { path = "packages/config", version = "^0.9" }
-plana_core = { path = "packages/core", version = "^0.9", package = "plana-core" }
-plana_domain_agent = { path = "packages/domain_agent", version = "^0.9", package = "plana-domain-agent" }
-plana_domain_skills_permissions = { path = "packages/domain_skills_permissions", version = "^0.9", package = "plana-domain-skills-permissions" }
+plana_core = { path = "packages/core", version = "^0.10", package = "plana-core" }
+plana_domain_agent = { path = "packages/domain_agent", version = "^0.10", package = "plana-domain-agent" }
+plana_domain_skills_permissions = { path = "packages/domain_skills_permissions", version = "^0.10", package = "plana-domain-skills-permissions" }
 plana_infra_services = { package = "plana-infra-services", path = "packages/infra_services", version = "^0.9" }
-plana-infra-utils = { path = "packages/infra_utils", version = "^0.9" }
-plana-llm-provider = { path = "packages/llm_provider", version = "^0.9" }
-plana_macros = { path = "packages/macros", version = "^0.9", package = "plana-macros" }
-plana_prompt = { path = "packages/prompt", version = "^0.9", package = "plana-prompt" }
+plana-infra-utils = { path = "packages/infra_utils", version = "^0.10" }
+plana-llm-provider = { path = "packages/llm_provider", version = "^0.10" }
+plana_macros = { path = "packages/macros", version = "^0.10", package = "plana-macros" }
+plana_prompt = { path = "packages/prompt", version = "^0.10", package = "plana-prompt" }
 plana_state_sync = { path = "packages/state_types", version = "^0.9", package = "plana-state-sync" }
-plana_text = { path = "packages/text", version = "^0.9", package = "plana-text" }
+plana_text = { path = "packages/text", version = "^0.10", package = "plana-text" }
 
-plana = { version = "^0.9", path = "packages/plana" }
-plana-celestia-types = { version = "0.5", path = "packages/celestia-types" }
+plana = { version = "^0.10", path = "packages/plana" }
+plana-celestia-types = { version = "0.6", path = "packages/celestia-types" }
 
 # Container toolkit extracted to the cherino repo (P1 atomic switch):
 # the former packages/container and packages/container_runtime now live at
