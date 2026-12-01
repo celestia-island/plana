@@ -27,8 +27,10 @@ npm = "0.1.14"
 # The cargo baseline is pinned for the same reason as in the other family
 # repositories: inferred from the root Cargo.toml, a change to that one line
 # would agree with its own baseline and stay green (2026-11-29, ledger L14352).
-# The exempted crates below keep their own lines.
-cargo = "0.9.4"
+# The exempted crates below keep their own lines. 0.10.0 = the relay-identity
+# wave (#634 family): a struct-field addition is a major-level API change
+# under cargo-semver-checks, so the whole workspace line moves 0.9 → 0.10.
+cargo = "0.10.0"
 
 [exempt.cargo]
 "packages/config" = "independently published line: 0.9.2 is the first number carrying the `deployment` module (ledger L14369)"
@@ -39,9 +41,9 @@ cargo = "0.9.4"
 "packages/protocol-core" = "independently published line"
 "packages/rpc-client" = "independently published line"
 "packages/rpc-server" = "independently published line"
-"packages/state_types" = "independently published line (plana-state-sync: DependencyDown re-export breaking bump; own 0.4.0 line per PR #553, mirroring the 0.3.0 line #544 cut for the SwarmCursorProjection variant)"
+"packages/state_types" = "independently published line (plana-state-sync: own line; the relay-identity wave rode it 0.9.1 → 0.9.2 for the plana-core ^0.10 pin)"
 "packages/tauri" = "independently published line (plana-tauri: last crates.io release 0.1.20, next 0.1.21; it no longer inherits the workspace 0.1.51 umbrella line)"
-"packages/infra_services" = "independently published line (plana-infra-services: own 0.9 line cut by #605 — constructors take lacrymira_pg::PgExecutor, so a lacrymira type-identity break needs its own minor bump the workspace patch line cannot carry; the exemption entry itself was forgotten there, leaving trunk verify-versions red since 2026-11-22)"
+"packages/infra_services" = "independently published line (plana-infra-services: own 0.9 line cut by #605 — constructors take lacrymira_pg::PgExecutor, so a lacrymira type-identity break needs its own minor bump the workspace patch line cannot carry; the relay-identity wave rode it 0.9.3 → 0.9.4 for the plana-core ^0.10 pin)"
 "packages/bootloader" = "independently published line (plana-bootloader stays at the wave version it last shipped — 0.8.0, already on crates.io, so the publish job skips it this wave; it republishes only when its own manifest bumps)"
 "patches/ts-rs" = "vendored upstream ts-rs patch pinned to 12.0.1"
 "patches/ts-rs-macros" = "vendored upstream ts-rs patch pinned to 12.0.1"

@@ -24,7 +24,7 @@ name = "plana-infra-services"
 # cannot use it (the trait versions are distinct types). 0.9.3 is the same
 # code compiled against the workspace's plana-core 0.9.3 (entelecheia's
 # relay-forward attach is blocked on exactly this; ledger L14369's lesson).
-version = "0.9.3"
+version = "0.9.4"
 edition.workspace = true
 rust-version.workspace = true
 publish = true
