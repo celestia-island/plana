@@ -201,14 +201,24 @@ jobs:
           # own environments. Everything battery-only is CI-verified
           # without the feature.
           publish_crate plana-tauri packages/tauri/Cargo.toml --no-verify
-          publish_crate plana-celestia-types packages/celestia-types/Cargo.toml
           # T1 A-class wave (2026-10-27): the four generic platform crates,
           # closure-clean since #491/#492 (no unpublished family dependencies).
           # Names are service-agnostic per the naming ruling; order respects
           # the intra-wave dependency (llm_provider depends on config).
           publish_crate plana-config packages/config/Cargo.toml
-          publish_crate plana packages/plana/Cargo.toml
+          # relay-identity 0.10 wave (#634/#635): the caret pins moved with
+          # the version line, so crates.io must satisfy the NEW requirement
+          # before any dependent packages — llm-provider before core (core
+          # needs plana-llm-provider ^0.10), core before the umbrella
+          # (umbrella needs plana-core ^0.10; the old order leaned on the
+          # previous wave's 0.9.x still satisfying ^0.9, which ^0.10 does
+          # not), and the umbrella before celestia-types (it takes
+          # `plana = { workspace = true }` = ^0.10 since #159's umbrella
+          # re-export; the 0.10.0 tag run died exactly there).
           publish_crate plana-llm-provider packages/llm_provider/Cargo.toml
+          publish_crate plana-core packages/core/Cargo.toml
+          publish_crate plana packages/plana/Cargo.toml
+          publish_crate plana-celestia-types packages/celestia-types/Cargo.toml
           publish_crate plana-infra-utils packages/infra_utils/Cargo.toml
           publish_crate plana-build-info packages/build_info/Cargo.toml
           # T4c-converged broker dispatch client (the wire contract carrier):
@@ -229,7 +239,6 @@ jobs:
           # intra-family deps — position is free; first here so the
           # dependents it will gain land after it.
           publish_crate plana-billing packages/billing/Cargo.toml
-          publish_crate plana-core packages/core/Cargo.toml
           publish_crate plana-domain-agent packages/domain_agent/Cargo.toml
           publish_crate plana-state-sync packages/state_types/Cargo.toml
           publish_crate plana-domain-skills-permissions packages/domain_skills_permissions/Cargo.toml
