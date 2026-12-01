@@ -19,25 +19,88 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 /// A service published by a mesh node, addressed by the node that hosts it
-/// and the name it was published under.
+/// and one of three addressing dimensions.
 ///
 /// `node_id` is the node's identity as the gateway knows it (the same id a
 /// `PolemosRemote` workspace URI carries as its authority).
+///
+/// # Addressing dimensions and the resolution contract
+///
+/// A service has a human-chosen **alias** (`service_name`, the name it was
+/// published under), a semantic **kind** (`service_type`, e.g. `ssh` — what
+/// the service IS, stable across alias renames) and a publisher-assigned
+/// stable **uid** (`service_uid` — computed by the publisher; evernight
+/// derives it from kind + port. Plana carries it as an opaque,
+/// node-scoped string and never parses it). A consumer that knows the
+/// node's naming never breaks: the implementation — evernight, the only
+/// dialer; this crate performs no lookup — MUST resolve with this
+/// precedence: **uid, then type, then alias**, each lane falling through
+/// to the next when it produces no hit (a stale uid or an unmatched kind
+/// is a weaker guess, never a refusal). A kind matching SEVERAL services
+/// on the node needs a non-empty alias to disambiguate WITHIN that kind
+/// set; disambiguating to nothing — and any lane matching more than one
+/// service — is a `Target` error, never an arbitrary pick. An empty alias
+/// means "no name known"; the alias lane is skipped.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelayTarget {
     /// Hosting node id.
     pub node_id: String,
-    /// Published service name (for example `sftp`).
+    /// Published service alias (for example `sftp`). The weakest addressing
+    /// dimension: it resolves LAST and an empty value skips the lane.
     pub service_name: String,
+    /// Semantic service kind (e.g. `ssh`). `None` = the consumer addresses
+    /// by alias or uid only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_type: Option<String>,
+    /// Publisher-assigned stable service id. `None` = the consumer has no
+    /// uid for the service (it learns one from a `service.list`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_uid: Option<String>,
 }
 
 impl RelayTarget {
-    /// Address `service_name` on `node_id`.
+    /// Address the service published as `service_name` on `node_id`.
     pub fn new(node_id: impl Into<String>, service_name: impl Into<String>) -> Self {
         Self {
             node_id: node_id.into(),
             service_name: service_name.into(),
+            service_type: None,
+            service_uid: None,
         }
+    }
+
+    /// Address the node's service of semantic kind `service_type`, carrying
+    /// the kind as the alias guess (the canonical publishing convention
+    /// names a service after its kind; when the node renamed it, the type
+    /// lane still resolves — the alias guess simply misses).
+    pub fn by_type(node_id: impl Into<String>, service_type: impl Into<String>) -> Self {
+        let service_type = service_type.into();
+        Self {
+            node_id: node_id.into(),
+            service_name: service_type.clone(),
+            service_type: Some(service_type),
+            service_uid: None,
+        }
+    }
+
+    /// Address the node's service by its stable uid, with no alias known.
+    /// The uid is scoped to the node — pairing it with a different
+    /// `node_id` simply finds nothing and degrades through the remaining
+    /// (empty) lanes to a `Target` error.
+    pub fn by_uid(node_id: impl Into<String>, service_uid: impl Into<String>) -> Self {
+        Self {
+            node_id: node_id.into(),
+            service_name: String::new(),
+            service_type: None,
+            service_uid: Some(service_uid.into()),
+        }
+    }
+
+    /// Attach a known uid to an existing target (e.g. after a
+    /// `service.list` lookup returned the stable id for an alias).
+    pub fn with_uid(mut self, service_uid: impl Into<String>) -> Self {
+        self.service_uid = Some(service_uid.into());
+        self
     }
 }
 
@@ -111,6 +174,51 @@ mod tests {
         assert_eq!(wire, r#"{"node_id":"node-a","service_name":"sftp"}"#);
         let back: RelayTarget = serde_json::from_str(&wire).unwrap();
         assert_eq!(back, target);
+    }
+
+    /// Old wire (no identity fields) keeps parsing — the fields are
+    /// additive, so a pre-identity consumer payload stays valid.
+    #[test]
+    fn wire_without_identity_fields_parses_and_omits_them_when_none() {
+        let target: RelayTarget =
+            serde_json::from_str(r#"{"node_id":"node-a","service_name":"ssh"}"#).unwrap();
+        assert_eq!(target.service_type, None);
+        assert_eq!(target.service_uid, None);
+
+        let typed = RelayTarget::by_type("node-a", "ssh");
+        let wire = serde_json::to_string(&typed).unwrap();
+        assert_eq!(
+            wire,
+            r#"{"node_id":"node-a","service_name":"ssh","service_type":"ssh"}"#
+        );
+        let back: RelayTarget = serde_json::from_str(&wire).unwrap();
+        assert_eq!(back, typed);
+    }
+
+    /// The uid lane never leaks an alias guess onto the wire: `by_uid` is
+    /// the "I know nothing but the stable id" constructor.
+    #[test]
+    fn a_uid_target_carries_no_alias_and_round_trips() {
+        let target = RelayTarget::by_uid("node-a", "ssh-1a2b3c4d");
+        assert_eq!(target.service_name, "");
+        assert_eq!(target.service_type, None);
+        let wire = serde_json::to_string(&target).unwrap();
+        assert_eq!(
+            wire,
+            r#"{"node_id":"node-a","service_name":"","service_uid":"ssh-1a2b3c4d"}"#
+        );
+        let back: RelayTarget = serde_json::from_str(&wire).unwrap();
+        assert_eq!(back, target);
+    }
+
+    /// A uid learned from a lookup attaches to an alias-addressed target
+    /// without rebuilding it.
+    #[test]
+    fn with_uid_upgrades_an_existing_target_in_place() {
+        let target = RelayTarget::new("node-a", "ssh").with_uid("ssh-1a2b3c4d");
+        assert_eq!(target.service_name, "ssh");
+        assert_eq!(target.service_uid.as_deref(), Some("ssh-1a2b3c4d"));
+        assert_eq!(target.service_type, None);
     }
 
     #[test]
