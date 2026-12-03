@@ -1,6 +1,9 @@
 [package]
 name = "plana-identity-relay"
-version.workspace = true
+# Independent line since the kirino 0.12 bump (plana #637): the only change
+# was widening the kirino requirement, so it ships as a patch of its own
+# instead of riding a whole-workspace wave.
+version = "0.10.1"
 edition.workspace = true
 rust-version.workspace = true
 publish = true
