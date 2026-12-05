@@ -62,22 +62,42 @@ pub fn rpc_axum_router(methods: RpcMethodMap) -> Router {
     let map_post = map.clone();
     let map_ws = map;
 
-    Router::new().route(
-        "/",
-        post(move |Json(body): Json<Value>| {
-            let map = map_post.clone();
-            async move {
-                match handle_request(&map, body).await {
-                    Ok(response) => Json(serde_json::to_value(response).unwrap()).into_response(),
-                    Err((status, json)) => (status, json).into_response(),
+    Router::new()
+        .route(
+            "/",
+            post(move |Json(body): Json<Value>| {
+                let map = map_post.clone();
+                async move {
+                    match handle_request(&map, body).await {
+                        Ok(response) => {
+                            Json(serde_json::to_value(response).unwrap()).into_response()
+                        }
+                        Err((status, json)) => (status, json).into_response(),
+                    }
                 }
-            }
-        })
-        .get(move |ws: axum::extract::WebSocketUpgrade| {
-            let map = map_ws.clone();
-            async move { ws.on_upgrade(move |socket| handle_ws(socket, map)) }
-        }),
-    )
+            })
+            .get(move |ws: axum::extract::WebSocketUpgrade| {
+                let map = map_ws.clone();
+                async move { ws.on_upgrade(move |socket| handle_ws(socket, map)) }
+            }),
+        )
+        // The shared HTTP surface every plana backend mounts: one `/geo/self`
+        // here is inherited by all of them. The route is always mounted and
+        // answers 404 until a deployment turns it on
+        // (see `rpc_server::geo`). `cfg`-gated because the endpoint needs the
+        // rpc-server feature's databases; a caller without it gets the RPC
+        // router alone.
+        .merge(geo_router())
+}
+
+#[cfg(feature = "rpc-server")]
+fn geo_router() -> Router {
+    crate::rpc_server::geo::router()
+}
+
+#[cfg(not(feature = "rpc-server"))]
+fn geo_router() -> Router {
+    Router::new()
 }
 
 async fn handle_request(
