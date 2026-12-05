@@ -434,7 +434,40 @@ impl PromptTemplateService {
     /// the template's opening `Skill '` plus the marker keeps every other
     /// content on the pass-through path.
     fn is_missing_report_head(error_content: &str) -> bool {
-        error_content.starts_with("Skill '") && error_content.contains(ERR_SKILL_MISSING_REPORT)
+        Self::parse_missing_report_head(error_content).is_some()
+    }
+
+    /// The head template, parsed whole: `Skill '<name>' finished without its
+    /// mandatory report being captured (after <n> retry(ies) | on its first
+    /// attempt)`. Matching the full shape — name span, the marker immediately
+    /// after it, and the retry suffix — rather than two independent
+    /// predicates over model-controllable text (z640-a on #640: `starts_with`
+    /// + `contains` still accepted a head like `Skill 'x' failed: 500` whose
+    /// excerpt quoted the marker). Returns `(name, retries)`; the marker must
+    /// sit in the head segment, before the first blank line.
+    fn parse_missing_report_head(error_content: &str) -> Option<(String, usize)> {
+        let head = match error_content.find("\n\n") {
+            Some(i) => &error_content[..i],
+            None => error_content,
+        };
+        let rest = head.strip_prefix("Skill '")?;
+        let close = rest.find("' ")?;
+        let name = rest[..close].trim();
+        if name.is_empty() {
+            return None;
+        }
+        let after = &rest[close + 2..];
+        let after = after.strip_prefix(ERR_SKILL_MISSING_REPORT)?;
+        let retries = if after == " on its first attempt" {
+            0
+        } else {
+            after
+                .strip_prefix(" after ")?
+                .strip_suffix(" retry(ies)")?
+                .parse::<usize>()
+                .ok()?
+        };
+        Some((name.to_string(), retries))
     }
 
     /// Localize the `SkillMissingReport` head and keep the model-excerpt tail.
@@ -443,29 +476,14 @@ impl PromptTemplateService {
     /// anything after the first blank line is the card's own evidence and is
     /// passed through untouched.
     fn render_missing_report_error(&self, error_content: &str, lang: &str) -> String {
-        let (head, tail) = match error_content.find("\n\n") {
-            Some(i) => (&error_content[..i], &error_content[i..]),
-            None => (error_content, ""),
-        };
-        let name = head.split('\'').nth(1).unwrap_or("").trim();
-        // No quoted name in the head → this is not the template; pass the
-        // content through rather than rendering a card with an empty label.
-        if name.is_empty() {
+        let Some((name, retries)) = Self::parse_missing_report_head(error_content) else {
             return error_content.to_string();
-        }
-        // Only the number between "captured " and "retry"/"attempt" is the
-        // retry count; a digit inside the skill name (`'t4sk'`) must not be
-        // mistaken for it. "on its first attempt" carries no number → 0.
-        let retries = head
-            .split("captured ")
-            .nth(1)
-            .and_then(|rest| {
-                rest.split(|c: char| !c.is_ascii_digit())
-                    .find(|s| !s.is_empty())
-                    .and_then(|s| s.parse::<usize>().ok())
-            })
-            .unwrap_or(0);
-        let mut out = self.render_skill_missing_report_error(name, retries, lang);
+        };
+        let tail = match error_content.find("\n\n") {
+            Some(i) => &error_content[i..],
+            None => "",
+        };
+        let mut out = self.render_skill_missing_report_error(&name, retries, lang);
         if !tail.is_empty() {
             out.push_str(tail);
         }
@@ -960,9 +978,14 @@ mod tests {
             zh.starts_with("技能 `plan_execute` 连续 3 次未调用 `report()`"),
             "head must be localized; got {zh}"
         );
-        assert!(
-            zh.ends_with("What the model produced instead:\n## Plan\nPhase 1."),
-            "the excerpt is evidence and must survive verbatim; got {zh}"
+        // Whole-card equality, not `ends_with`: a dropped MIDDLE blank line
+        // (the head/tail separator) keeps the suffix intact and slips past
+        // `ends_with` (y640-c on #640). MUT:separator-dropped — replacing the
+        // first "\n\n" in the tail with "\n" reds this.
+        assert_eq!(
+            zh,
+            "技能 `plan_execute` 连续 3 次未调用 `report()`，执行已暂停。\n\nWhat the model produced instead:\n## Plan\nPhase 1.",
+            "the whole card — localized head, intact separator, verbatim excerpt"
         );
         // n = 0 is spelled "on its first attempt" — must parse to 0, not to a
         // stray digit from the skill name.
@@ -1001,6 +1024,20 @@ mod tests {
             (
                 "log-line",
                 "2026-12-05 WARN llm_invoke: Skill 'x' finished without its mandatory report being captured after 3 retry(ies)",
+            ),
+            // Starts with `Skill '` but is NOT the template: the name is
+            // followed by a different failure, and only the excerpt quotes
+            // the marker (z640-a). MUT:two-predicate-guard — accepting on
+            // `starts_with("Skill '") && contains(marker)` reds this.
+            (
+                "other-failure-then-marker",
+                "Skill 'plan_execute' failed: upstream tool returned 500\n\nWhat the model produced instead:\nSkill 'x' finished without its mandatory report being captured was the warning I saw",
+            ),
+            // Empty quoted name + marker + tail: passes through, tail intact.
+            // MUT:empty-name-guard — dropping the `name.is_empty()` check reds this.
+            (
+                "empty-name-with-tail",
+                "Skill '' finished without its mandatory report being captured after 3 retry(ies)\n\nWhat the model produced instead:\n## Plan",
             ),
         ] {
             assert_eq!(
