@@ -45,10 +45,16 @@
 //! host (hikari's `setSolarIpLookupSources`), not in this repository.
 //!
 //! Fetch it with `credentials: "omit"` and no custom headers — that is a
-//! simple GET, so no preflight; the handler answers
-//! `Access-Control-Allow-Origin: *` anyway because the payload is a category
-//! for the caller's own address, and `Cache-Control: no-store` because the
-//! answer is per-address.
+//! simple GET, so no preflight; the handler ALWAYS answers
+//! `Access-Control-Allow-Origin: *` (on 200 and on the disabled 404 alike)
+//! because the payload is a category for the caller's own address, and
+//! `Cache-Control: no-store` because the answer is per-address.
+//! MUT:cors-star-dropped — removing the origin header from either response
+//! turns the endpoint pins red (review-verified mutations).
+//! comment-gate-ok: the rest of these module docs are prose-only (mounting
+//! point, attribution scope, database format) — the behaviours they describe
+//! are pinned by the endpoint tests below, whose MUT anchors live at the
+//! pins, not in this prose.
 
 use std::net::IpAddr;
 use std::sync::OnceLock;
