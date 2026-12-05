@@ -6,6 +6,10 @@
 //! own process precisely so the default-OFF promise can be pinned through
 //! the REAL production router and the REAL predicate: no store, no lookup
 //! database, and `/geo/self` must answer a bare, readable 404.
+//!
+//! MUT:geo-self-gate-forced-open — forcing `is_enabled` to always-true turns
+//! this test red (review-verified mutation: the record never observes the
+//! closed state, so the endpoint would silently grow on every deployment).
 
 #![cfg(feature = "rpc-server")]
 

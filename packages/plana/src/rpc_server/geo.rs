@@ -50,11 +50,11 @@
 //! because the payload is a category for the caller's own address, and
 //! `Cache-Control: no-store` because the answer is per-address.
 //! MUT:cors-star-dropped — removing the origin header from either response
-//! turns the endpoint pins red (review-verified mutations).
-//! comment-gate-ok: the rest of these module docs are prose-only (mounting
-//! point, attribution scope, database format) — the behaviours they describe
-//! are pinned by the endpoint tests below, whose MUT anchors live at the
-//! pins, not in this prose.
+//! turns the endpoint pins red (review-verified mutations: the 200-arm pin
+//! and the disabled-404 pin both name this header).
+//!
+//! The mounting/attribution/format paragraphs above are prose only; their
+//! behaviours are pinned by the endpoint tests below.
 
 use std::net::IpAddr;
 use std::sync::OnceLock;
