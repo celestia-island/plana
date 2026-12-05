@@ -777,13 +777,11 @@ def main(argv: list[str] | None = None) -> int:
     total = cities_size + countries_size
     print(f"{cities_path.name}: {len(cities)} cities ({cities_size} bytes)")
     print(f"{countries_path.name}: {len(countries)} keys ({countries_size} bytes)")
-    print(f"total {total} bytes (target < 200000)")
-    if total >= 200_000:
-        print(
-            "error: the pair is above the size target — nothing was written",
-            file=sys.stderr,
-        )
-        return 1
+    print(f"total {total} bytes")
+    # No size ceiling on purpose: the first sketch capped the pair at 200 KB,
+    # but city-level hits need every prefecture-level row (~574 KB today), so
+    # the cap would have silently degraded most of China to "country only".
+    # See geo_data/README.md ("Size, honestly").
     cities_path.write_text(cities_text, encoding="utf-8")
     countries_path.write_text(countries_text, encoding="utf-8")
     return 0

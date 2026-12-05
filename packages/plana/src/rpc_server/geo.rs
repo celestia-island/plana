@@ -205,7 +205,6 @@ impl XdbLookup {
     }
 
     fn search_v4(&self, octets: [u8; 4]) -> Result<Option<String>, String> {
-        self.header()?;
         let (_, index_base, index_end) = self.header()?;
         let bucket = (usize::from(octets[0]) * 256 + usize::from(octets[1])) * 8;
         let vector = self.bytes(XDB_HEADER_LEN + bucket, 8)?;
@@ -1191,8 +1190,10 @@ mod tests {
             .unwrap();
         let response = tower::ServiceExt::oneshot(app, request).await.unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
-        // Zero leakage: no address, no classification, no CORS, no cache
-        // directive — a closed endpoint must not even advertise its shape.
+        // Zero leakage: no address, no classification, no cache directive,
+        // no credentials, no body. The ONE header it does carry is
+        // `Access-Control-Allow-Origin: *` — asserted below — so a browser
+        // can READ the 404 instead of reporting an opaque CORS failure.
         // (Mutation: flipping the gate to always-on turns this red.)
         // The origin header is present so a browser can READ the 404
         // instead of reporting an opaque CORS failure; nothing else is
