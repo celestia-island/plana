@@ -1016,8 +1016,7 @@ mod tests {
             ),
             // Starts with `Skill '` but is NOT the template: the name is
             // followed by a different failure, and only the excerpt quotes
-            // the marker (z640-a). MUT:two-predicate-guard — accepting on
-            // `starts_with("Skill '") && contains(marker)` reds this.
+            // the marker (z640-a). Pinned as pass-through.
             (
                 "other-failure-then-marker",
                 "Skill 'plan_execute' failed: upstream tool returned 500\n\nWhat the model produced instead:\nSkill 'x' finished without its mandatory report being captured was the warning I saw",
@@ -1038,8 +1037,13 @@ mod tests {
                 "marker-in-head-not-template",
                 "Skill 'x' failed: upstream 500; the engine said: finished without its mandatory report being captured\n\nWhat the model produced instead:\nnothing useful",
             ),
-            // Empty quoted name + marker + tail: passes through, tail intact.
-            // MUT:empty-name-guard — dropping the `name.is_empty()` check reds this.
+            // Empty name between the quotes (+ a tail): the `' ` close is
+            // found at index 0, the name is "", and the `name.is_empty()`
+            // guard returns None so the card passes through untouched.
+            // (Probed: with the guard removed this renders `技能 `` 连续 3
+            // 次…` — a fabricated empty label. `Skill ' finished …`, by
+            // contrast, never reaches the guard: there is no closing `' `.)
+            // MUT:empty-name-guard — dropping the check reds this.
             (
                 "empty-name-with-tail",
                 "Skill '' finished without its mandatory report being captured after 3 retry(ies)\n\nWhat the model produced instead:\n## Plan",
