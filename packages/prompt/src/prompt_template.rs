@@ -990,9 +990,18 @@ mod tests {
     fn marker_inside_other_content_is_not_rewritten() {
         let svc = PromptTemplateService::new().unwrap();
         for (label, content) in [
-            ("excerpt-echo", "Step finished.\n\nWhat the model produced instead:\nThe engine said: a skill finished without its mandatory report being captured, so I will retry."),
-            ("paragraph-before", "Step 3 failed.\n\nSkill 'plan_execute' finished without its mandatory report being captured after 3 retry(ies)"),
-            ("log-line", "2026-12-05 WARN llm_invoke: Skill 'x' finished without its mandatory report being captured after 3 retry(ies)"),
+            (
+                "excerpt-echo",
+                "Step finished.\n\nWhat the model produced instead:\nThe engine said: a skill finished without its mandatory report being captured, so I will retry.",
+            ),
+            (
+                "paragraph-before",
+                "Step 3 failed.\n\nSkill 'plan_execute' finished without its mandatory report being captured after 3 retry(ies)",
+            ),
+            (
+                "log-line",
+                "2026-12-05 WARN llm_invoke: Skill 'x' finished without its mandatory report being captured after 3 retry(ies)",
+            ),
         ] {
             assert_eq!(
                 svc.render_skill_error_content(content, "zh-Hans"),
@@ -1006,7 +1015,10 @@ mod tests {
     /// precedence over the new one. MUT:marker-shortened / MUT:arm-reordered.
     #[test]
     fn missing_report_marker_is_exact_and_last_among_the_arms() {
-        assert_eq!(ERR_SKILL_MISSING_REPORT, "finished without its mandatory report being captured");
+        assert_eq!(
+            ERR_SKILL_MISSING_REPORT,
+            "finished without its mandatory report being captured"
+        );
         let svc = PromptTemplateService::new().unwrap();
         // a content carrying BOTH the head and an earlier arm's marker
         // takes the earlier arm.
@@ -1017,5 +1029,4 @@ mod tests {
             "precedence: the LLM-call arm must win over the missing-report arm; got {out}"
         );
     }
-
 }
