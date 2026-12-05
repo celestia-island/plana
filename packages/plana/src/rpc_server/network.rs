@@ -2,10 +2,10 @@ use crate::http::NetworkInfo;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::OnceLock;
 
-static GEOIP_READER: OnceLock<Option<maxminddb::Reader<Vec<u8>>>> = OnceLock::new();
-static ASN_READER: OnceLock<Option<maxminddb::Reader<Vec<u8>>>> = OnceLock::new();
+pub(crate) static GEOIP_READER: OnceLock<Option<maxminddb::Reader<Vec<u8>>>> = OnceLock::new();
+pub(crate) static ASN_READER: OnceLock<Option<maxminddb::Reader<Vec<u8>>>> = OnceLock::new();
 
-fn geoip_reader() -> Option<&'static maxminddb::Reader<Vec<u8>>> {
+pub(crate) fn geoip_reader() -> Option<&'static maxminddb::Reader<Vec<u8>>> {
     GEOIP_READER
         .get_or_init(|| {
             let path = plana_config::deployment::value("plana.geoip_db_path")
@@ -21,7 +21,7 @@ fn geoip_reader() -> Option<&'static maxminddb::Reader<Vec<u8>>> {
         .as_ref()
 }
 
-fn asn_reader() -> Option<&'static maxminddb::Reader<Vec<u8>>> {
+pub(crate) fn asn_reader() -> Option<&'static maxminddb::Reader<Vec<u8>>> {
     ASN_READER
         .get_or_init(|| {
             let path = plana_config::deployment::value("plana.asn_db_path")
@@ -51,7 +51,7 @@ pub fn detect_network(addr: &SocketAddr, headers: &axum::http::HeaderMap) -> Net
     }
 }
 
-fn client_ip_from_headers(headers: &axum::http::HeaderMap) -> Option<IpAddr> {
+pub(crate) fn client_ip_from_headers(headers: &axum::http::HeaderMap) -> Option<IpAddr> {
     // Audit R1-TY-1: X-Forwarded-For appends per proxy — the RIGHTMOST
     // entry is the one the nearest (trusted) hop added, and the only one
     // a direct client cannot spoof by sending its own header. The old
@@ -100,7 +100,7 @@ fn detect_region(ip: &IpAddr) -> String {
     "XX".into()
 }
 
-fn detect_asn(ip: &IpAddr) -> Option<u32> {
+pub(crate) fn detect_asn(ip: &IpAddr) -> Option<u32> {
     if ip.is_loopback() || is_private(ip) {
         return None;
     }
@@ -114,7 +114,7 @@ fn detect_asn(ip: &IpAddr) -> Option<u32> {
     None
 }
 
-fn is_private(ip: &IpAddr) -> bool {
+pub(crate) fn is_private(ip: &IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_private(),
         IpAddr::V6(_v6) => false,

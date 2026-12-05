@@ -16,6 +16,19 @@ export type DeletedResponse = { deleted: bigint, };
 
 export type ErrorResponse = { error: string, message?: string, };
 
+/**
+ * One visitor's own classification.
+ *
+ * Field names ARE the wire names (single words — no rename attribute).
+ * Absent fields mean "this source did not know", which is different from a
+ * zero: axis consumers must not read a five-field arm as a confident point.
+ */
+export type GeoSelfResponse = { ip: string, latitude?: number, longitude?: number, country?: string, region?: string, city?: string, timezone?: string, asn?: number, org?: string, 
+/**
+ * Which offline source answered: "ip2region" | "maxmind" | "none".
+ */
+source: string, };
+
 export type GrantItem = { id: string, scope: string, user_id: string | null, group_id: string | null, permission: string, resource_id: string | null, granted: boolean, created_at: string, };
 
 export type GrantListResponse = { grants: Array<GrantItem>, };

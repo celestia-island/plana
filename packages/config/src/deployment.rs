@@ -54,9 +54,16 @@ pub const CONFIG_ENV: &str = "PLANA_CONFIG";
 /// Every non-tuning deployment key this workspace reads, with the environment
 /// name it used to come from.
 pub const KEYS: &[(&str, &str, bool)] = &[
-    // … geo/IP databases (rpc_server::network)
+    // … geo/IP databases (rpc_server::network, rpc_server::geo)
     ("plana.geoip_db_path", "GEOIP_DB_PATH", false),
     ("plana.asn_db_path", "ASN_DB_PATH", false),
+    // The self-geo endpoint's own switch and its offline database. Both are
+    // deployment-shape values: the operator drops the xdb at a path they
+    // choose (the shipped files are ~11 MB, far too large to live in a
+    // checkout) and opens the endpoint; an unconfigured deployment keeps the
+    // endpoint answering 404 rather than guessing a path.
+    ("plana.geoip_self_enabled", "GEOIP_SELF_ENABLED", false),
+    ("plana.ip2region_db_path", "IP2REGION_DB_PATH", false),
     // … sockets (jsonrpc transports, bootloader stack, context config)
     (
         "plana.jsonrpc_persistent_timeout_secs",
@@ -219,6 +226,8 @@ mod tests {
             &path,
             "[plana]\n\
              geoip_db_path = \"/var/lib/GeoLite2-City.mmdb\"\n\
+             ip2region_db_path = \"/usr/share/GeoIP/ip2region_v4.xdb\"\n\
+             geoip_self_enabled = \"true\"\n\
              entelecheia_socket_dir = \"/run/entelecheia\"\n\
              proxy = \"proxy.example.test:3128\"\n\
              proxy_password = \"sentinel-8c4\"\n",
@@ -232,6 +241,14 @@ mod tests {
         assert_eq!(
             store.plain("plana.geoip_db_path").as_deref(),
             Some("/var/lib/GeoLite2-City.mmdb")
+        );
+        assert_eq!(
+            store.plain("plana.ip2region_db_path").as_deref(),
+            Some("/usr/share/GeoIP/ip2region_v4.xdb")
+        );
+        assert_eq!(
+            store.plain("plana.geoip_self_enabled").as_deref(),
+            Some("true")
         );
         // The password is declared secret, so it must not surface as plain.
         assert!(store.plain("plana.proxy_password").is_none());
@@ -297,6 +314,7 @@ fn the_key_table_and_the_readers_agree() {
         "src/context_config.rs",
         "src/model_preference.rs",
         "../plana/src/rpc_server/network.rs",
+        "../plana/src/rpc_server/geo.rs",
         "../plana/src/jsonrpc/unix_transport/unix_impl.rs",
         "../plana/src/jsonrpc/unix_socket/log_socket.rs",
         "../plana/src/jsonrpc/unix_socket/cosmos_socket.rs",

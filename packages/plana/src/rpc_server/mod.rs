@@ -7,8 +7,12 @@
 //! - [`sse`] — Server-Sent Events handler with keep-alive heartbeat
 //! - [`network`] — request transport/geolocation detection
 //!   ([`detect_network`]) for populating connection metadata
+//! - [`geo`] — the offline `GET /geo/self` endpoint a frontend asks its own
+//!   origin for, instead of calling a third-party locator
 
+pub mod geo;
 pub mod network;
 pub mod sse;
 
+pub use geo::GeoSelfResponse;
 pub use network::detect_network;
