@@ -11,6 +11,12 @@ const ERR_NO_MODELS_AVAILABLE: &str = "No models available";
 const ERR_MODEL_SELECTION_FAILED: &str = "Model selection failed";
 const ERR_EMPTY_RESPONSE: &str = "empty response";
 const ERR_LLM_CALL_FAILED: &str = "LLM call failed";
+/// Head of the `SkillMissingReport` detail scepter builds
+/// (`llm_invoke.rs`, "finished without its mandatory report being captured").
+/// The detail continues with a `\n\nWhat the model produced instead:` excerpt
+/// that must survive translation, so this is matched and only the head is
+/// replaced — unlike the whole-content substitutions below.
+const ERR_SKILL_MISSING_REPORT: &str = "finished without its mandatory report being captured";
 
 static SYSTEM_TEMPLATE: &str = r#"## Environment
 
@@ -413,9 +419,41 @@ impl PromptTemplateService {
             self.render_empty_response_error(error_content, lang)
         } else if error_content.contains(ERR_LLM_CALL_FAILED) {
             self.render_llm_call_error(error_content, lang)
+        } else if error_content.contains(ERR_SKILL_MISSING_REPORT) {
+            self.render_missing_report_error(error_content, lang)
         } else {
             error_content.to_string()
         }
+    }
+
+    /// Localize the `SkillMissingReport` head and keep the model-excerpt tail.
+    /// The head is `Skill '<name>' finished without its mandatory report being
+    /// captured after <n> retry(ies)` (also "on its first attempt" for n = 0);
+    /// anything after the first blank line is the card's own evidence and is
+    /// passed through untouched.
+    fn render_missing_report_error(&self, error_content: &str, lang: &str) -> String {
+        let (head, tail) = match error_content.find("\n\n") {
+            Some(i) => (&error_content[..i], &error_content[i..]),
+            None => (error_content, ""),
+        };
+        let name = head.split('\'').nth(1).unwrap_or("").trim();
+        // Only the number between "captured " and "retry"/"attempt" is the
+        // retry count; a digit inside the skill name (`'t4sk'`) must not be
+        // mistaken for it. "on its first attempt" carries no number → 0.
+        let retries = head
+            .split("captured ")
+            .nth(1)
+            .and_then(|rest| {
+                rest.split(|c: char| !c.is_ascii_digit())
+                    .find(|s| !s.is_empty())
+                    .and_then(|s| s.parse::<usize>().ok())
+            })
+            .unwrap_or(0);
+        let mut out = self.render_skill_missing_report_error(name, retries, lang);
+        if !tail.is_empty() {
+            out.push_str(tail);
+        }
+        out
     }
 
     fn render_model_selection_error(&self, _error_content: &str, lang: &str) -> String {
@@ -888,5 +926,42 @@ mod tests {
             );
         }
         Ok(())
+    }
+    /// The `SkillMissingReport` card scepter builds carries two parts: a fixed
+    /// head and the model's own excerpt after a blank line. The head must be
+    /// localized; the excerpt is evidence and must pass through untouched —
+    /// which is why this is not a whole-content substitution like the three
+    /// arms above. Before this branch the whole card fell through
+    /// `error_content.to_string()` and a zh-Hans UI showed English.
+    /// MUT:head-only-not-replaced — dropping the branch leaves the head in
+    /// English and reds this.
+    #[test]
+    fn missing_report_error_localizes_the_head_and_keeps_the_excerpt() {
+        let svc = PromptTemplateService::new().unwrap();
+        let detail = "Skill 'plan_execute' finished without its mandatory report being captured after 3 retry(ies)\n\nWhat the model produced instead:\n## Plan\nPhase 1.";
+        let zh = svc.render_skill_error_content(detail, "zh-Hans");
+        assert!(
+            zh.starts_with("技能 `plan_execute` 连续 3 次未调用 `report()`"),
+            "head must be localized; got {zh}"
+        );
+        assert!(
+            zh.ends_with("What the model produced instead:\n## Plan\nPhase 1."),
+            "the excerpt is evidence and must survive verbatim; got {zh}"
+        );
+        // n = 0 is spelled "on its first attempt" — must parse to 0, not to a
+        // stray digit from the skill name.
+        let first = svc.render_skill_error_content(
+            "Skill 't4sk' finished without its mandatory report being captured on its first attempt",
+            "zh-Hans",
+        );
+        assert!(
+            first.contains("连续 0 次"),
+            "first-attempt head must parse to 0 retries; got {first}"
+        );
+        // A non-missing-report content is still passed through untouched.
+        assert_eq!(
+            svc.render_skill_error_content("some other failure", "zh-Hans"),
+            "some other failure"
+        );
     }
 }
