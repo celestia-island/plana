@@ -550,16 +550,25 @@ fn resolve(ip: IpAddr, lookup: Option<&dyn IpLookup>) -> GeoSelfResponse {
         .and_then(|lookup| from_ip2region(ip, lookup))
         .or_else(|| from_maxmind(ip))
         .unwrap_or_else(|| GeoSelfResponse::unknown(ip));
-
-    if response.source != "none" {
-        // The ASN database is a separate file and an independent question:
-        // it answers for an address either source placed, and its absence
-        // must not degrade the answer above (and vice versa).
-        if let Some(asn) = crate::rpc_server::network::detect_asn(&ip) {
-            response.asn = Some(asn);
-        }
-    }
+    attach_asn(&mut response, ip, &|ip| {
+        crate::rpc_server::network::detect_asn(&ip)
+    });
     response
+}
+
+/// The ASN database is a separate file and an independent question: it
+/// answers for an address a source PLACED, and its absence must not degrade
+/// that answer (nor may the operator attribution ride an address nothing
+/// could place). The reader is a parameter so the predicate itself — the
+/// part a private address must be protected by — is directly pinnable; the
+/// real reader is a process-global no test binary can install.
+fn attach_asn(response: &mut GeoSelfResponse, ip: IpAddr, read: &dyn Fn(IpAddr) -> Option<u32>) {
+    if response.source == "none" {
+        return;
+    }
+    if let Some(asn) = read(ip) {
+        response.asn = Some(asn);
+    }
 }
 
 /// The configuration switch, read through its own function so the gate has
@@ -746,6 +755,61 @@ mod tests {
                 assert!((shenzhen.latitude - 22.55).abs() < 1.5, "{shenzhen:?}");
             }
         }
+    }
+
+    #[test]
+    fn asn_rides_only_a_placed_address_through_the_real_predicate() {
+        // The predicate in `attach_asn` is what keeps operator attribution
+        // off an address nothing could place; the reader is injected, so
+        // both directions are observable. A mutation flipping the predicate
+        // to `if true` turns the second half red.
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        let reader = |_: IpAddr| Some(4134u32);
+
+        let mut placed = from_iso(ip, "US");
+        attach_asn(&mut placed, ip, &reader);
+        assert_eq!(placed.asn, Some(4134), "a placed address carries its ASN");
+
+        let mut unplaced = GeoSelfResponse::unknown(ip);
+        attach_asn(&mut unplaced, ip, &reader);
+        assert_eq!(
+            unplaced.asn, None,
+            "an unplaced address must not grow an operator"
+        );
+        assert_eq!(unplaced.source, "none");
+
+        // A silent reader degrades nothing: placement survives without an
+        // operator, and vice versa.
+        let mut placed_silent = from_iso(ip, "US");
+        attach_asn(&mut placed_silent, ip, &|_: IpAddr| None);
+        assert_eq!(placed_silent.asn, None);
+        assert_eq!(placed_silent.country.as_deref(), Some("US"));
+    }
+
+    #[tokio::test]
+    async fn the_real_router_serves_the_endpoint_once_the_fixture_is_armed() {
+        // The merge into `rpc_axum_router` is the endpoint's existence: a
+        // refactor that drops it must turn this red (the route would 404
+        // here), not silently retire `/geo/self` from every backend. This
+        // is the REAL router and the REAL `is_enabled` (the fixture armed
+        // the process store) — the same predicate production reads.
+        install_enabled_fixture();
+        assert!(
+            is_enabled(),
+            "the armed fixture must reach the predicate production reads"
+        );
+        let app = crate::jsonrpc::rpc_axum_router(Default::default());
+        let request = Request::builder()
+            .uri("/geo/self")
+            .header("X-Forwarded-For", "198.51.100.9, 203.0.113.7")
+            .body(Body::empty())
+            .unwrap();
+        let response = tower::ServiceExt::oneshot(app, request).await.unwrap();
+        assert_ne!(
+            response.status(),
+            StatusCode::NOT_FOUND,
+            "the geo route must be mounted on the shared router"
+        );
     }
 
     #[test]

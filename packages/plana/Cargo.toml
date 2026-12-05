@@ -71,5 +71,9 @@ tower = { version = "^0.5", features = ["util"] }
 name = "jsonrpc_bench"
 harness = false
 
+[[test]]
+name = "geo_self_gate"
+required-features = ["rpc-server"]
+
 [package.metadata.docs.rs]
 all-features = true
