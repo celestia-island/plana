@@ -419,11 +419,22 @@ impl PromptTemplateService {
             self.render_empty_response_error(error_content, lang)
         } else if error_content.contains(ERR_LLM_CALL_FAILED) {
             self.render_llm_call_error(error_content, lang)
-        } else if error_content.contains(ERR_SKILL_MISSING_REPORT) {
+        } else if Self::is_missing_report_head(error_content) {
             self.render_missing_report_error(error_content, lang)
         } else {
             error_content.to_string()
         }
+    }
+
+    /// True only for a content that BEGINS as the `SkillMissingReport` head.
+    /// The marker sentence is user-controllable — a model may echo the
+    /// engine's own words inside its excerpt, which scepter appends after the
+    /// head — so a bare `contains` would rewrite unrelated content into a
+    /// fabricated card with an empty skill name (y640-b on #640). Anchoring on
+    /// the template's opening `Skill '` plus the marker keeps every other
+    /// content on the pass-through path.
+    fn is_missing_report_head(error_content: &str) -> bool {
+        error_content.starts_with("Skill '") && error_content.contains(ERR_SKILL_MISSING_REPORT)
     }
 
     /// Localize the `SkillMissingReport` head and keep the model-excerpt tail.
@@ -437,6 +448,11 @@ impl PromptTemplateService {
             None => (error_content, ""),
         };
         let name = head.split('\'').nth(1).unwrap_or("").trim();
+        // No quoted name in the head → this is not the template; pass the
+        // content through rather than rendering a card with an empty label.
+        if name.is_empty() {
+            return error_content.to_string();
+        }
         // Only the number between "captured " and "retry"/"attempt" is the
         // retry count; a digit inside the skill name (`'t4sk'`) must not be
         // mistaken for it. "on its first attempt" carries no number → 0.
@@ -964,4 +980,42 @@ mod tests {
             "some other failure"
         );
     }
+
+    /// The marker is user-controllable (a model may echo the engine's own
+    /// sentence inside its excerpt), so the branch must fire only when the
+    /// content BEGINS as the head. These three shapes are pass-through.
+    /// MUT:marker-unanchored — replacing the guard with a bare `contains`
+    /// reds this.
+    #[test]
+    fn marker_inside_other_content_is_not_rewritten() {
+        let svc = PromptTemplateService::new().unwrap();
+        for (label, content) in [
+            ("excerpt-echo", "Step finished.\n\nWhat the model produced instead:\nThe engine said: a skill finished without its mandatory report being captured, so I will retry."),
+            ("paragraph-before", "Step 3 failed.\n\nSkill 'plan_execute' finished without its mandatory report being captured after 3 retry(ies)"),
+            ("log-line", "2026-12-05 WARN llm_invoke: Skill 'x' finished without its mandatory report being captured after 3 retry(ies)"),
+        ] {
+            assert_eq!(
+                svc.render_skill_error_content(content, "zh-Hans"),
+                content,
+                "{label}: must pass through untouched"
+            );
+        }
+    }
+
+    /// The marker is pinned exactly, and the three pre-existing arms keep
+    /// precedence over the new one. MUT:marker-shortened / MUT:arm-reordered.
+    #[test]
+    fn missing_report_marker_is_exact_and_last_among_the_arms() {
+        assert_eq!(ERR_SKILL_MISSING_REPORT, "finished without its mandatory report being captured");
+        let svc = PromptTemplateService::new().unwrap();
+        // a content carrying BOTH the head and an earlier arm's marker
+        // takes the earlier arm.
+        let both = "Skill 'plan_execute' finished without its mandatory report being captured after 3 retry(ies)\n\nLLM call failed: timeout";
+        let out = svc.render_skill_error_content(&both, "zh-Hans");
+        assert!(
+            !out.starts_with("技能 `plan_execute`"),
+            "precedence: the LLM-call arm must win over the missing-report arm; got {out}"
+        );
+    }
+
 }
