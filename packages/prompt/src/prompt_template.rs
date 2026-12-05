@@ -419,22 +419,11 @@ impl PromptTemplateService {
             self.render_empty_response_error(error_content, lang)
         } else if error_content.contains(ERR_LLM_CALL_FAILED) {
             self.render_llm_call_error(error_content, lang)
-        } else if Self::is_missing_report_head(error_content) {
+        } else if Self::parse_missing_report_head(error_content).is_some() {
             self.render_missing_report_error(error_content, lang)
         } else {
             error_content.to_string()
         }
-    }
-
-    /// True only for a content that BEGINS as the `SkillMissingReport` head.
-    /// The marker sentence is user-controllable — a model may echo the
-    /// engine's own words inside its excerpt, which scepter appends after the
-    /// head — so a bare `contains` would rewrite unrelated content into a
-    /// fabricated card with an empty skill name (y640-b on #640). Anchoring on
-    /// the template's opening `Skill '` plus the marker keeps every other
-    /// content on the pass-through path.
-    fn is_missing_report_head(error_content: &str) -> bool {
-        Self::parse_missing_report_head(error_content).is_some()
     }
 
     /// The head template, parsed whole: `Skill '<name>' finished without its
@@ -1032,6 +1021,22 @@ mod tests {
             (
                 "other-failure-then-marker",
                 "Skill 'plan_execute' failed: upstream tool returned 500\n\nWhat the model produced instead:\nSkill 'x' finished without its mandatory report being captured was the warning I saw",
+            ),
+            // The marker sits INSIDE the head segment but the head is not the
+            // template: a predicate guard (`starts_with("Skill '") &&
+            // contains(marker)` over the whole content) accepts this; the
+            // whole-template parser does not (the name is followed by a
+            // different failure, not by the marker).
+            // Head starts with `Skill '`, the marker sits inside the head,
+            // but the name is followed by a different failure, not by the
+            // marker. Pinned as pass-through. NOTE: no mutation of a
+            // "predicate guard" is observable here — under a whole-template
+            // parser there is no input that a `starts_with && contains` guard
+            // would accept and the suffix check would not also reject, so the
+            // earlier `MUT:two-predicate-guard` claim was withdrawn.
+            (
+                "marker-in-head-not-template",
+                "Skill 'x' failed: upstream 500; the engine said: finished without its mandatory report being captured\n\nWhat the model produced instead:\nnothing useful",
             ),
             // Empty quoted name + marker + tail: passes through, tail intact.
             // MUT:empty-name-guard — dropping the `name.is_empty()` check reds this.
