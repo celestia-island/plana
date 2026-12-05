@@ -1,3 +1,5 @@
+use std::net::IpAddr;
+
 use serde::Serialize;
 use ts_rs::TS;
 
@@ -189,6 +191,73 @@ impl NetworkInfo {
             transport: "sse".into(),
             region: "XX".into(),
             asn: None,
+        }
+    }
+}
+
+// ── Self geo (offline IP lookup) ───────────────────────────
+//
+// The type lives HERE, not in `rpc_server::geo`, because ts-rs exports
+// one shared `httpTypes.ts`: a type behind the `rpc-server` feature
+// would be dropped from the committed bindings by every default-feature
+// `cargo test` and by `just gen bindings` (both run without that
+// feature), leaving the generated contract dependent on which feature
+// set ran last. `protocol-core` is never feature-gated, so the export
+// anchor is stable. The lookup itself (databases, cascade) stays in
+// `rpc_server::geo`.
+
+/// One visitor's own classification.
+///
+/// Field names ARE the wire names (single words — no rename attribute).
+/// Absent fields mean "this source did not know", which is different from a
+/// zero: axis consumers must not read a five-field arm as a confident point.
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export, export_to = "httpTypes.ts")]
+pub struct GeoSelfResponse {
+    pub ip: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub latitude: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub longitude: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub country: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub region: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub city: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub timezone: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub asn: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub org: Option<String>,
+    /// Which offline source answered: "ip2region" | "maxmind" | "none".
+    pub source: String,
+}
+
+impl GeoSelfResponse {
+    /// An address nothing could place.
+    #[must_use]
+    pub fn unknown(ip: IpAddr) -> Self {
+        Self {
+            ip: ip.to_string(),
+            latitude: None,
+            longitude: None,
+            country: None,
+            region: None,
+            city: None,
+            timezone: None,
+            asn: None,
+            org: None,
+            source: "none".into(),
         }
     }
 }

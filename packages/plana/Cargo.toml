@@ -65,7 +65,7 @@ strum.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 # Drives the rpc-server routers as a one-shot service in unit tests.
-tower = { version = "0.5", features = ["util"] }
+tower = { version = "^0.5", features = ["util"] }
 
 [[bench]]
 name = "jsonrpc_bench"

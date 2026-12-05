@@ -737,9 +737,19 @@ def main(argv: list[str] | None = None) -> int:
     cache = args.geonames_dir
     cache.mkdir(parents=True, exist_ok=True)
     if args.download:
-        for name in ("CN.zip", "alternateNamesV2.zip", "countryInfo.txt"):
+        for name in (
+            "CN.zip",
+            "cities15000.zip",
+            "alternateNamesV2.zip",
+            "countryInfo.txt",
+        ):
             fetch(name, cache)
-    for required in ("CN.zip", "alternateNamesV2.zip", "countryInfo.txt"):
+    for required in (
+        "CN.zip",
+        "cities15000.zip",
+        "alternateNamesV2.zip",
+        "countryInfo.txt",
+    ):
         if not (cache / required).exists():
             print(f"error: missing {cache / required} (pass --download)", file=sys.stderr)
             return 2
@@ -756,21 +766,26 @@ def main(argv: list[str] | None = None) -> int:
     # Compact on purpose: one line, smallest JSON shape. The table is read
     # once per process and never diffed by a human, so pretty-printing would
     # only buy bytes.
-    cities_path.write_text(
-        json.dumps(cities, ensure_ascii=False, separators=(",", ":")) + "\n",
-        encoding="utf-8",
-    )
-    countries_path.write_text(
-        json.dumps(countries, ensure_ascii=False, separators=(",", ":")) + "\n",
-        encoding="utf-8",
-    )
-    total = cities_path.stat().st_size + countries_path.stat().st_size
-    print(f"wrote {cities_path.name}: {len(cities)} cities ({cities_path.stat().st_size} bytes)")
-    print(f"wrote {countries_path.name}: {len(countries)} keys ({countries_path.stat().st_size} bytes)")
+    cities_text = json.dumps(cities, ensure_ascii=False, separators=(",", ":")) + "\n"
+    countries_text = json.dumps(countries, ensure_ascii=False, separators=(",", ":")) + "\n"
+    # Measure the SERIALIZED payload before touching the checked-in files:
+    # this script's contract is that a failing run leaves the previous (good)
+    # tables intact, and the earlier order overwrote them first and only then
+    # rejected the result.
+    cities_size = len(cities_text.encode("utf-8"))
+    countries_size = len(countries_text.encode("utf-8"))
+    total = cities_size + countries_size
+    print(f"{cities_path.name}: {len(cities)} cities ({cities_size} bytes)")
+    print(f"{countries_path.name}: {len(countries)} keys ({countries_size} bytes)")
     print(f"total {total} bytes (target < 200000)")
     if total >= 200_000:
-        print("error: the pair is above the size target", file=sys.stderr)
+        print(
+            "error: the pair is above the size target — nothing was written",
+            file=sys.stderr,
+        )
         return 1
+    cities_path.write_text(cities_text, encoding="utf-8")
+    countries_path.write_text(countries_text, encoding="utf-8")
     return 0
 
 

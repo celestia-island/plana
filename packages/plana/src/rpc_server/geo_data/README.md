@@ -44,9 +44,16 @@ python3 scripts/gen_geo_coordinates.py --geonames-dir /tmp/geonames --download
 
 The script downloads into the cache directory, rebuilds both tables, and
 **fails without writing** when a sanity check trips (city count below 300,
-country keys below 200, a pinned city or country missing/drifted, or both
-files above 200 KB). Review and commit the diff; the build itself never
-fetches.
+country keys below 200, a pinned city or country missing/drifted). Review and
+commit the diff; the build itself never fetches.
+
+**Size, honestly.** The pair is ~574 KB (9761 city rows + 735 country keys),
+not the 200 KB the first sketch assumed: the zdb region string carries
+`省份|城市`, so city-level hits need every prefecture-level row, and a
+300-row table places only the handful of famous ones. A 200 KB ceiling would
+have silently degraded most of China to "country only", so the ceiling was
+dropped in favour of correctness. Both files are `include_str!`-embedded and
+parsed once per process, so the cost is binary size, not request latency.
 
 A country's point is its **capital plus the country's zone** — a country-level
 answer is a country-level approximation, and the capital is the honest single

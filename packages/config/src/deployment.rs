@@ -62,6 +62,12 @@ pub const KEYS: &[(&str, &str, bool)] = &[
     // choose (the shipped files are ~11 MB, far too large to live in a
     // checkout) and opens the endpoint; an unconfigured deployment keeps the
     // endpoint answering 404 rather than guessing a path.
+    // NOTE the value form: write it QUOTED —
+    //   geoip_self_enabled = "true"
+    // The store hands values back as strings, so a bare TOML boolean
+    // (`= true`) is read as absent and the endpoint silently stays 404,
+    // with no error anywhere. Same for every other boolean-looking key in
+    // this table.
     ("plana.geoip_self_enabled", "GEOIP_SELF_ENABLED", false),
     ("plana.ip2region_db_path", "IP2REGION_DB_PATH", false),
     // … sockets (jsonrpc transports, bootloader stack, context config)

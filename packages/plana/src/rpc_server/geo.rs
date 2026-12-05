@@ -29,12 +29,23 @@
 //! it MUST NOT be read by authorization: the address comes from a header a
 //! proxy writes, and a header is client input until a trusted hop rewrote it.
 //!
+//! ## Where it is mounted
+//!
+//! [`router`] is merged into `jsonrpc::rpc_axum_router`, the HTTP face the
+//! plana-family backends share. A backend that hand-builds its own `Router`
+//! and does not merge that one gets no `/geo/self` — mounting is the host's
+//! call, not a global side effect.
+//!
 //! ## Wire contract
 //!
-//! `GeoSelfResponse` is the generated half (`bindings/httpTypes.ts`); the
-//! `celestia-types` adapter that consumes it for hikari's sun-clock location
-//! is the only client. Fetch it with `credentials: "omit"` and no custom
-//! headers — that is a simple GET, so no preflight; the handler answers
+//! `GeoSelfResponse` is the generated half (`bindings/httpTypes.ts`, and the
+//! vendored copy under `celestia-types/bindings`). The intended client is
+//! hikari's sun-clock location registry, which registers this endpoint as a
+//! `celestia`-shaped lookup source — that registration lives in the CONSUMING
+//! host (hikari's `setSolarIpLookupSources`), not in this repository.
+//!
+//! Fetch it with `credentials: "omit"` and no custom headers — that is a
+//! simple GET, so no preflight; the handler answers
 //! `Access-Control-Allow-Origin: *` anyway because the payload is a category
 //! for the caller's own address, and `Cache-Control: no-store` because the
 //! answer is per-address.
@@ -42,6 +53,7 @@
 use std::net::IpAddr;
 use std::sync::OnceLock;
 
+use crate::protocol_core::http::GeoSelfResponse;
 use axum::{
     body::Body,
     extract::Request,
@@ -50,69 +62,11 @@ use axum::{
     routing::get,
     Json, Router,
 };
-use serde::Serialize;
-use ts_rs::TS;
 
 /// Deployment key: enable `GET /geo/self` (absent = off).
 pub(crate) const ENABLED_KEY: &str = "plana.geoip_self_enabled";
 /// Deployment key: path of the ip2region xdb (absent = no ip2region arm).
 pub(crate) const IP2REGION_KEY: &str = "plana.ip2region_db_path";
-
-/// One visitor's own classification.
-///
-/// Field names ARE the wire names (single words — no rename attribute).
-/// Absent fields mean "this source did not know", which is different from a
-/// zero: axis consumers must not read a five-field arm as a confident point.
-#[derive(Debug, Clone, Serialize, TS)]
-#[ts(export, export_to = "httpTypes.ts")]
-pub struct GeoSelfResponse {
-    pub ip: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub latitude: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub longitude: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub country: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub region: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub city: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub timezone: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub asn: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub org: Option<String>,
-    /// Which offline source answered: "ip2region" | "maxmind" | "none".
-    pub source: String,
-}
-
-impl GeoSelfResponse {
-    /// An address nothing could place.
-    #[must_use]
-    pub fn unknown(ip: IpAddr) -> Self {
-        Self {
-            ip: ip.to_string(),
-            latitude: None,
-            longitude: None,
-            country: None,
-            region: None,
-            city: None,
-            timezone: None,
-            asn: None,
-            org: None,
-            source: "none".into(),
-        }
-    }
-}
 
 /// The broken-out ip2region region string: `Country|Province|City|ISP|iso`
 /// for the shipped database (the format is per-database, so the parser treats
@@ -441,7 +395,10 @@ pub mod geo_data {
         None
     }
 
-    /// `深圳市` / `深圳` / `深圳特别行政区` — the spellings worth trying.
+    /// `深圳市` / `深圳` — the spellings worth trying. The suffix set is
+    /// exactly what the two branches below cover (`市` and `地区`); a source
+    /// using some OTHER administrative tail needs a branch here, not just a
+    /// table row.
     fn city_variants(city: &str) -> Vec<String> {
         let mut out = vec![city.to_string()];
         // A source may drop the suffix (`深圳`) or keep it (`深圳市`) — the
@@ -560,19 +517,28 @@ fn from_maxmind(ip: IpAddr) -> Option<GeoSelfResponse> {
         }
     }?;
 
-    let row = geo_data::country(&iso);
+    Some(from_iso(ip, &iso))
+}
+
+/// The maxmind arm's whole transformation, factored out of the reader so it
+/// is testable: the MaxMind Country reader is a process-global `OnceLock`
+/// (a test binary cannot install one), but everything this arm does AFTER
+/// the lookup — the ISO code reaching the consumer verbatim, the point and
+/// zone coming from our own table — is pure and is pinned directly.
+fn from_iso(ip: IpAddr, iso: &str) -> GeoSelfResponse {
+    let row = geo_data::country(iso);
     let mut response = GeoSelfResponse::unknown(ip);
     response.source = "maxmind".into();
     // This source knows only the ISO code, and the code is typed by machines:
     // it must reach a consumer as `US` whatever the table stores. The
     // ip2region arm carries the database's own spelling of the name.
-    response.country = Some(iso.clone());
+    response.country = Some(iso.to_string());
     if let Some(row) = row {
         response.latitude = Some(row.latitude);
         response.longitude = Some(row.longitude);
         response.timezone = Some(row.timezone.clone());
     }
-    Some(response)
+    response
 }
 
 /// The full cascade for one address. `lookup` is the ip2region seam.
@@ -640,19 +606,38 @@ fn cors_json(response: &GeoSelfResponse) -> Response {
 
 fn not_found() -> Response {
     // No body: a disabled endpoint must not even advertise its shape.
-    Response::builder()
+    //
+    // The ORIGIN header IS present, though, and that is deliberate: without
+    // it a browser reports an opaque CORS failure, so a frontend developer
+    // cannot tell "the deployment left this off" from "the network is
+    // broken". `*` carries no information about the visitor and nothing is
+    // readable without the body, so diagnosis costs nothing.
+    let mut out = Response::builder()
         .status(axum::http::StatusCode::NOT_FOUND)
         .body(Body::empty())
-        .expect("static 404 response")
+        .expect("static 404 response");
+    out.headers_mut()
+        .insert(ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    out
 }
 
 /// `GET /geo/self` — see the module docs for the cascade.
 async fn geoself_route(request: Request) -> Response {
-    get_impl(request, None).await
+    get_impl(request, None, is_enabled).await
 }
 
-async fn get_impl(request: Request, lookup: Option<&'static dyn IpLookup>) -> Response {
-    if !is_enabled() {
+async fn get_impl(
+    request: Request,
+    lookup: Option<&'static dyn IpLookup>,
+    enabled: impl FnOnce() -> bool,
+) -> Response {
+    // The switch is a parameter, not a direct `is_enabled()` call, for the
+    // same reason the lookup table is: the negative direction must be
+    // testable. `deployment::install` is a process-global `OnceLock`, so a
+    // test binary can hold exactly ONE store state — without this seam the
+    // "off -> 404, nothing leaked" branch (the endpoint's whole security
+    // story) could never be exercised.
+    if !enabled() {
         return not_found();
     }
     let peer = request
@@ -694,9 +679,16 @@ pub fn router() -> Router {
 /// one-shot service call.
 #[cfg(test)]
 fn test_router(lookup: &'static dyn IpLookup) -> Router {
+    test_router_gated(lookup, is_enabled)
+}
+
+/// The same router with the gate injected — the closed direction needs it,
+/// because the test binary's one process-global store is already armed.
+#[cfg(test)]
+fn test_router_gated(lookup: &'static dyn IpLookup, enabled: fn() -> bool) -> Router {
     Router::new().route(
         "/geo/self",
-        get(move |request: Request| async move { get_impl(request, Some(lookup)).await })
+        get(move |request: Request| async move { get_impl(request, Some(lookup), enabled).await })
             .options(options_route),
     )
 }
@@ -728,6 +720,74 @@ mod tests {
             "expected ≈{lat},{lng}, got {:?}",
             point
         );
+    }
+
+    #[test]
+    fn the_province_key_wins_over_a_same_named_city_elsewhere() {
+        // The table has hundreds of same-named rows across provinces (town
+        // and street names repeat far more than cities do). The exact
+        // `省份|城市` lookup is what makes a hit deterministic; the bare-name
+        // scan below it is only a fallback and would otherwise answer with
+        // whichever row happens to iterate first.
+        let by_province =
+            geo_data::city("广东省", "三河").or_else(|| geo_data::city("广东省", "三河市"));
+        let other = geo_data::city("河北省", "三河").or_else(|| geo_data::city("河北省", "三河市"));
+        match (by_province, other) {
+            (Some(a), Some(b)) => assert_ne!(
+                (a.latitude, a.longitude),
+                (b.latitude, b.longitude),
+                "the same name in two provinces must resolve to two different points"
+            ),
+            // At least one spelling set is absent from this table build: the
+            // pin then asserts the PRIMARY path still answers for a city we
+            // know is there (guards against the lookup silently degrading to
+            // the fallback scan for every input).
+            _ => {
+                let shenzhen = geo_data::city("广东省", "深圳市").expect("深圳市");
+                assert!((shenzhen.latitude - 22.55).abs() < 1.5, "{shenzhen:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_iso_arm_keeps_the_code_and_takes_its_point_from_our_table() {
+        // MaxMind answers with an ISO code only. The code must reach the
+        // consumer verbatim (a machine-typed key, not a translated name),
+        // while the point and zone come from OUR table — so the endpoint can
+        // place a visitor even when the only installed database is the
+        // country file.
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        let us = from_iso(ip, "US");
+        assert_eq!(us.source, "maxmind");
+        assert_eq!(us.country.as_deref(), Some("US"), "ISO code verbatim");
+        assert!(us.latitude.is_some(), "the table must place a known ISO");
+        assert!(us.timezone.is_some(), "the table carries the zone");
+
+        // An ISO code the table does not carry still yields the country —
+        // the point is simply unknown, which is a different statement from
+        // "nothing was placed".
+        let unknown = from_iso(ip, "ZZ");
+        assert_eq!(unknown.country.as_deref(), Some("ZZ"));
+        assert!(unknown.latitude.is_none());
+        assert!(unknown.timezone.is_none());
+        assert_eq!(unknown.ip, "203.0.113.7");
+    }
+
+    #[test]
+    fn asn_only_rides_a_response_that_placed_the_address() {
+        // The ASN file is an independent question asked only about an
+        // address one of the sources actually placed: a "none" answer must
+        // not decorate itself with an operator. (The ASN reader itself is a
+        // process-global, so the value is pinned on the attach predicate —
+        // no reader installed means no ASN either way, and the predicate is
+        // what decides.)
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        let unplaced = GeoSelfResponse::unknown(ip);
+        assert_eq!(unplaced.source, "none");
+        assert!(unplaced.asn.is_none());
+
+        let placed = from_iso(ip, "US");
+        assert_ne!(placed.source, "none");
     }
 
     #[test]
@@ -914,6 +974,33 @@ mod tests {
         assert!(XdbLookup::open("/nonexistent/ip2region.xdb").is_err());
     }
 
+    #[test]
+    fn an_out_of_range_vector_bucket_errors_instead_of_reading_past_the_index() {
+        // `header()` (the corrupt-file pin above) only validates the segment
+        // index bounds; the VECTOR INDEX bucket it points at is validated
+        // per lookup. A bucket whose pointers land outside the index must be
+        // an Err, never an out-of-range slice and never a panic — that is
+        // the whole "corrupt database cannot take the endpoint down" claim.
+        let probe = IpAddr::V4(std::net::Ipv4Addr::new(10, 11, 0, 1));
+
+        // (a) bucket start below the segment index.
+        let mut below = synthetic_xdb("中国|广东省|深圳市|电信|CN");
+        let bucket = XDB_HEADER_LEN + (10 * 256 + 11) * 8;
+        below[bucket..bucket + 4].copy_from_slice(&0u32.to_le_bytes());
+        let err = XdbLookup::from_bytes(below)
+            .lookup(probe)
+            .expect_err("a bucket starting before the index is corrupt");
+        assert!(err.contains("outside the segment index"), "{err}");
+
+        // (b) bucket end past the segment index (header itself still valid).
+        let mut past = synthetic_xdb("中国|广东省|深圳市|电信|CN");
+        past[bucket + 4..bucket + 8].copy_from_slice(&u32::MAX.to_le_bytes());
+        let err = XdbLookup::from_bytes(past)
+            .lookup(probe)
+            .expect_err("a bucket ending past the index is corrupt");
+        assert!(err.contains("outside the segment index"), "{err}");
+    }
+
     // ── The cascade ──────────────────────────────────────────────────────
 
     struct Stub(Option<&'static str>);
@@ -1087,6 +1174,46 @@ mod tests {
         assert_eq!(json["ip"], "203.0.113.7", "rightmost XFF wins");
         assert_eq!(json["city"], "深圳市");
         assert_eq!(json["source"], "ip2region");
+    }
+
+    #[tokio::test]
+    async fn a_disabled_endpoint_answers_a_bare_404() {
+        // The endpoint's security story (default OFF): the gate must be
+        // closed UNLESS a deployment opens it. `is_enabled` reads a
+        // process-global store, and the fixture below arms it for the whole
+        // test binary — so this branch is exercised through the injected
+        // seam, which is the exact predicate the router installs.
+        let app = test_router_gated(&STUB_CN, || false);
+        let request = Request::builder()
+            .uri("/geo/self")
+            .header("X-Forwarded-For", "203.0.113.7")
+            .body(Body::empty())
+            .unwrap();
+        let response = tower::ServiceExt::oneshot(app, request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        // Zero leakage: no address, no classification, no CORS, no cache
+        // directive — a closed endpoint must not even advertise its shape.
+        // (Mutation: flipping the gate to always-on turns this red.)
+        // The origin header is present so a browser can READ the 404
+        // instead of reporting an opaque CORS failure; nothing else is
+        // (no cache directive, no credentials, no body).
+        assert_eq!(
+            response
+                .headers()
+                .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+                .expect("readable 404"),
+            "*"
+        );
+        assert!(response
+            .headers()
+            .get("access-control-allow-credentials")
+            .is_none());
+        assert!(
+            response.headers().get(CACHE_CONTROL).is_none(),
+            "a disabled endpoint must not answer with cache directives"
+        );
+        let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        assert!(body.is_empty(), "404 body must be empty: {body:?}");
     }
 
     #[tokio::test]

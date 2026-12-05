@@ -2,8 +2,8 @@ use crate::http::NetworkInfo;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::OnceLock;
 
-pub(crate) static GEOIP_READER: OnceLock<Option<maxminddb::Reader<Vec<u8>>>> = OnceLock::new();
-pub(crate) static ASN_READER: OnceLock<Option<maxminddb::Reader<Vec<u8>>>> = OnceLock::new();
+static GEOIP_READER: OnceLock<Option<maxminddb::Reader<Vec<u8>>>> = OnceLock::new();
+static ASN_READER: OnceLock<Option<maxminddb::Reader<Vec<u8>>>> = OnceLock::new();
 
 pub(crate) fn geoip_reader() -> Option<&'static maxminddb::Reader<Vec<u8>>> {
     GEOIP_READER
@@ -21,7 +21,7 @@ pub(crate) fn geoip_reader() -> Option<&'static maxminddb::Reader<Vec<u8>>> {
         .as_ref()
 }
 
-pub(crate) fn asn_reader() -> Option<&'static maxminddb::Reader<Vec<u8>>> {
+fn asn_reader() -> Option<&'static maxminddb::Reader<Vec<u8>>> {
     ASN_READER
         .get_or_init(|| {
             let path = plana_config::deployment::value("plana.asn_db_path")

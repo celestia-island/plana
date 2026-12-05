@@ -14,5 +14,7 @@ pub mod geo;
 pub mod network;
 pub mod sse;
 
-pub use geo::GeoSelfResponse;
+// The type lives in protocol_core (feature-independent ts-rs anchor);
+// re-exported here so the geo module's consumers keep one import path.
+pub use crate::protocol_core::http::GeoSelfResponse;
 pub use network::detect_network;
