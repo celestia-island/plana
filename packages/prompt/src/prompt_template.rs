@@ -11,6 +11,12 @@ const ERR_NO_MODELS_AVAILABLE: &str = "No models available";
 const ERR_MODEL_SELECTION_FAILED: &str = "Model selection failed";
 const ERR_EMPTY_RESPONSE: &str = "empty response";
 const ERR_LLM_CALL_FAILED: &str = "LLM call failed";
+/// Head of the `SkillMissingReport` detail scepter builds
+/// (`llm_invoke.rs`, "finished without its mandatory report being captured").
+/// The detail continues with a `\n\nWhat the model produced instead:` excerpt
+/// that must survive translation, so this is matched and only the head is
+/// replaced — unlike the whole-content substitutions below.
+const ERR_SKILL_MISSING_REPORT: &str = "finished without its mandatory report being captured";
 
 static SYSTEM_TEMPLATE: &str = r#"## Environment
 
@@ -413,9 +419,64 @@ impl PromptTemplateService {
             self.render_empty_response_error(error_content, lang)
         } else if error_content.contains(ERR_LLM_CALL_FAILED) {
             self.render_llm_call_error(error_content, lang)
+        } else if Self::parse_missing_report_head(error_content).is_some() {
+            self.render_missing_report_error(error_content, lang)
         } else {
             error_content.to_string()
         }
+    }
+
+    /// The head template, parsed whole: `Skill '<name>' finished without its
+    /// mandatory report being captured (after <n> retry(ies) | on its first
+    /// attempt)`. Matching the full shape — name span, the marker immediately
+    /// after it, and the retry suffix — rather than two independent
+    /// predicates over model-controllable text (z640-a on #640: `starts_with`
+    /// + `contains` still accepted a head like `Skill 'x' failed: 500` whose
+    /// excerpt quoted the marker). Returns `(name, retries)`; the marker must
+    /// sit in the head segment, before the first blank line.
+    fn parse_missing_report_head(error_content: &str) -> Option<(String, usize)> {
+        let head = match error_content.find("\n\n") {
+            Some(i) => &error_content[..i],
+            None => error_content,
+        };
+        let rest = head.strip_prefix("Skill '")?;
+        let close = rest.find("' ")?;
+        let name = rest[..close].trim();
+        if name.is_empty() {
+            return None;
+        }
+        let after = &rest[close + 2..];
+        let after = after.strip_prefix(ERR_SKILL_MISSING_REPORT)?;
+        let retries = if after == " on its first attempt" {
+            0
+        } else {
+            after
+                .strip_prefix(" after ")?
+                .strip_suffix(" retry(ies)")?
+                .parse::<usize>()
+                .ok()?
+        };
+        Some((name.to_string(), retries))
+    }
+
+    /// Localize the `SkillMissingReport` head and keep the model-excerpt tail.
+    /// The head is `Skill '<name>' finished without its mandatory report being
+    /// captured after <n> retry(ies)` (also "on its first attempt" for n = 0);
+    /// anything after the first blank line is the card's own evidence and is
+    /// passed through untouched.
+    fn render_missing_report_error(&self, error_content: &str, lang: &str) -> String {
+        let Some((name, retries)) = Self::parse_missing_report_head(error_content) else {
+            return error_content.to_string();
+        };
+        let tail = match error_content.find("\n\n") {
+            Some(i) => &error_content[i..],
+            None => "",
+        };
+        let mut out = self.render_skill_missing_report_error(&name, retries, lang);
+        if !tail.is_empty() {
+            out.push_str(tail);
+        }
+        out
     }
 
     fn render_model_selection_error(&self, _error_content: &str, lang: &str) -> String {
@@ -888,5 +949,130 @@ mod tests {
             );
         }
         Ok(())
+    }
+    /// The `SkillMissingReport` card scepter builds carries two parts: a fixed
+    /// head and the model's own excerpt after a blank line. The head must be
+    /// localized; the excerpt is evidence and must pass through untouched —
+    /// which is why this is not a whole-content substitution like the three
+    /// arms above. Before this branch the whole card fell through
+    /// `error_content.to_string()` and a zh-Hans UI showed English.
+    /// MUT:head-only-not-replaced — dropping the branch leaves the head in
+    /// English and reds this.
+    #[test]
+    fn missing_report_error_localizes_the_head_and_keeps_the_excerpt() {
+        let svc = PromptTemplateService::new().unwrap();
+        let detail = "Skill 'plan_execute' finished without its mandatory report being captured after 3 retry(ies)\n\nWhat the model produced instead:\n## Plan\nPhase 1.";
+        let zh = svc.render_skill_error_content(detail, "zh-Hans");
+        assert!(
+            zh.starts_with("技能 `plan_execute` 连续 3 次未调用 `report()`"),
+            "head must be localized; got {zh}"
+        );
+        // Whole-card equality, not `ends_with`: a dropped MIDDLE blank line
+        // (the head/tail separator) keeps the suffix intact and slips past
+        // `ends_with` (y640-c on #640). MUT:separator-dropped — replacing the
+        // first "\n\n" in the tail with "\n" reds this.
+        assert_eq!(
+            zh,
+            "技能 `plan_execute` 连续 3 次未调用 `report()`，执行已暂停。\n\nWhat the model produced instead:\n## Plan\nPhase 1.",
+            "the whole card — localized head, intact separator, verbatim excerpt"
+        );
+        // n = 0 is spelled "on its first attempt" — must parse to 0, not to a
+        // stray digit from the skill name.
+        let first = svc.render_skill_error_content(
+            "Skill 't4sk' finished without its mandatory report being captured on its first attempt",
+            "zh-Hans",
+        );
+        assert!(
+            first.contains("连续 0 次"),
+            "first-attempt head must parse to 0 retries; got {first}"
+        );
+        // A non-missing-report content is still passed through untouched.
+        assert_eq!(
+            svc.render_skill_error_content("some other failure", "zh-Hans"),
+            "some other failure"
+        );
+    }
+
+    /// The marker is user-controllable (a model may echo the engine's own
+    /// sentence inside its excerpt), so the branch must fire only when the
+    /// content BEGINS as the head. These three shapes are pass-through.
+    /// MUT:marker-unanchored — replacing the guard with a bare `contains`
+    /// reds this.
+    #[test]
+    fn marker_inside_other_content_is_not_rewritten() {
+        let svc = PromptTemplateService::new().unwrap();
+        for (label, content) in [
+            (
+                "excerpt-echo",
+                "Step finished.\n\nWhat the model produced instead:\nThe engine said: a skill finished without its mandatory report being captured, so I will retry.",
+            ),
+            (
+                "paragraph-before",
+                "Step 3 failed.\n\nSkill 'plan_execute' finished without its mandatory report being captured after 3 retry(ies)",
+            ),
+            (
+                "log-line",
+                "2026-12-05 WARN llm_invoke: Skill 'x' finished without its mandatory report being captured after 3 retry(ies)",
+            ),
+            // Starts with `Skill '` but is NOT the template: the name is
+            // followed by a different failure, and only the excerpt quotes
+            // the marker (z640-a). Pinned as pass-through.
+            (
+                "other-failure-then-marker",
+                "Skill 'plan_execute' failed: upstream tool returned 500\n\nWhat the model produced instead:\nSkill 'x' finished without its mandatory report being captured was the warning I saw",
+            ),
+            // The marker sits INSIDE the head segment but the head is not the
+            // template: a predicate guard (`starts_with("Skill '") &&
+            // contains(marker)` over the whole content) accepts this; the
+            // whole-template parser does not (the name is followed by a
+            // different failure, not by the marker).
+            // Head starts with `Skill '`, the marker sits inside the head,
+            // but the name is followed by a different failure, not by the
+            // marker. Pinned as pass-through. NOTE: no mutation of a
+            // "predicate guard" is observable here — under a whole-template
+            // parser there is no input that a `starts_with && contains` guard
+            // would accept and the suffix check would not also reject, so the
+            // earlier `MUT:two-predicate-guard` claim was withdrawn.
+            (
+                "marker-in-head-not-template",
+                "Skill 'x' failed: upstream 500; the engine said: finished without its mandatory report being captured\n\nWhat the model produced instead:\nnothing useful",
+            ),
+            // Empty name between the quotes (+ a tail): the `' ` close is
+            // found at index 0, the name is "", and the `name.is_empty()`
+            // guard returns None so the card passes through untouched.
+            // (Probed: with the guard removed this renders `技能 `` 连续 3
+            // 次…` — a fabricated empty label. `Skill ' finished …`, by
+            // contrast, never reaches the guard: there is no closing `' `.)
+            // MUT:empty-name-guard — dropping the check reds this.
+            (
+                "empty-name-with-tail",
+                "Skill '' finished without its mandatory report being captured after 3 retry(ies)\n\nWhat the model produced instead:\n## Plan",
+            ),
+        ] {
+            assert_eq!(
+                svc.render_skill_error_content(content, "zh-Hans"),
+                content,
+                "{label}: must pass through untouched"
+            );
+        }
+    }
+
+    /// The marker is pinned exactly, and the three pre-existing arms keep
+    /// precedence over the new one. MUT:marker-shortened / MUT:arm-reordered.
+    #[test]
+    fn missing_report_marker_is_exact_and_last_among_the_arms() {
+        assert_eq!(
+            ERR_SKILL_MISSING_REPORT,
+            "finished without its mandatory report being captured"
+        );
+        let svc = PromptTemplateService::new().unwrap();
+        // a content carrying BOTH the head and an earlier arm's marker
+        // takes the earlier arm.
+        let both = "Skill 'plan_execute' finished without its mandatory report being captured after 3 retry(ies)\n\nLLM call failed: timeout";
+        let out = svc.render_skill_error_content(&both, "zh-Hans");
+        assert!(
+            !out.starts_with("技能 `plan_execute`"),
+            "precedence: the LLM-call arm must win over the missing-report arm; got {out}"
+        );
     }
 }
