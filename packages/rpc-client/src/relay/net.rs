@@ -94,7 +94,10 @@ fn ensure_ring_provider() {
     // Deprecated since rustls 0.23.48 (no post-quantum). Kept deliberately:
     // the workspace enables only the `ring` feature, and `aws-lc-rs` needs a
     // C/CMake toolchain the sandbox image lacks. The ring provider's own
-    // items are private, so it cannot be built explicitly. Scoped allow.
+    // items are private, so it cannot be built explicitly. Scoped allow:
+    // removing it never changes what this fn installs, it only turns a
+    // fresh-target `-D warnings` build red at this line. MUT:allow-removed
+    // — that red is how the pin was verified.
     #[allow(deprecated)]
     let provider = rustls::crypto::ring::default_provider();
     let _ = provider.install_default();
