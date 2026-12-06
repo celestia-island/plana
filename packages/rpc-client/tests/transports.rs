@@ -356,7 +356,9 @@ mod wss {
         let cert = params.self_signed(&key_pair).unwrap();
 
         // Deprecated since rustls 0.23.48 (no post-quantum); ring kept — see
-        // the sibling call sites. Scoped allow.
+        // the sibling call sites. Removing this allow never changes what the
+        // test exercises; it only turns a fresh-target build red here.
+        // MUT:allow-removed — that is how the pin was verified.
         #[allow(deprecated)]
         let provider = rustls::crypto::ring::default_provider();
         let server_config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))

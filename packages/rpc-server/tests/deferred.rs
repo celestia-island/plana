@@ -469,7 +469,9 @@ async fn deferred_ops_are_collectable_over_the_http_fallback() {
     // The registry is server-global, not connection-bound: an op begun on a
     // WebSocket is collectable through the degraded HTTP POST transport.
     // Deprecated since rustls 0.23.48 (no post-quantum); the workspace keeps
-    // the ring feature — see the sibling call sites. Scoped allow.
+    // the ring feature — see the sibling call sites. Removing this allow
+    // never changes what the test exercises; it only turns a fresh-target
+    // build red here. MUT:allow-removed — that is how the pin was verified.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let Fixture {
