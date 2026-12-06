@@ -44,7 +44,9 @@ use futures::Stream;
 /// only the `ring` feature, and switching to `aws-lc-rs` needs a C/CMake
 /// toolchain the sandbox image does not carry. The ring provider's own items
 /// (`Ring`, `SUPPORTED_SIG_ALGS`) are private, so the provider cannot be
-/// built explicitly here. The allow is scoped to this one call.
+/// built explicitly here. The allow is scoped to this one call: removing it
+/// never changes behaviour, it only turns a fresh-target `-D warnings` build
+/// red at this line — which is how the pin was verified.
 pub(crate) fn ensure_rustls_crypto_provider() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
