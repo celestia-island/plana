@@ -38,13 +38,24 @@ use futures::Stream;
 /// (e.g. scepter's russh/hyper-rustls path), in which case `install_default`
 /// returns `AlreadyInstalled` — tolerate that instead of panicking, since
 /// any installed provider satisfies reqwest's requirement.
+///
+/// `ring::default_provider` is deprecated as of rustls 0.23.48 for lacking
+/// post-quantum algorithms. We keep ring deliberately: the workspace enables
+/// only the `ring` feature, and switching to `aws-lc-rs` needs a C/CMake
+/// toolchain the sandbox image does not carry. The ring provider's own items
+/// (`Ring`, `SUPPORTED_SIG_ALGS`) are private, so the provider cannot be
+/// built explicitly here. The allow is scoped to this one call: removing it
+/// never changes behaviour, it only turns a fresh-target `-D warnings` build
+/// red at this line — which is how the pin was verified.
 pub(crate) fn ensure_rustls_crypto_provider() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         if rustls::crypto::CryptoProvider::get_default().is_some() {
             return;
         }
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider();
+        let _ = provider.install_default();
     });
 }
 use serde::{Deserialize, Serialize};

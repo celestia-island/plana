@@ -430,9 +430,10 @@ impl PromptTemplateService {
     /// mandatory report being captured (after <n> retry(ies) | on its first
     /// attempt)`. Matching the full shape — name span, the marker immediately
     /// after it, and the retry suffix — rather than two independent
-    /// predicates over model-controllable text (z640-a on #640: `starts_with`
-    /// + `contains` still accepted a head like `Skill 'x' failed: 500` whose
-    /// excerpt quoted the marker). Returns `(name, retries)`; the marker must
+    /// predicates over model-controllable text (z640-a on #640: a
+    /// `starts_with`/`contains` pair still accepted a head like
+    /// `Skill 'x' failed: 500` whose excerpt quoted the marker). Returns
+    /// `(name, retries)`; the marker must
     /// sit in the head segment, before the first blank line.
     fn parse_missing_report_head(error_content: &str) -> Option<(String, usize)> {
         let head = match error_content.find("\n\n") {
@@ -1069,7 +1070,7 @@ mod tests {
         // a content carrying BOTH the head and an earlier arm's marker
         // takes the earlier arm.
         let both = "Skill 'plan_execute' finished without its mandatory report being captured after 3 retry(ies)\n\nLLM call failed: timeout";
-        let out = svc.render_skill_error_content(&both, "zh-Hans");
+        let out = svc.render_skill_error_content(both, "zh-Hans");
         assert!(
             !out.starts_with("技能 `plan_execute`"),
             "precedence: the LLM-call arm must win over the missing-report arm; got {out}"

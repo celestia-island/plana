@@ -354,6 +354,11 @@ async fn request_guard_denial_answers_32005_without_dispatch() {
 #[tokio::test]
 async fn http_post_fallback_answers_on_the_same_method_map() {
     // The workspace reqwest ships rustls without a crypto provider.
+    // Deprecated since rustls 0.23.48 (no post-quantum); the workspace keeps
+    // the ring feature — see the sibling call sites. Removing this allow
+    // never changes what the test exercises; it only turns a fresh-target
+    // build red here. MUT:allow-removed — that is how the pin was verified.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let url = spawn(base_server(), "/api/ws").await;
     let http_url = url.replace("ws://", "http://");
