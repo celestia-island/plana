@@ -27,14 +27,16 @@ pub(crate) fn connector(danger_accept_invalid_certs: bool) -> Option<Connector> 
     if !danger_accept_invalid_certs {
         return None;
     }
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .expect("the ring provider supports the safe default protocol versions")
-    .dangerous()
-    .with_custom_certificate_verifier(Arc::new(AcceptAnyServerCert))
-    .with_no_client_auth();
+    // Deprecated since rustls 0.23.48 (no post-quantum); kept on the ring
+    // feature deliberately — see the sibling call sites. Scoped allow.
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .expect("the ring provider supports the safe default protocol versions")
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AcceptAnyServerCert))
+        .with_no_client_auth();
     Some(Connector::Rustls(Arc::new(config)))
 }
 

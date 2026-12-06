@@ -91,7 +91,13 @@ pub fn download_client(decision: &ProxyDecision) -> reqwest::Client {
 /// one first. Idempotent by construction: an already-installed
 /// provider (ring or not) stays untouched.
 fn ensure_ring_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // Deprecated since rustls 0.23.48 (no post-quantum). Kept deliberately:
+    // the workspace enables only the `ring` feature, and `aws-lc-rs` needs a
+    // C/CMake toolchain the sandbox image lacks. The ring provider's own
+    // items are private, so it cannot be built explicitly. Scoped allow.
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    let _ = provider.install_default();
 }
 
 /// Translate one `ProxyConfig` into reqwest's proxy type.
