@@ -219,3 +219,108 @@ describe("success path untouched", () => {
     await expect(client.call<{ value: number }>("ok.method", {})).resolves.toEqual({ value: 42 });
   });
 });
+
+// ── SSE URL credential + scope (the ?token= precedent from the WS URL) ──
+
+/**
+ * An SSE channel that is already open and RECORDS the URL it was opened
+ * with — the assertion surface for the URL-construction contract. `onOpen`
+ * fires synchronously so the progressive-connect ladder adopts the sse tier
+ * on its first round (the ws/poll fakes below throw, so sse wins the race).
+ */
+class RecordingOpenSseChannel {
+  readyState: "open" | "closed" = "open";
+  static lastUrl: string | null = null;
+  constructor(url: string) {
+    RecordingOpenSseChannel.lastUrl = url;
+  }
+  onOpen(cb: () => void): () => void {
+    cb();
+    return () => {};
+  }
+  onEvent(): () => void {
+    return () => {};
+  }
+  onError(): () => void {
+    return () => {};
+  }
+  close(): void {
+    this.readyState = "closed";
+  }
+}
+
+function sseClient(rpcPath: string): Promise<RpcClient> {
+  const transport: Transport = {
+    request: async () => {
+      throw new Error("test: http not expected on this lane");
+    },
+    openWs: () => {
+      throw new Error("test: ws not expected on this lane");
+    },
+    openSse: (url: string) =>
+      new RecordingOpenSseChannel(url) as never,
+  };
+  const client = new RpcClient({
+    baseUrl: "https://backend.example.com",
+    rpcPath,
+    getToken: () => "sse-token-1",
+    transport,
+  });
+  client.connect();
+  return new Promise((resolve) => {
+    const off = client.on("state", (e) => {
+      if (e.state === "connected" && e.transportTier === "sse") {
+        off();
+        resolve(client);
+      }
+    });
+  });
+}
+
+describe("SSE URL construction (credential + scope on the URL)", () => {
+  it("carries the token, the session id and the rpcPath's workspace query", async () => {
+    const client = await sseClient("/api/rpc?workspace=ws-123");
+    const url = RecordingOpenSseChannel.lastUrl ?? "";
+    expect(url.startsWith("https://backend.example.com/api/rpc/events?")).toBe(true);
+    const params = new URLSearchParams(url.split("?")[1] ?? "");
+    expect(params.get("token")).toBe("sse-token-1");
+    expect(params.get("workspace")).toBe("ws-123");
+    expect(params.get("session")).toBeTruthy();
+    await client.disconnect();
+    RecordingOpenSseChannel.lastUrl = null;
+  });
+
+  it("still opens without a token (an unauthenticated host answers for itself)", async () => {
+    const transport: Transport = {
+      request: async () => {
+        throw new Error("test: http not expected on this lane");
+      },
+      openWs: () => {
+        throw new Error("test: ws not expected on this lane");
+      },
+      openSse: (url: string) => new RecordingOpenSseChannel(url) as never,
+    };
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      rpcPath: "/api/rpc",
+      getToken: () => null,
+      transport,
+    });
+    client.connect();
+    await new Promise((resolve) => {
+      const off = client.on("state", (e) => {
+        if (e.state === "connected" && e.transportTier === "sse") {
+          off();
+          resolve(null);
+        }
+      });
+    });
+    const params = new URLSearchParams(
+      (RecordingOpenSseChannel.lastUrl ?? "").split("?")[1] ?? "",
+    );
+    expect(params.get("token")).toBeNull();
+    expect(params.get("session")).toBeTruthy();
+    await client.disconnect();
+    RecordingOpenSseChannel.lastUrl = null;
+  });
+});
