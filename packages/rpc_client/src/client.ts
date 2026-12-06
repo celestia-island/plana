@@ -816,7 +816,26 @@ export class RpcClient {
   async #trySseOnce(timeoutMs: number): Promise<boolean> {
     return new Promise((resolve) => {
       const cleanPath = this.#rpcPath.split("?")[0];
-      const url = this.#baseUrl + cleanPath + "/events?session=" + this.#sessionId;
+      // Credential + scope ride the URL (the WS URL's ?token= precedent):
+      // EventSource cannot set an Authorization header, so without
+      // `?token=` the server cannot authenticate this GET at all; and the
+      // rpcPath's own query (every webui consumer passes
+      // `?workspace=<id>`) is what scopes the stream to the caller's
+      // workspace, so it must survive the join. The session id stays the
+      // correlation key for the server-side session registry. Merged
+      // through URLSearchParams for the same reason the WS join once
+      // needed care: naive concatenation let the workspace value swallow
+      // the next parameter (the server then read "X?token=Y" as one
+      // workspace id and the tier never connected).
+      const token = this.#getToken();
+      const params = new URLSearchParams(
+        this.#rpcPath.includes("?") ? this.#rpcPath.split("?")[1]! : "",
+      );
+      if (token) params.set("token", token);
+      params.set("session", this.#sessionId);
+      const search = params.toString();
+      const url =
+        this.#baseUrl + cleanPath + "/events" + (search ? "?" + search : "");
       let settled = false;
 
       const timer = setTimeout(() => {
