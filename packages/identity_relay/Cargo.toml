@@ -3,7 +3,7 @@ name = "plana-identity-relay"
 # Independent line since the kirino 0.12 bump (plana #637): the only change
 # was widening the kirino requirement, so it ships as a patch of its own
 # instead of riding a whole-workspace wave.
-version = "0.10.1"
+version = "0.10.2"
 edition.workspace = true
 rust-version.workspace = true
 publish = true
@@ -18,7 +18,7 @@ workspace = true
 # yuuka 0.6 line noted in `sync`/`celestia-types`), so the rest of plana's
 # graph stays free of it. kirino opens no socket by design; the transport
 # lives here.
-kirino = { version = "^0.12", default-features = false, features = ["auth-oauth"] }
+kirino = { version = "^0.14", default-features = false, features = ["auth-oauth"] }
 anyhow.workspace = true
 async-trait.workspace = true
 reqwest = { workspace = true, features = ["json", "form"] }
