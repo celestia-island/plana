@@ -28,7 +28,7 @@
 
 JSON-RPC 2.0 protocol types, TypeScript bindings, and the documentation hub. Consumed by entelecheia and shittim-chest.
 
-## Quick Start
+## Quick start
 
 ```bash
 # Build
@@ -58,3 +58,7 @@ just fmt-check
 Architecture, design, and guides live at [docs.celestia.world](https://github.com/celestia-island/docs.celestia.world/tree/master/docs/en/guides/platforms).
 
 Source: [plana](https://github.com/celestia-island/plana).
+
+## License
+
+SySL-1.0 (Synthetic Source License). See [LICENSE](./LICENSE) or the [SySL website](https://sysl.celestia.world).
