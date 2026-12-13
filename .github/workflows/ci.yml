@@ -35,7 +35,12 @@ jobs:
       - name: Sync provider registry data
         run: python3 scripts/fetch_provider_registry.py
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo check --all-targets --all-features
+      # L-NEW-32: the committed Cargo.lock is part of the reviewed resolution.
+      # A dependency bump without a lock refresh fails here (resolution-level,
+      # no compilation, no system GTK deps) instead of the runner silently
+      # rewriting the lock in place.
+      - run: cargo metadata --offline --locked --format-version 1 > /dev/null
+      - run: cargo check --locked --all-targets
 
   clippy:
     # Fork pull requests pay for their own CI: this job is heavy (it compiles,
