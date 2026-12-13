@@ -43,6 +43,7 @@ pub mod session;
 pub mod types;
 pub mod unix_socket;
 pub mod unix_transport;
+pub mod wire;
 
 pub use bridge::{
     core_message_to_method_and_params, deserialize_from_jsonrpc, from_jsonrpc_method,
@@ -70,4 +71,9 @@ pub use unix_socket::{
 };
 pub use unix_transport::{
     IncomingMessage, JsonRpcReceiver, JsonRpcSender, JsonRpcServer, JsonRpcTransport, TimeoutPolicy,
+};
+pub use wire::{
+    Frame, FrameError, FrameId, FrameReason, OpPhase, ParsedFrame, WireKind, WireMode,
+    FEATURE_CLIENT_EVENTS, FEATURE_EVENT_FANOUT, FEATURE_KIND, FEATURE_OP, FEATURE_REVERSE_CALL,
+    WIRE_VERSION,
 };
