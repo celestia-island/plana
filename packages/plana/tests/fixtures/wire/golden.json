@@ -932,6 +932,18 @@
         "op_id": null,
         "expires_in": 1800
       }
+    },
+    {
+      "name": "legacy_params_null",
+      "mode": "dual",
+      "valid": true,
+      "legacy": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 42,
+        "method": "m",
+        "params": null
+      }
     }
   ]
 }

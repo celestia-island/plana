@@ -126,7 +126,8 @@ impl fmt::Display for OpPhase {
     }
 }
 
-/// Machine-readable reason attached to a -32600 invalid-frame answer.
+/// Machine-readable reason attached to a -32600 invalid-frame answer
+/// (Parse keeps the spec-mandated -32700).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[ts(export, export_to = "wire.ts")]
@@ -236,8 +237,10 @@ pub struct ParsedFrame {
     pub legacy: bool,
     /// True when a legacy frame carried contradictory JSON-RPC members (a
     /// method together with result/error, or a null id together with a
-    /// method). Dual mode should reject or at least log those instead of
-    /// silently dropping a member. Always false for kind frames.
+    /// method, a method together with result/error, both result and error, a
+    /// non-parse error with a null id, or a null id with a result). Dual mode
+    /// should reject or at least log those instead of silently dropping a
+    /// member. Always false for kind frames.
     pub ambiguous: bool,
 }
 
@@ -321,7 +324,8 @@ pub struct Frame {
     pub jsonrpc: String,
     pub kind: WireKind,
     /// call/reply request correlation. UUID string for new frames; the legacy
-    /// shape may carry a number or null (only for parse-error replies).
+    /// shape may carry a number or null (only for parse / invalid-request
+    /// error replies).
     #[serde(
         default,
         deserialize_with = "deserialize_optional_frame_id",
@@ -1162,8 +1166,11 @@ fn is_uuid_v4_or_v7(value: &str) -> bool {
 const MAX_JS_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 /// The wire-level ceiling for an op validity window (24h); the registry
-/// clamps to the published 10-30 minute band.
+/// clamps to the published 10-30 minute band. The ceiling must never be
+/// tighter than the registry's published maximum, or the server would reject
+/// its own op-acceptance replies.
 const MAX_EXPIRES_IN_SECS: u64 = 86_400;
+const _: () = assert!(MAX_EXPIRES_IN_SECS >= 1800);
 
 impl From<Id> for FrameId {
     fn from(id: Id) -> Self {
@@ -1725,6 +1732,86 @@ mod tests {
                 .reason,
             FrameReason::SeqForbidden
         );
+    }
+
+    #[test]
+    fn every_forbidden_member_rejects_an_explicit_null() {
+        let id = uuid();
+        let op = uuid();
+        let base = |value: Value, key: &str| -> Value {
+            let mut object = value.as_object().cloned().expect("object");
+            object.insert(key.to_string(), Value::Null);
+            Value::Object(object)
+        };
+        let call = json!({"jsonrpc":"2.0","kind":"call","id":id,"method":"m"});
+        let event = json!({"jsonrpc":"2.0","kind":"event","method":"m"});
+        let reply = json!({"jsonrpc":"2.0","kind":"reply","id":id,"result":{}});
+        let reply_op = json!({"jsonrpc":"2.0","kind":"reply","id":id,"op_id":op,"expires_in":1800});
+        let progress =
+            json!({"jsonrpc":"2.0","kind":"op","op_id":op,"phase":"progress","seq":1,"method":"m"});
+        let answer = json!({"jsonrpc":"2.0","kind":"op","op_id":op,"phase":"answer","seq":1,"ref":1,"method":"m"});
+        let done =
+            json!({"jsonrpc":"2.0","kind":"op","op_id":op,"phase":"done","seq":2,"method":"m"});
+        let failed = json!({"jsonrpc":"2.0","kind":"op","op_id":op,"phase":"error","seq":2,"method":"m","error":{"code":-32603,"message":"x"}});
+        let cases = [
+            ("call op_id", base(call.clone(), "op_id")),
+            ("call phase", base(call.clone(), "phase")),
+            ("call seq", base(call.clone(), "seq")),
+            ("call ref", base(call.clone(), "ref")),
+            ("call result", base(call.clone(), "result")),
+            ("call error", base(call.clone(), "error")),
+            ("call expires_in", base(call.clone(), "expires_in")),
+            ("call expires_at", base(call, "expires_at")),
+            ("event id", base(event.clone(), "id")),
+            ("event op_id", base(event.clone(), "op_id")),
+            ("event phase", base(event.clone(), "phase")),
+            ("event seq", base(event.clone(), "seq")),
+            ("event ref", base(event.clone(), "ref")),
+            ("event result", base(event.clone(), "result")),
+            ("event error", base(event.clone(), "error")),
+            ("event expires_in", base(event.clone(), "expires_in")),
+            ("event expires_at", base(event, "expires_at")),
+            ("reply method", base(reply.clone(), "method")),
+            ("reply params", base(reply.clone(), "params")),
+            ("reply phase", base(reply.clone(), "phase")),
+            ("reply seq", base(reply.clone(), "seq")),
+            ("reply ref", base(reply.clone(), "ref")),
+            ("reply expires_in", base(reply.clone(), "expires_in")),
+            ("reply expires_at", base(reply, "expires_at")),
+            ("reply_op result", base(reply_op.clone(), "result")),
+            ("reply_op error", base(reply_op, "error")),
+            ("op id", base(progress.clone(), "id")),
+            ("op expires_in", base(progress.clone(), "expires_in")),
+            ("op expires_at", base(progress.clone(), "expires_at")),
+            ("op progress result", base(progress.clone(), "result")),
+            ("op progress error", base(progress.clone(), "error")),
+            ("op progress ref", base(progress, "ref")),
+            ("op answer result", base(answer.clone(), "result")),
+            ("op answer error", base(answer, "error")),
+            ("op done error", base(done.clone(), "error")),
+            ("op done params", base(done.clone(), "params")),
+            ("op done ref", base(done, "ref")),
+            ("op error result", base(failed.clone(), "result")),
+            ("op error params", base(failed.clone(), "params")),
+            ("op error ref", base(failed, "ref")),
+        ];
+        for (name, frame) in cases {
+            assert!(
+                Frame::parse_value(frame, WireMode::Strict).is_err(),
+                "{name}: an explicit null must not satisfy a forbidden member"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_params_null_is_preserved() {
+        let parsed = Frame::parse_value(
+            json!({"jsonrpc":"2.0","id":42,"method":"m","params":null}),
+            WireMode::Dual,
+        )
+        .expect("legacy request");
+        assert!(parsed.legacy);
+        assert_eq!(parsed.frame.params, Some(Value::Null));
     }
 
     #[test]

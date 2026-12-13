@@ -66,7 +66,7 @@ fn legacy_vectors_keep_their_identity() {
         .iter()
         .filter(|case| case.legacy)
         .collect::<Vec<_>>();
-    assert_eq!(legacy.len(), 6);
+    assert_eq!(legacy.len(), 7);
     for case in legacy {
         let parsed = Frame::parse_value(case.frame.clone(), case.mode)
             .unwrap_or_else(|error| panic!("{}: {error}", case.name));
@@ -94,6 +94,10 @@ fn legacy_vectors_keep_their_identity() {
                 assert_eq!(parsed.frame.result, Some(serde_json::Value::Null));
                 let legacy = parsed.frame.to_legacy_response().expect("representable");
                 assert_eq!(legacy.result, Some(serde_json::Value::Null));
+            }
+            "legacy_params_null" => {
+                assert_eq!(parsed.frame.kind, WireKind::Call);
+                assert_eq!(parsed.frame.params, Some(serde_json::Value::Null));
             }
             "legacy_request_null_id" => {
                 assert_eq!(parsed.frame.kind, WireKind::Event);

@@ -9,7 +9,8 @@ import type { JsonValue } from "./serde_json/JsonValue";
 export type Frame = { jsonrpc: string, kind: WireKind, 
 /**
  * call/reply request correlation. UUID string for new frames; the legacy
- * shape may carry a number or null (only for parse-error replies).
+ * shape may carry a number or null (only for parse / invalid-request
+ * error replies).
  */
 id?: string | number | null, 
 /**
@@ -30,7 +31,8 @@ expires_in?: number,
 expires_at?: number, };
 
 /**
- * Machine-readable reason attached to a -32600 invalid-frame answer.
+ * Machine-readable reason attached to a -32600 invalid-frame answer
+ * (Parse keeps the spec-mandated -32700).
  */
 export type FrameReason = "parse" | "invalid_shape" | "batch_not_supported" | "transport_unsupported" | "missing_kind" | "unknown_kind" | "jsonrpc_version" | "id_missing" | "id_not_uuid" | "id_forbidden" | "method_missing" | "method_forbidden" | "params_forbidden" | "result_and_error" | "result_missing" | "result_forbidden" | "error_required" | "error_forbidden" | "op_id_missing" | "op_id_invalid" | "op_id_forbidden" | "phase_missing" | "phase_unknown" | "phase_forbidden" | "seq_missing" | "seq_invalid" | "seq_forbidden" | "ref_required" | "ref_invalid" | "ref_forbidden" | "expires_required" | "expires_invalid" | "expires_forbidden" | "terminal_violation" | "kind_method_mismatch" | "direction_violation";
 
