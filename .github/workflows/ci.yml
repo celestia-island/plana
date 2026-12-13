@@ -36,11 +36,13 @@ jobs:
         run: python3 scripts/fetch_provider_registry.py
       - uses: dtolnay/rust-toolchain@stable
       # L-NEW-32: the committed Cargo.lock is part of the reviewed resolution.
-      # A dependency bump without a lock refresh fails here (resolution-level,
-      # no compilation, no system GTK deps) instead of the runner silently
-      # rewriting the lock in place.
-      - run: cargo metadata --offline --locked --format-version 1 > /dev/null
-      - run: cargo check --locked --all-targets
+      # A dependency bump without a lock refresh fails here at the resolution
+      # level instead of the runner silently rewriting the lock in place.
+      # (--locked alone is enough: it intercepts the stale lock without
+      # compiling; --offline is deliberately absent because it would false-red
+      # a legitimate bump that introduces an uncached crate.)
+      - run: cargo metadata --locked --format-version 1 > /dev/null
+      - run: cargo check --locked --all-targets --all-features
 
   clippy:
     # Fork pull requests pay for their own CI: this job is heavy (it compiles,
