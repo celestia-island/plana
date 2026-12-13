@@ -1723,6 +1723,10 @@ mod tests {
                 "null id + non-parse error",
                 json!({"jsonrpc":"2.0","id":null,"error":{"code":-32052,"message":"x"}}),
             ),
+            (
+                "method + error",
+                json!({"jsonrpc":"2.0","id":42,"method":"m","error":{"code":-32603,"message":"x"}}),
+            ),
         ] {
             let parsed = Frame::parse_value(frame, WireMode::Dual).expect(name);
             assert!(parsed.legacy, "{name}");
@@ -1844,6 +1848,37 @@ mod tests {
         .expect("legacy request");
         assert!(parsed.legacy);
         assert_eq!(parsed.frame.params, Some(Value::Null));
+    }
+
+    #[test]
+    fn legacy_projection_rejects_incomplete_replies() {
+        let id = Uuid::new_v4().to_string();
+        // op acceptance is caught by the op_id guard …
+        let op = Frame::reply_op(&id, Uuid::new_v4().to_string(), 60, None);
+        assert!(op.to_legacy_response().is_none());
+        // … and a reply with neither result nor error by the double-absent guard.
+        let mut empty = Frame::empty(WireKind::Reply);
+        empty.id = Some(FrameId::String(id));
+        assert!(empty.to_legacy_response().is_none());
+    }
+
+    #[test]
+    fn ref_and_expires_at_bounds_are_pinned() {
+        let op = Uuid::new_v4().to_string();
+        let huge = 9_007_199_254_740_992u64;
+        let frame = Frame::op(op.clone(), OpPhase::Answer, 1, "m").with_ref(huge);
+        assert_eq!(
+            frame.validate().unwrap_err().reason,
+            FrameReason::RefInvalid
+        );
+        for expires_at in [0i64, -1] {
+            let frame =
+                Frame::reply_op(Uuid::new_v4().to_string(), op.clone(), 60, Some(expires_at));
+            assert_eq!(
+                frame.validate().unwrap_err().reason,
+                FrameReason::ExpiresInvalid
+            );
+        }
     }
 
     #[test]

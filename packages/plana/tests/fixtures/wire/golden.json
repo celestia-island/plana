@@ -997,6 +997,35 @@
         "result": {},
         "params": null
       }
+    },
+    {
+      "name": "ref_too_large",
+      "mode": "strict",
+      "valid": false,
+      "reason": "ref_invalid",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "answer",
+        "seq": 1,
+        "ref": 9007199254740992,
+        "method": "m"
+      }
+    },
+    {
+      "name": "reply_op_expires_at_zero",
+      "mode": "strict",
+      "valid": false,
+      "reason": "expires_invalid",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "expires_in": 1800,
+        "expires_at": 0
+      }
     }
   ]
 }
