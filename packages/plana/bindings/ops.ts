@@ -103,7 +103,7 @@ export type DeferredOpStatus = "pending" | "completed" | "failed";
  * bindings, because it is the payload a client must parse out of a
  * deferred outcome (`plana::jsonrpc::deferred`).
  */
-export type JsonRpcError = { code: bigint, message: string, data?: JsonValue, };
+export type JsonRpcError = { code: number, message: string, data?: JsonValue, };
 
 /**
  * `ops.cancel` params.

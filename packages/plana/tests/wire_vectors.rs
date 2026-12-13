@@ -19,6 +19,8 @@ struct Case {
     reason: Option<FrameReason>,
     #[serde(default)]
     legacy: bool,
+    #[serde(default)]
+    ambiguous: bool,
 }
 
 fn load() -> Cases {
@@ -37,8 +39,9 @@ fn golden_wire_vectors() {
         ) {
             (true, Ok(parsed)) => {
                 assert_eq!(parsed.legacy, case.legacy, "{}", case.name);
+                assert_eq!(parsed.ambiguous, case.ambiguous, "{}", case.name);
+                assert!(parsed.validate().is_ok(), "{}", case.name);
                 if !parsed.legacy {
-                    assert!(parsed.frame.validate().is_ok(), "{}", case.name);
                     let round = serde_json::to_value(&parsed.frame).expect("serialize");
                     assert_eq!(round, case.frame, "roundtrip mismatch: {}", case.name);
                 }
@@ -62,7 +65,7 @@ fn legacy_vectors_keep_their_identity() {
         .iter()
         .filter(|case| case.legacy)
         .collect::<Vec<_>>();
-    assert_eq!(legacy.len(), 3);
+    assert_eq!(legacy.len(), 4);
     for case in legacy {
         let parsed = Frame::parse_value(case.frame.clone(), case.mode)
             .unwrap_or_else(|error| panic!("{}: {error}", case.name));
@@ -80,6 +83,10 @@ fn legacy_vectors_keep_their_identity() {
                 assert_eq!(parsed.frame.kind, WireKind::Reply);
                 assert_eq!(parsed.frame.id, Some(FrameId::Number(42)));
                 assert_eq!(parsed.frame.result, Some(serde_json::json!({ "ok": true })));
+            }
+            "legacy_ambiguous_method_and_result" => {
+                assert_eq!(parsed.frame.kind, WireKind::Reply);
+                assert!(parsed.ambiguous);
             }
             other => panic!("unexpected legacy case {other}"),
         }

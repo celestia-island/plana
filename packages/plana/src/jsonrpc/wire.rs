@@ -133,6 +133,8 @@ impl fmt::Display for OpPhase {
 pub enum FrameReason {
     Parse,
     InvalidShape,
+    BatchNotSupported,
+    TransportUnsupported,
     MissingKind,
     UnknownKind,
     JsonrpcVersion,
@@ -157,6 +159,7 @@ pub enum FrameReason {
     SeqInvalid,
     SeqForbidden,
     RefRequired,
+    RefInvalid,
     RefForbidden,
     ExpiresRequired,
     ExpiresForbidden,
@@ -182,13 +185,15 @@ impl FrameError {
         }
     }
 
-    /// The JSON-RPC error object a server answers with.
+    /// The JSON-RPC error object a server answers with. Parse failures keep
+    /// the spec-mandated -32700; every other invalid-frame reason is -32600.
     pub fn to_jsonrpc_error(&self) -> JsonRpcError {
-        JsonRpcError::new(
-            error_codes::INVALID_REQUEST,
-            format!("invalid frame: {}", self.detail),
-        )
-        .with_data(json!({ "reason": self.reason }))
+        let code = match self.reason {
+            FrameReason::Parse => error_codes::PARSE_ERROR,
+            _ => error_codes::INVALID_REQUEST,
+        };
+        JsonRpcError::new(code, format!("invalid frame: {}", self.detail))
+            .with_data(json!({ "reason": self.reason }))
     }
 }
 
@@ -211,7 +216,8 @@ impl From<serde_json::Error> for FrameError {
 #[serde(rename_all = "snake_case")]
 #[ts(export, export_to = "wire.ts")]
 pub enum WireMode {
-    /// Old frames only, old emission shape (the pre-v1 behaviour).
+    /// Accept both shapes (an old peer ignores the extra kind member) and
+    /// emit legacy frames; this is what a pre-v1 server behaves like.
     Legacy,
     /// Accept both, emit kind frames; the migration default.
     #[default]
@@ -227,6 +233,23 @@ pub struct ParsedFrame {
     pub frame: Frame,
     /// True when the input omitted kind and was classified structurally.
     pub legacy: bool,
+    /// True when a legacy frame carried contradictory JSON-RPC members (a
+    /// method together with result/error, or a null id together with a
+    /// method). Dual mode should reject or at least log those instead of
+    /// silently dropping a member. Always false for kind frames.
+    pub ambiguous: bool,
+}
+
+impl ParsedFrame {
+    /// Validate a parsed frame: kind frames go through the per-kind rules;
+    /// legacy frames are already classified and keep their old id shapes.
+    pub fn validate(&self) -> Result<(), FrameError> {
+        if self.legacy {
+            Ok(())
+        } else {
+            self.frame.validate()
+        }
+    }
 }
 
 /// A request/reply id: a UUID string for new frames, or the legacy number /
@@ -279,6 +302,16 @@ where
     FrameId::deserialize(deserializer).map(Some)
 }
 
+/// Keep an explicit JSON null distinct from an absent field: serde's Option
+/// would otherwise fold both into None and a legal result: null would be
+/// rejected as a missing result.
+fn deserialize_present_value<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Value::deserialize(deserializer).map(Some)
+}
+
 /// One wire frame. A flat struct (rather than an enum) keeps the serde and
 /// TypeScript bindings simple; Frame::validate enforces the per-kind rules.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -317,11 +350,21 @@ pub struct Frame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub method: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present_value",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[ts(optional)]
+    #[ts(type = "JsonValue | null")]
     pub params: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present_value",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[ts(optional)]
+    #[ts(type = "JsonValue | null")]
     pub result: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -366,32 +409,58 @@ impl Frame {
         frame
     }
 
-    /// A successful reply.
+    /// A successful reply to a UUID id.
     pub fn reply(id: impl Into<String>, result: Value) -> Self {
+        Self::reply_with_id(FrameId::String(id.into()), result)
+    }
+
+    /// A successful reply preserving any id shape (legacy numbers / null).
+    pub fn reply_with_id(id: FrameId, result: Value) -> Self {
         let mut frame = Self::empty(WireKind::Reply);
-        frame.id = Some(FrameId::String(id.into()));
+        frame.id = Some(id);
         frame.result = Some(result);
         frame
     }
 
-    /// An error reply.
+    /// An error reply to a UUID id.
     pub fn reply_error(id: impl Into<String>, error: JsonRpcError) -> Self {
+        Self::reply_error_with_id(FrameId::String(id.into()), error)
+    }
+
+    /// An error reply preserving any id shape.
+    pub fn reply_error_with_id(id: FrameId, error: JsonRpcError) -> Self {
         let mut frame = Self::empty(WireKind::Reply);
-        frame.id = Some(FrameId::String(id.into()));
+        frame.id = Some(id);
         frame.error = Some(error);
         frame
     }
 
-    /// An op-accepting reply: the call was accepted as a long task; the
-    /// terminal outcome arrives as op frames, never as a second reply.
+    /// The JSON-RPC 2.0 parse / invalid-request error reply: id null.
+    pub fn reply_error_null(error: JsonRpcError) -> Self {
+        Self::reply_error_with_id(FrameId::Null, error)
+    }
+
+    /// An op-accepting reply to a UUID id: the call was accepted as a long
+    /// task; the terminal outcome arrives as op frames, never as a second
+    /// reply.
     pub fn reply_op(
         id: impl Into<String>,
         op_id: impl Into<String>,
         expires_in: u64,
         expires_at: Option<i64>,
     ) -> Self {
+        Self::reply_op_with_id(FrameId::String(id.into()), op_id, expires_in, expires_at)
+    }
+
+    /// An op-accepting reply preserving any id shape.
+    pub fn reply_op_with_id(
+        id: FrameId,
+        op_id: impl Into<String>,
+        expires_in: u64,
+        expires_at: Option<i64>,
+    ) -> Self {
         let mut frame = Self::empty(WireKind::Reply);
-        frame.id = Some(FrameId::String(id.into()));
+        frame.id = Some(id);
         frame.op_id = Some(op_id.into());
         frame.expires_in = Some(expires_in);
         frame.expires_at = expires_at;
@@ -645,11 +714,20 @@ impl Frame {
                     FrameReason::ResultForbidden,
                 )?;
                 forbid(self.error.is_some(), "error", FrameReason::ErrorForbidden)?;
-                if self.r#ref.is_none() {
-                    return Err(FrameError::new(
-                        FrameReason::RefRequired,
-                        "answer requires ref",
-                    ));
+                match self.r#ref {
+                    None => {
+                        return Err(FrameError::new(
+                            FrameReason::RefRequired,
+                            "answer requires ref",
+                        ));
+                    }
+                    Some(0) => {
+                        return Err(FrameError::new(
+                            FrameReason::RefInvalid,
+                            "ref must name an ask seq (>= 1)",
+                        ));
+                    }
+                    Some(_) => {}
                 }
             }
             OpPhase::Done => {
@@ -714,6 +792,33 @@ impl Frame {
                 format!("unknown kind {kind:?}"),
             ));
         }
+        if object.get("jsonrpc").and_then(Value::as_str) != Some(JSONRPC_VERSION) {
+            return Err(FrameError::new(
+                FrameReason::JsonrpcVersion,
+                "kind frames require jsonrpc=\"2.0\"",
+            ));
+        }
+        if let Some(id) = object.get("id") {
+            if !id.is_null() && !id.is_string() && !id.is_number() {
+                return Err(FrameError::new(
+                    FrameReason::IdNotUuid,
+                    "id must be a string, number or null",
+                ));
+            }
+        }
+        for (field, reason) in [
+            ("seq", FrameReason::SeqInvalid),
+            ("ref", FrameReason::RefInvalid),
+        ] {
+            if let Some(value) = object.get(field) {
+                if value.as_u64().is_none() {
+                    return Err(FrameError::new(
+                        reason,
+                        format!("{field} must be a non-negative integer"),
+                    ));
+                }
+            }
+        }
         if let Some(phase) = object.get("phase") {
             let Some(phase) = phase.as_str() else {
                 return Err(FrameError::new(
@@ -737,6 +842,7 @@ impl Frame {
         Ok(ParsedFrame {
             frame,
             legacy: false,
+            ambiguous: false,
         })
     }
 
@@ -748,6 +854,13 @@ impl Frame {
     }
 
     fn parse_legacy(value: Value) -> Result<ParsedFrame, FrameError> {
+        let ambiguous = {
+            let has_method = value.get("method").is_some();
+            let has_result = value.get("result").is_some();
+            let has_error = value.get("error").is_some();
+            let id_null = value.get("id").is_some_and(Value::is_null);
+            (has_method && (has_result || has_error)) || (has_method && id_null)
+        };
         let message: JsonRpcMessage = serde_json::from_value(value)
             .map_err(|error| FrameError::new(FrameReason::Parse, error.to_string()))?;
         let frame = match message {
@@ -760,6 +873,7 @@ impl Frame {
         Ok(ParsedFrame {
             frame,
             legacy: true,
+            ambiguous,
         })
     }
 
@@ -818,9 +932,12 @@ impl Frame {
         })
     }
 
-    /// The legacy response shape for this frame, when representable.
+    /// The legacy response shape for this frame, when representable. An
+    /// op-accepting reply is not representable as a plain response (it has no
+    /// result/error); use [Self::to_legacy_op_accept] for the documented
+    /// result:{op_id,expires_in} shape.
     pub fn to_legacy_response(&self) -> Option<JsonRpcResponse> {
-        if self.kind != WireKind::Reply {
+        if self.kind != WireKind::Reply || self.op_id.is_some() {
             return None;
         }
         Some(JsonRpcResponse {
@@ -829,6 +946,26 @@ impl Frame {
             result: self.result.clone(),
             error: self.error.clone(),
         })
+    }
+
+    /// The legacy op-acceptance shape: a response whose result carries the
+    /// op handle, which is what a pre-v1 client already understands.
+    pub fn to_legacy_op_accept(&self) -> Option<JsonRpcResponse> {
+        if self.kind != WireKind::Reply {
+            return None;
+        }
+        let op_id = self.op_id.as_ref()?;
+        let expires_in = self.expires_in?;
+        let mut result = serde_json::Map::new();
+        result.insert("op_id".into(), json!(op_id));
+        result.insert("expires_in".into(), json!(expires_in));
+        if let Some(expires_at) = self.expires_at {
+            result.insert("expires_at".into(), json!(expires_at));
+        }
+        Some(JsonRpcResponse::success(
+            frame_id_to_id(self.id.as_ref()?),
+            Value::Object(result),
+        ))
     }
 }
 
@@ -1083,6 +1220,141 @@ mod tests {
             .unwrap_err()
             .reason,
             FrameReason::IdNotUuid
+        );
+    }
+
+    #[test]
+    fn explicit_null_result_survives_round_trip() {
+        let frame = Frame::reply(uuid(), Value::Null);
+        frame.validate().expect("null result is legal");
+        let wire = serde_json::to_value(&frame).expect("serialize");
+        assert_eq!(wire["result"], Value::Null);
+        let parsed = Frame::parse_value(wire, WireMode::Strict).expect("parse");
+        assert_eq!(parsed.frame.result, Some(Value::Null));
+
+        let error = Frame::reply_error_null(JsonRpcError::parse_error());
+        error.validate().expect("null-id parse error is legal");
+        let wire = serde_json::to_value(&error).expect("serialize");
+        assert_eq!(wire["id"], Value::Null);
+        let parsed = Frame::parse_value(wire, WireMode::Strict).expect("parse");
+        assert_eq!(parsed.frame.id, Some(FrameId::Null));
+    }
+
+    #[test]
+    fn explicit_null_params_survive_round_trip() {
+        let frame = Frame::call(uuid(), "m", Some(Value::Null));
+        let wire = serde_json::to_value(&frame).expect("serialize");
+        assert_eq!(wire["params"], Value::Null);
+        let parsed = Frame::parse_value(wire, WireMode::Strict).expect("parse");
+        assert_eq!(parsed.frame.params, Some(Value::Null));
+    }
+
+    #[test]
+    fn wire_version_and_features_are_pinned() {
+        assert_eq!(WIRE_VERSION, 1);
+        assert_eq!(FEATURE_KIND, "kind");
+        assert_eq!(FEATURE_OP, "op");
+        assert_eq!(FEATURE_EVENT_FANOUT, "event-fanout");
+        assert_eq!(FEATURE_CLIENT_EVENTS, "client-events");
+        assert_eq!(FEATURE_REVERSE_CALL, "reverse-call");
+    }
+
+    #[test]
+    fn jsonrpc_error_mapping_keeps_parse_at_minus_32700() {
+        let parse = FrameError::new(FrameReason::Parse, "bad json");
+        assert_eq!(parse.to_jsonrpc_error().code, error_codes::PARSE_ERROR);
+        let invalid = FrameError::new(FrameReason::MissingKind, "no kind");
+        let mapped = invalid.to_jsonrpc_error();
+        assert_eq!(mapped.code, error_codes::INVALID_REQUEST);
+        assert_eq!(mapped.data.expect("reason data")["reason"], "missing_kind");
+    }
+
+    #[test]
+    fn legacy_projection_handles_op_acceptance() {
+        let id = uuid();
+        let op = uuid();
+        let frame = Frame::reply_op(&id, &op, 1800, Some(1_700_000_000_000));
+        assert!(frame.to_legacy_response().is_none());
+        let legacy = frame.to_legacy_op_accept().expect("op acceptance shape");
+        assert_eq!(legacy.id, Id::String(id));
+        let result = legacy.result.expect("result");
+        assert_eq!(result["op_id"], op);
+        assert_eq!(result["expires_in"], 1800);
+        assert_eq!(result["expires_at"], 1_700_000_000_000i64);
+    }
+
+    #[test]
+    fn uuid_version_predicate_is_pinned() {
+        for id in [
+            "00000000-0000-1000-8000-000000000000",
+            "00000000-0000-5000-8000-000000000000",
+        ] {
+            let frame = json!({ "jsonrpc": "2.0", "kind": "call", "id": id, "method": "m" });
+            assert_eq!(
+                Frame::parse_value(frame, WireMode::Strict)
+                    .unwrap_err()
+                    .reason,
+                FrameReason::IdNotUuid
+            );
+        }
+    }
+
+    #[test]
+    fn op_error_rejects_params() {
+        let mut frame =
+            Frame::op(uuid(), OpPhase::Error, 1, "m").with_error(JsonRpcError::internal_error("x"));
+        frame.params = Some(json!({}));
+        assert_eq!(
+            frame.validate().unwrap_err().reason,
+            FrameReason::ParamsForbidden
+        );
+    }
+
+    #[test]
+    fn ambiguous_legacy_frames_are_flagged() {
+        let parsed = Frame::parse_value(
+            json!({ "jsonrpc": "2.0", "id": 42, "method": "m", "result": {} }),
+            WireMode::Dual,
+        )
+        .expect("legacy parse");
+        assert!(parsed.legacy);
+        assert!(parsed.ambiguous);
+        assert!(
+            parsed.validate().is_ok(),
+            "legacy frames are classified, not kind-validated"
+        );
+    }
+
+    #[test]
+    fn legacy_mode_accepts_kind_frames_but_marks_them_new() {
+        let frame = json!({
+            "jsonrpc": "2.0",
+            "kind": "call",
+            "id": uuid(),
+            "method": "m"
+        });
+        let parsed = Frame::parse_value(frame, WireMode::Legacy).expect("kind frame");
+        assert!(!parsed.legacy);
+    }
+
+    #[test]
+    fn missing_jsonrpc_is_rejected_for_kind_frames() {
+        let frame = json!({ "kind": "call", "id": uuid(), "method": "m" });
+        assert_eq!(
+            Frame::parse_value(frame, WireMode::Strict)
+                .unwrap_err()
+                .reason,
+            FrameReason::JsonrpcVersion
+        );
+    }
+
+    #[test]
+    fn answer_ref_zero_is_rejected() {
+        let mut frame = Frame::op(uuid(), OpPhase::Answer, 1, "m");
+        frame.r#ref = Some(0);
+        assert_eq!(
+            frame.validate().unwrap_err().reason,
+            FrameReason::RefInvalid
         );
     }
 }

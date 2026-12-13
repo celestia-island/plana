@@ -9,7 +9,9 @@
         "kind": "call",
         "id": "0193f0c2-1111-7abc-8def-0123456789ab",
         "method": "rescue.diagnose",
-        "params": { "x": 1 }
+        "params": {
+          "x": 1
+        }
       }
     },
     {
@@ -20,7 +22,9 @@
         "jsonrpc": "2.0",
         "kind": "reply",
         "id": "0193f0c2-1111-7abc-8def-0123456789ab",
-        "result": { "ok": true }
+        "result": {
+          "ok": true
+        }
       }
     },
     {
@@ -31,7 +35,10 @@
         "jsonrpc": "2.0",
         "kind": "reply",
         "id": "0193f0c2-1111-7abc-8def-0123456789ab",
-        "error": { "code": -32601, "message": "method not found" }
+        "error": {
+          "code": -32601,
+          "message": "method not found"
+        }
       }
     },
     {
@@ -55,7 +62,9 @@
         "jsonrpc": "2.0",
         "kind": "event",
         "method": "Sync.AgentPatch",
-        "params": { "a": 1 }
+        "params": {
+          "a": 1
+        }
       }
     },
     {
@@ -69,7 +78,9 @@
         "phase": "progress",
         "seq": 1,
         "method": "rescue.diagnose",
-        "params": { "step": 1 }
+        "params": {
+          "step": 1
+        }
       }
     },
     {
@@ -83,7 +94,9 @@
         "phase": "ask",
         "seq": 2,
         "method": "rescue.diagnose",
-        "params": { "question": "ok?" }
+        "params": {
+          "question": "ok?"
+        }
       }
     },
     {
@@ -98,7 +111,9 @@
         "seq": 1,
         "ref": 2,
         "method": "rescue.diagnose",
-        "params": { "answer": "yes" }
+        "params": {
+          "answer": "yes"
+        }
       }
     },
     {
@@ -112,7 +127,9 @@
         "phase": "done",
         "seq": 3,
         "method": "rescue.diagnose",
-        "result": { "ok": true }
+        "result": {
+          "ok": true
+        }
       }
     },
     {
@@ -126,7 +143,10 @@
         "phase": "error",
         "seq": 3,
         "method": "rescue.diagnose",
-        "error": { "code": -32055, "message": "cancelled" }
+        "error": {
+          "code": -32055,
+          "message": "cancelled"
+        }
       }
     },
     {
@@ -138,7 +158,12 @@
         "kind": "call",
         "id": "0193f0c2-1111-7abc-8def-0123456789ab",
         "method": "device.connect",
-        "params": { "transport": { "kind": "tcp", "host": "h" } }
+        "params": {
+          "transport": {
+            "kind": "tcp",
+            "host": "h"
+          }
+        }
       }
     },
     {
@@ -157,21 +182,34 @@
       "mode": "strict",
       "valid": false,
       "reason": "unknown_kind",
-      "frame": { "jsonrpc": "2.0", "kind": "task", "method": "m" }
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "task",
+        "method": "m"
+      }
     },
     {
       "name": "call_missing_id",
       "mode": "strict",
       "valid": false,
       "reason": "id_missing",
-      "frame": { "jsonrpc": "2.0", "kind": "call", "method": "m" }
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "method": "m"
+      }
     },
     {
       "name": "call_numeric_id",
       "mode": "strict",
       "valid": false,
       "reason": "id_not_uuid",
-      "frame": { "jsonrpc": "2.0", "kind": "call", "id": 7, "method": "m" }
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": 7,
+        "method": "m"
+      }
     },
     {
       "name": "call_with_result",
@@ -196,7 +234,10 @@
         "kind": "reply",
         "id": "0193f0c2-1111-7abc-8def-0123456789ab",
         "result": {},
-        "error": { "code": -32603, "message": "x" }
+        "error": {
+          "code": -32603,
+          "message": "x"
+        }
       }
     },
     {
@@ -251,7 +292,10 @@
         "phase": "done",
         "seq": 1,
         "method": "m",
-        "error": { "code": -32603, "message": "x" }
+        "error": {
+          "code": -32603,
+          "message": "x"
+        }
       }
     },
     {
@@ -335,7 +379,9 @@
         "jsonrpc": "2.0",
         "id": 42,
         "method": "tool.call",
-        "params": { "tool_name": "x" }
+        "params": {
+          "tool_name": "x"
+        }
       }
     },
     {
@@ -343,14 +389,379 @@
       "mode": "dual",
       "valid": true,
       "legacy": true,
-      "frame": { "jsonrpc": "2.0", "method": "Base.Heartbeat" }
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "Base.Heartbeat"
+      }
     },
     {
       "name": "legacy_response_numeric_id",
       "mode": "dual",
       "valid": true,
       "legacy": true,
-      "frame": { "jsonrpc": "2.0", "id": 42, "result": { "ok": true } }
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 42,
+        "result": {
+          "ok": true
+        }
+      }
+    },
+    {
+      "name": "reply_result_null",
+      "mode": "strict",
+      "valid": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "result": null
+      }
+    },
+    {
+      "name": "reply_null_id_parse_error",
+      "mode": "strict",
+      "valid": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": null,
+        "error": {
+          "code": -32700,
+          "message": "parse error"
+        }
+      }
+    },
+    {
+      "name": "op_done_result_null",
+      "mode": "strict",
+      "valid": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "done",
+        "seq": 4,
+        "method": "m",
+        "result": null
+      }
+    },
+    {
+      "name": "call_params_null",
+      "mode": "strict",
+      "valid": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "method": "m",
+        "params": null
+      }
+    },
+    {
+      "name": "kind_frame_in_legacy_mode",
+      "mode": "legacy",
+      "valid": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "method": "m"
+      }
+    },
+    {
+      "name": "legacy_ambiguous_method_and_result",
+      "mode": "dual",
+      "valid": true,
+      "legacy": true,
+      "ambiguous": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 42,
+        "method": "m",
+        "result": {}
+      }
+    },
+    {
+      "name": "method_missing_event",
+      "mode": "strict",
+      "valid": false,
+      "reason": "method_missing",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "event"
+      }
+    },
+    {
+      "name": "method_forbidden_reply",
+      "mode": "strict",
+      "valid": false,
+      "reason": "method_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "method": "m",
+        "result": {}
+      }
+    },
+    {
+      "name": "params_forbidden_reply",
+      "mode": "strict",
+      "valid": false,
+      "reason": "params_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "params": {},
+        "result": {}
+      }
+    },
+    {
+      "name": "op_id_forbidden_call",
+      "mode": "strict",
+      "valid": false,
+      "reason": "op_id_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "method": "m"
+      }
+    },
+    {
+      "name": "op_id_missing",
+      "mode": "strict",
+      "valid": false,
+      "reason": "op_id_missing",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "phase": "progress",
+        "seq": 1,
+        "method": "m"
+      }
+    },
+    {
+      "name": "op_id_invalid",
+      "mode": "strict",
+      "valid": false,
+      "reason": "op_id_invalid",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "not-a-uuid",
+        "phase": "progress",
+        "seq": 1,
+        "method": "m"
+      }
+    },
+    {
+      "name": "phase_missing",
+      "mode": "strict",
+      "valid": false,
+      "reason": "phase_missing",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "seq": 1,
+        "method": "m"
+      }
+    },
+    {
+      "name": "phase_forbidden_event",
+      "mode": "strict",
+      "valid": false,
+      "reason": "phase_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "event",
+        "phase": "progress",
+        "method": "m"
+      }
+    },
+    {
+      "name": "seq_invalid",
+      "mode": "strict",
+      "valid": false,
+      "reason": "seq_invalid",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "progress",
+        "seq": 0,
+        "method": "m"
+      }
+    },
+    {
+      "name": "seq_forbidden_call",
+      "mode": "strict",
+      "valid": false,
+      "reason": "seq_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "seq": 1,
+        "method": "m"
+      }
+    },
+    {
+      "name": "ref_forbidden_progress",
+      "mode": "strict",
+      "valid": false,
+      "reason": "ref_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "progress",
+        "seq": 1,
+        "ref": 1,
+        "method": "m"
+      }
+    },
+    {
+      "name": "expires_forbidden_call",
+      "mode": "strict",
+      "valid": false,
+      "reason": "expires_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "expires_in": 10,
+        "method": "m"
+      }
+    },
+    {
+      "name": "result_missing",
+      "mode": "strict",
+      "valid": false,
+      "reason": "result_missing",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab"
+      }
+    },
+    {
+      "name": "jsonrpc_version",
+      "mode": "strict",
+      "valid": false,
+      "reason": "jsonrpc_version",
+      "frame": {
+        "jsonrpc": "1.0",
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "method": "m"
+      }
+    },
+    {
+      "name": "ref_invalid_answer",
+      "mode": "strict",
+      "valid": false,
+      "reason": "ref_invalid",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "answer",
+        "seq": 1,
+        "ref": 0,
+        "method": "m"
+      }
+    },
+    {
+      "name": "jsonrpc_missing",
+      "mode": "strict",
+      "valid": false,
+      "reason": "jsonrpc_version",
+      "frame": {
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "method": "m"
+      }
+    },
+    {
+      "name": "expires_required_at_only",
+      "mode": "strict",
+      "valid": false,
+      "reason": "expires_required",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "expires_at": 1700000000000
+      }
+    },
+    {
+      "name": "params_forbidden_op_error",
+      "mode": "strict",
+      "valid": false,
+      "reason": "params_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "error",
+        "seq": 1,
+        "method": "m",
+        "params": {},
+        "error": {
+          "code": -32603,
+          "message": "x"
+        }
+      }
+    },
+    {
+      "name": "method_missing_op",
+      "mode": "strict",
+      "valid": false,
+      "reason": "method_missing",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "progress",
+        "seq": 1
+      }
+    },
+    {
+      "name": "error_forbidden_call",
+      "mode": "strict",
+      "valid": false,
+      "reason": "error_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "method": "m",
+        "error": {
+          "code": -32603,
+          "message": "x"
+        }
+      }
+    },
+    {
+      "name": "id_forbidden_op",
+      "mode": "strict",
+      "valid": false,
+      "reason": "id_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "progress",
+        "seq": 1,
+        "method": "m"
+      }
     }
   ]
 }
