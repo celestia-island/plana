@@ -762,6 +762,150 @@
         "seq": 1,
         "method": "m"
       }
+    },
+    {
+      "name": "reply_null_id_unknown_op_error",
+      "mode": "strict",
+      "valid": false,
+      "reason": "id_not_uuid",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": null,
+        "error": {
+          "code": -32052,
+          "message": "unknown op"
+        }
+      }
+    },
+    {
+      "name": "call_op_id_null",
+      "mode": "strict",
+      "valid": false,
+      "reason": "op_id_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "method": "m",
+        "op_id": null
+      }
+    },
+    {
+      "name": "reply_method_null",
+      "mode": "strict",
+      "valid": false,
+      "reason": "method_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "method": null,
+        "result": {}
+      }
+    },
+    {
+      "name": "event_op_id_null",
+      "mode": "strict",
+      "valid": false,
+      "reason": "op_id_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "event",
+        "method": "m",
+        "op_id": null
+      }
+    },
+    {
+      "name": "op_progress_error_null",
+      "mode": "strict",
+      "valid": false,
+      "reason": "error_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "progress",
+        "seq": 1,
+        "method": "m",
+        "error": null
+      }
+    },
+    {
+      "name": "reply_op_error_null",
+      "mode": "strict",
+      "valid": false,
+      "reason": "result_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "expires_in": 1800,
+        "error": null
+      }
+    },
+    {
+      "name": "reply_op_expires_zero",
+      "mode": "strict",
+      "valid": false,
+      "reason": "expires_invalid",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "expires_in": 0
+      }
+    },
+    {
+      "name": "seq_too_large",
+      "mode": "strict",
+      "valid": false,
+      "reason": "seq_invalid",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "progress",
+        "seq": 9007199254740992,
+        "method": "m"
+      }
+    },
+    {
+      "name": "uuid_urn",
+      "mode": "strict",
+      "valid": false,
+      "reason": "id_not_uuid",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": "urn:uuid:0193f0c2-1111-7abc-8def-0123456789ab",
+        "method": "m"
+      }
+    },
+    {
+      "name": "legacy_result_null",
+      "mode": "dual",
+      "valid": true,
+      "legacy": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 42,
+        "result": null
+      }
+    },
+    {
+      "name": "legacy_request_null_id",
+      "mode": "dual",
+      "valid": true,
+      "legacy": true,
+      "ambiguous": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": null,
+        "method": "m"
+      }
     }
   ]
 }

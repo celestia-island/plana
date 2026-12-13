@@ -257,6 +257,27 @@ fn jsonrpc_flat_method_aliases_cover_the_consumer_namespaces() {
     );
 }
 
+#[test]
+fn wire_v1_surface_resolves() {
+    use plana::jsonrpc::wire::{
+        Frame, FrameError, FrameId, FrameReason, OpPhase, ParsedFrame, WireKind, WireMode,
+        FEATURE_KIND, FEATURE_OP, WIRE_VERSION,
+    };
+    resolves::<WireKind>();
+    resolves::<OpPhase>();
+    resolves::<Frame>();
+    resolves::<FrameId>();
+    resolves::<FrameError>();
+    resolves::<FrameReason>();
+    resolves::<WireMode>();
+    resolves::<ParsedFrame>();
+    assert_eq!(WIRE_VERSION, 1);
+    assert_eq!(FEATURE_KIND, "kind");
+    assert_eq!(FEATURE_OP, "op");
+    let frame = Frame::event("m", None);
+    assert!(frame.validate().is_ok());
+}
+
 #[cfg(feature = "rpc-server")]
 #[test]
 fn rpc_server_module_surface_resolves() {

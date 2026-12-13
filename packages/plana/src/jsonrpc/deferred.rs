@@ -169,6 +169,7 @@ pub struct DeferredOpCreated {
     /// The opaque client-facing reference.
     pub op_id: DeferredOpRef,
     /// Remaining validity of `op_id`, in seconds.
+    #[ts(type = "number")]
     pub expires_in: u64,
 }
 
@@ -189,6 +190,7 @@ pub struct DeferredOpOutcome {
     pub method: String,
     /// Remaining validity of this entry, in seconds. Once it reaches zero the
     /// entry is gone and the id answers `-32053`.
+    #[ts(type = "number")]
     pub expires_in: u64,
     /// Whether a cancellation was requested through `ops.cancel` while the
     /// operation was still pending (advisory — the worker may not honour it).

@@ -162,6 +162,7 @@ pub enum FrameReason {
     RefInvalid,
     RefForbidden,
     ExpiresRequired,
+    ExpiresInvalid,
     ExpiresForbidden,
     TerminalViolation,
     KindMethodMismatch,
@@ -192,8 +193,7 @@ impl FrameError {
             FrameReason::Parse => error_codes::PARSE_ERROR,
             _ => error_codes::INVALID_REQUEST,
         };
-        JsonRpcError::new(code, format!("invalid frame: {}", self.detail))
-            .with_data(json!({ "reason": self.reason }))
+        JsonRpcError::new(code, "invalid frame").with_data(json!({ "reason": self.reason }))
     }
 }
 
@@ -216,8 +216,9 @@ impl From<serde_json::Error> for FrameError {
 #[serde(rename_all = "snake_case")]
 #[ts(export, export_to = "wire.ts")]
 pub enum WireMode {
-    /// Accept both shapes (an old peer ignores the extra kind member) and
-    /// emit legacy frames; this is what a pre-v1 server behaves like.
+    /// Accept both shapes (an old peer ignores the extra kind member);
+    /// callers in this mode emit legacy frames. This is what a pre-v1 server
+    /// behaves like.
     Legacy,
     /// Accept both, emit kind frames; the migration default.
     #[default]
@@ -317,7 +318,6 @@ where
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[ts(export, export_to = "wire.ts")]
 pub struct Frame {
-    #[serde(default = "default_jsonrpc")]
     pub jsonrpc: String,
     pub kind: WireKind,
     /// call/reply request correlation. UUID string for new frames; the legacy
@@ -356,7 +356,6 @@ pub struct Frame {
         skip_serializing_if = "Option::is_none"
     )]
     #[ts(optional)]
-    #[ts(type = "JsonValue | null")]
     pub params: Option<Value>,
     #[serde(
         default,
@@ -364,7 +363,6 @@ pub struct Frame {
         skip_serializing_if = "Option::is_none"
     )]
     #[ts(optional)]
-    #[ts(type = "JsonValue | null")]
     pub result: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -616,11 +614,25 @@ impl Frame {
                     "result/error",
                     FrameReason::ResultForbidden,
                 )?;
-                if self.expires_in.is_none() {
-                    return Err(FrameError::new(
+                let expires_in = self.expires_in.ok_or_else(|| {
+                    FrameError::new(
                         FrameReason::ExpiresRequired,
                         "an op-accepting reply carries expires_in",
+                    )
+                })?;
+                if !(1..=MAX_EXPIRES_IN_SECS).contains(&expires_in) {
+                    return Err(FrameError::new(
+                        FrameReason::ExpiresInvalid,
+                        "expires_in must be in 1..=86400 seconds",
                     ));
+                }
+                if let Some(expires_at) = self.expires_at {
+                    if expires_at <= 0 || expires_at as u64 > MAX_JS_SAFE_INTEGER {
+                        return Err(FrameError::new(
+                            FrameReason::ExpiresInvalid,
+                            "expires_at must be a positive safe integer",
+                        ));
+                    }
                 }
             }
             None => {
@@ -693,8 +705,11 @@ impl Frame {
         let seq = self
             .seq
             .ok_or_else(|| FrameError::new(FrameReason::SeqMissing, "op requires seq"))?;
-        if seq == 0 {
-            return Err(FrameError::new(FrameReason::SeqInvalid, "seq starts at 1"));
+        if seq == 0 || seq > MAX_JS_SAFE_INTEGER {
+            return Err(FrameError::new(
+                FrameReason::SeqInvalid,
+                "seq starts at 1 and stays within 2^53-1",
+            ));
         }
         require_method(self)?;
         match phase {
@@ -725,6 +740,12 @@ impl Frame {
                         return Err(FrameError::new(
                             FrameReason::RefInvalid,
                             "ref must name an ask seq (>= 1)",
+                        ));
+                    }
+                    Some(value) if value > MAX_JS_SAFE_INTEGER => {
+                        return Err(FrameError::new(
+                            FrameReason::RefInvalid,
+                            "ref must stay within 2^53-1",
                         ));
                     }
                     Some(_) => {}
@@ -799,11 +820,15 @@ impl Frame {
             ));
         }
         if let Some(id) = object.get("id") {
-            if !id.is_null() && !id.is_string() && !id.is_number() {
-                return Err(FrameError::new(
-                    FrameReason::IdNotUuid,
-                    "id must be a string, number or null",
-                ));
+            match id {
+                Value::Null | Value::String(_) => {}
+                Value::Number(number) if number.as_i64().is_some() => {}
+                _ => {
+                    return Err(FrameError::new(
+                        FrameReason::IdNotUuid,
+                        "id must be a UUID string, a legacy integer id or null",
+                    ));
+                }
             }
         }
         for (field, reason) in [
@@ -811,33 +836,37 @@ impl Frame {
             ("ref", FrameReason::RefInvalid),
         ] {
             if let Some(value) = object.get(field) {
-                if value.as_u64().is_none() {
-                    return Err(FrameError::new(
-                        reason,
-                        format!("{field} must be a non-negative integer"),
-                    ));
+                match value.as_u64() {
+                    Some(number) if number <= MAX_JS_SAFE_INTEGER => {}
+                    _ => {
+                        return Err(FrameError::new(
+                            reason,
+                            format!("{field} must be an integer in 0..=2^53-1"),
+                        ));
+                    }
                 }
             }
         }
-        if let Some(phase) = object.get("phase") {
-            let Some(phase) = phase.as_str() else {
+        let phase = match object.get("phase") {
+            None => None,
+            Some(Value::String(phase))
+                if matches!(
+                    phase.as_str(),
+                    "progress" | "input" | "ask" | "answer" | "done" | "error"
+                ) =>
+            {
+                Some(phase.as_str())
+            }
+            Some(_) => {
                 return Err(FrameError::new(
                     FrameReason::PhaseUnknown,
-                    "phase must be a string",
-                ));
-            };
-            if !matches!(
-                phase,
-                "progress" | "input" | "ask" | "answer" | "done" | "error"
-            ) {
-                return Err(FrameError::new(
-                    FrameReason::PhaseUnknown,
-                    format!("unknown phase {phase:?}"),
+                    "phase must be a known string",
                 ));
             }
-        }
+        };
+        forbid_present_fields(object, kind, phase)?;
         let frame: Frame = serde_json::from_value(value)
-            .map_err(|error| FrameError::new(FrameReason::Parse, error.to_string()))?;
+            .map_err(|error| FrameError::new(FrameReason::InvalidShape, error.to_string()))?;
         frame.validate()?;
         Ok(ParsedFrame {
             frame,
@@ -854,22 +883,38 @@ impl Frame {
     }
 
     fn parse_legacy(value: Value) -> Result<ParsedFrame, FrameError> {
+        if value.get("jsonrpc").and_then(Value::as_str) != Some(JSONRPC_VERSION) {
+            return Err(FrameError::new(
+                FrameReason::JsonrpcVersion,
+                "legacy frames require jsonrpc=\"2.0\"",
+            ));
+        }
+        let result_null = value.get("result").is_some_and(Value::is_null);
+        let params_null = value.get("params").is_some_and(Value::is_null);
         let ambiguous = {
             let has_method = value.get("method").is_some();
             let has_result = value.get("result").is_some();
             let has_error = value.get("error").is_some();
             let id_null = value.get("id").is_some_and(Value::is_null);
-            (has_method && (has_result || has_error)) || (has_method && id_null)
+            (has_method && (has_result || has_error))
+                || (has_method && id_null)
+                || (has_result && has_error)
         };
         let message: JsonRpcMessage = serde_json::from_value(value)
-            .map_err(|error| FrameError::new(FrameReason::Parse, error.to_string()))?;
-        let frame = match message {
+            .map_err(|error| FrameError::new(FrameReason::InvalidShape, error.to_string()))?;
+        let mut frame = match message {
             JsonRpcMessage::Request(request) => Self::from_legacy_request(request),
             JsonRpcMessage::Notification(notification) => {
                 Self::from_legacy_notification(notification)
             }
             JsonRpcMessage::Response(response) => Self::from_legacy_response(response),
         };
+        if result_null {
+            frame.result = Some(Value::Null);
+        }
+        if params_null {
+            frame.params = Some(Value::Null);
+        }
         Ok(ParsedFrame {
             frame,
             legacy: true,
@@ -940,6 +985,9 @@ impl Frame {
         if self.kind != WireKind::Reply || self.op_id.is_some() {
             return None;
         }
+        if self.result.is_none() && self.error.is_none() {
+            return None;
+        }
         Some(JsonRpcResponse {
             jsonrpc: self.jsonrpc.clone(),
             id: frame_id_to_id(self.id.as_ref()?),
@@ -990,9 +1038,110 @@ fn forbid(present: bool, field: &'static str, reason: FrameReason) -> Result<(),
     }
 }
 
-fn is_uuid_v4_or_v7(value: &str) -> bool {
-    Uuid::parse_str(value).is_ok_and(|uuid| matches!(uuid.get_version_num(), 4 | 7))
+/// Reject forbidden members by raw key presence, so an explicit JSON null is
+/// not silently folded into "absent" by Option before validation runs.
+fn forbid_present_fields(
+    object: &serde_json::Map<String, Value>,
+    kind: &str,
+    phase: Option<&str>,
+) -> Result<(), FrameError> {
+    let check = |key: &str, reason: FrameReason| -> Result<(), FrameError> {
+        if object.contains_key(key) {
+            Err(FrameError::new(
+                reason,
+                format!("{key} is not allowed on this frame"),
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    match kind {
+        "call" => {
+            check("op_id", FrameReason::OpIdForbidden)?;
+            check("phase", FrameReason::PhaseForbidden)?;
+            check("seq", FrameReason::SeqForbidden)?;
+            check("ref", FrameReason::RefForbidden)?;
+            check("result", FrameReason::ResultForbidden)?;
+            check("error", FrameReason::ErrorForbidden)?;
+            check("expires_in", FrameReason::ExpiresForbidden)?;
+            check("expires_at", FrameReason::ExpiresForbidden)?;
+        }
+        "event" => {
+            check("id", FrameReason::IdForbidden)?;
+            check("op_id", FrameReason::OpIdForbidden)?;
+            check("phase", FrameReason::PhaseForbidden)?;
+            check("seq", FrameReason::SeqForbidden)?;
+            check("ref", FrameReason::RefForbidden)?;
+            check("result", FrameReason::ResultForbidden)?;
+            check("error", FrameReason::ErrorForbidden)?;
+            check("expires_in", FrameReason::ExpiresForbidden)?;
+            check("expires_at", FrameReason::ExpiresForbidden)?;
+        }
+        "reply" => {
+            check("method", FrameReason::MethodForbidden)?;
+            check("params", FrameReason::ParamsForbidden)?;
+            check("phase", FrameReason::PhaseForbidden)?;
+            check("seq", FrameReason::SeqForbidden)?;
+            check("ref", FrameReason::RefForbidden)?;
+            if object.contains_key("op_id") {
+                check("result", FrameReason::ResultForbidden)?;
+                check("error", FrameReason::ResultForbidden)?;
+            } else {
+                check("expires_in", FrameReason::ExpiresForbidden)?;
+                check("expires_at", FrameReason::ExpiresForbidden)?;
+            }
+        }
+        "op" => {
+            check("id", FrameReason::IdForbidden)?;
+            check("expires_in", FrameReason::ExpiresForbidden)?;
+            check("expires_at", FrameReason::ExpiresForbidden)?;
+            match phase {
+                Some("progress" | "ask" | "input") => {
+                    check("result", FrameReason::ResultForbidden)?;
+                    check("error", FrameReason::ErrorForbidden)?;
+                    check("ref", FrameReason::RefForbidden)?;
+                }
+                Some("answer") => {
+                    check("result", FrameReason::ResultForbidden)?;
+                    check("error", FrameReason::ErrorForbidden)?;
+                }
+                Some("done") => {
+                    check("error", FrameReason::ErrorForbidden)?;
+                    check("params", FrameReason::ParamsForbidden)?;
+                    check("ref", FrameReason::RefForbidden)?;
+                }
+                Some("error") => {
+                    check("result", FrameReason::ResultForbidden)?;
+                    check("params", FrameReason::ParamsForbidden)?;
+                    check("ref", FrameReason::RefForbidden)?;
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    if object.get("error").is_some_and(Value::is_null) {
+        return Err(FrameError::new(
+            FrameReason::InvalidShape,
+            "error must be an object",
+        ));
+    }
+    Ok(())
 }
+
+fn is_uuid_v4_or_v7(value: &str) -> bool {
+    Uuid::parse_str(value).is_ok_and(|uuid| {
+        matches!(uuid.get_version_num(), 4 | 7) && uuid.hyphenated().to_string() == value
+    })
+}
+
+/// The largest integer a JavaScript consumer can round-trip through
+/// JSON.parse/JSON.stringify without silent precision loss.
+const MAX_JS_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+
+/// The wire-level ceiling for an op validity window (24h); the registry
+/// clamps to the published 10-30 minute band.
+const MAX_EXPIRES_IN_SECS: u64 = 86_400;
 
 fn id_to_frame_id(id: Id) -> FrameId {
     match id {
@@ -1356,5 +1505,152 @@ mod tests {
             frame.validate().unwrap_err().reason,
             FrameReason::RefInvalid
         );
+    }
+
+    #[test]
+    fn explicit_null_forbidden_members_are_rejected() {
+        let id = uuid();
+        let op = uuid();
+        let cases = [
+            (
+                "call op_id",
+                json!({"jsonrpc":"2.0","kind":"call","id":id.clone(),"method":"m","op_id":null}),
+                FrameReason::OpIdForbidden,
+            ),
+            (
+                "reply method",
+                json!({"jsonrpc":"2.0","kind":"reply","id":id.clone(),"method":null,"result":{}}),
+                FrameReason::MethodForbidden,
+            ),
+            (
+                "event op_id",
+                json!({"jsonrpc":"2.0","kind":"event","method":"m","op_id":null}),
+                FrameReason::OpIdForbidden,
+            ),
+            (
+                "op progress error",
+                json!({"jsonrpc":"2.0","kind":"op","op_id":op.clone(),"phase":"progress","seq":1,"method":"m","error":null}),
+                FrameReason::ErrorForbidden,
+            ),
+        ];
+        for (name, frame, reason) in cases {
+            assert_eq!(
+                Frame::parse_value(frame, WireMode::Strict)
+                    .unwrap_err()
+                    .reason,
+                reason,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_null_error_in_reply_is_invalid_shape() {
+        let frame = json!({"jsonrpc":"2.0","kind":"reply","id":uuid(),"result":{},"error":null});
+        assert_eq!(
+            Frame::parse_value(frame, WireMode::Strict)
+                .unwrap_err()
+                .reason,
+            FrameReason::InvalidShape
+        );
+    }
+
+    #[test]
+    fn wrong_field_types_are_invalid_frames_not_parse_errors() {
+        let frame = json!({"jsonrpc":"2.0","kind":"call","id":uuid(),"method":5});
+        let error = Frame::parse_value(frame, WireMode::Strict).unwrap_err();
+        assert_eq!(error.reason, FrameReason::InvalidShape);
+        assert_eq!(error.to_jsonrpc_error().code, error_codes::INVALID_REQUEST);
+        let syntax = Frame::parse_str("{not json", WireMode::Strict).unwrap_err();
+        assert_eq!(syntax.reason, FrameReason::Parse);
+        assert_eq!(syntax.to_jsonrpc_error().code, error_codes::PARSE_ERROR);
+    }
+
+    #[test]
+    fn legacy_null_result_is_preserved_and_projected() {
+        let parsed = Frame::parse_value(
+            json!({"jsonrpc":"2.0","id":42,"result":null}),
+            WireMode::Dual,
+        )
+        .expect("legacy reply");
+        assert!(parsed.legacy);
+        assert_eq!(parsed.frame.result, Some(Value::Null));
+        let legacy = parsed.frame.to_legacy_response().expect("representable");
+        assert_eq!(legacy.result, Some(Value::Null));
+    }
+
+    #[test]
+    fn null_id_method_frame_is_ambiguous() {
+        let parsed = Frame::parse_value(
+            json!({"jsonrpc":"2.0","id":null,"method":"m"}),
+            WireMode::Dual,
+        )
+        .expect("legacy frame");
+        assert!(parsed.legacy);
+        assert!(parsed.ambiguous);
+        assert_eq!(parsed.frame.kind, WireKind::Event);
+        assert!(parsed.frame.to_legacy_request().is_none());
+    }
+
+    #[test]
+    fn jsonrpc_is_required_when_deserializing_frame_directly() {
+        let missing = json!({"kind":"call","id":uuid(),"method":"m"});
+        assert!(serde_json::from_value::<Frame>(missing).is_err());
+        let present = json!({"jsonrpc":"2.0","kind":"call","id":uuid(),"method":"m"});
+        assert!(serde_json::from_value::<Frame>(present).is_ok());
+        assert_eq!(WIRE_VERSION, crate::HANDSHAKE_VERSION);
+    }
+
+    #[test]
+    fn non_canonical_uuid_spellings_are_rejected() {
+        for id in [
+            "0193f0c211117abc8def0123456789ab",
+            "0193F0C2-1111-7ABC-8DEF-0123456789AB",
+            "urn:uuid:0193f0c2-1111-7abc-8def-0123456789ab",
+        ] {
+            let frame = json!({"jsonrpc":"2.0","kind":"call","id":id,"method":"m"});
+            assert_eq!(
+                Frame::parse_value(frame, WireMode::Strict)
+                    .unwrap_err()
+                    .reason,
+                FrameReason::IdNotUuid,
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn expiry_and_sequence_bounds() {
+        let id = uuid();
+        let op = uuid();
+        for expires_in in [0, 86_401] {
+            let frame =
+                json!({"jsonrpc":"2.0","kind":"reply","id":id,"op_id":op,"expires_in":expires_in});
+            assert_eq!(
+                Frame::parse_value(frame, WireMode::Strict)
+                    .unwrap_err()
+                    .reason,
+                FrameReason::ExpiresInvalid
+            );
+        }
+        let huge = 9_007_199_254_740_992u64;
+        let frame = json!({"jsonrpc":"2.0","kind":"op","op_id":op,"phase":"progress","seq":huge,"method":"m"});
+        assert_eq!(
+            Frame::parse_value(frame, WireMode::Strict)
+                .unwrap_err()
+                .reason,
+            FrameReason::SeqInvalid
+        );
+    }
+
+    #[test]
+    fn wire_error_message_does_not_leak_internal_types() {
+        let error = FrameError::new(
+            FrameReason::InvalidShape,
+            "invalid type: integer -1, expected u64",
+        );
+        let mapped = error.to_jsonrpc_error();
+        assert_eq!(mapped.message, "invalid frame");
+        assert!(!mapped.message.contains("u64"));
     }
 }

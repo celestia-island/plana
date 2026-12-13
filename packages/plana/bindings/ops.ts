@@ -16,7 +16,7 @@ op_id: DeferredOpRef,
 /**
  * Remaining validity of `op_id`, in seconds.
  */
-expires_in: bigint, };
+expires_in: number, };
 
 /**
  * Current state of a deferred operation, as answered by `ops.result`.
@@ -43,7 +43,7 @@ method: string,
  * Remaining validity of this entry, in seconds. Once it reaches zero the
  * entry is gone and the id answers `-32053`.
  */
-expires_in: bigint, 
+expires_in: number, 
 /**
  * Whether a cancellation was requested through `ops.cancel` while the
  * operation was still pending (advisory — the worker may not honour it).
