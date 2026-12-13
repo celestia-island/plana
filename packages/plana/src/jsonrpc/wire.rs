@@ -901,6 +901,7 @@ impl Frame {
             ));
         }
         let result_null = value.get("result").is_some_and(Value::is_null);
+        let params_present = value.get("params").is_some();
         let params_null = value.get("params").is_some_and(Value::is_null);
         let ambiguous = {
             let has_method = value.get("method").is_some();
@@ -941,7 +942,9 @@ impl Frame {
         }
         // A legacy RESPONSE has no params slot; carrying one means the
         // projection would silently drop it.
-        let ambiguous = ambiguous || (frame.kind == WireKind::Reply && params_null);
+        // A legacy RESPONSE has no params slot at all; any spelling (null or
+        // an object) would be dropped by the projection.
+        let ambiguous = ambiguous || (frame.kind == WireKind::Reply && params_present);
         Ok(ParsedFrame {
             frame,
             legacy: true,
@@ -2011,6 +2014,11 @@ mod tests {
         // op acceptance is caught by the op_id guard …
         let op = Frame::reply_op(&id, Uuid::new_v4().to_string(), 60, None);
         assert!(op.to_legacy_response().is_none());
+        // The op_id guard must stand on its own: give the frame a result so
+        // the double-absent guard cannot hide a removed op_id check.
+        let mut op_with_result = op.clone();
+        op_with_result.result = Some(json!({"unexpected": true}));
+        assert!(op_with_result.to_legacy_response().is_none());
         // … and a reply with neither result nor error by the double-absent guard.
         let mut empty = Frame::empty(WireKind::Reply);
         empty.id = Some(FrameId::String(id));
@@ -2026,13 +2034,35 @@ mod tests {
             frame.validate().unwrap_err().reason,
             FrameReason::RefInvalid
         );
-        for expires_at in [0i64, -1] {
+        for expires_at in [0i64, -1, 9_007_199_254_740_992] {
             let frame =
                 Frame::reply_op(Uuid::new_v4().to_string(), op.clone(), 60, Some(expires_at));
             assert_eq!(
                 frame.validate().unwrap_err().reason,
                 FrameReason::ExpiresInvalid
             );
+        }
+    }
+
+    #[test]
+    fn every_legacy_wire_only_member_is_ambiguous() {
+        for (key, value) in [
+            ("op_id", Value::Null),
+            ("phase", Value::Null),
+            ("seq", Value::Null),
+            ("ref", Value::Null),
+            ("expires_in", Value::Null),
+            ("expires_at", Value::Null),
+        ] {
+            let mut frame = json!({"jsonrpc":"2.0","id":42,"method":"m"});
+            frame
+                .as_object_mut()
+                .expect("object")
+                .insert(key.to_string(), value);
+            let parsed = Frame::parse_value(frame, WireMode::Dual)
+                .unwrap_or_else(|error| panic!("{key}: {error}"));
+            assert!(parsed.legacy, "{key}");
+            assert!(parsed.ambiguous, "{key}");
         }
     }
 

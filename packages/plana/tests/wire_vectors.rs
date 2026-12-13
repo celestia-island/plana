@@ -66,7 +66,7 @@ fn legacy_vectors_keep_their_identity() {
         .iter()
         .filter(|case| case.legacy)
         .collect::<Vec<_>>();
-    assert_eq!(legacy.len(), 9);
+    assert_eq!(legacy.len(), 10);
     for case in legacy {
         let parsed = Frame::parse_value(case.frame.clone(), case.mode)
             .unwrap_or_else(|error| panic!("{}: {error}", case.name));
@@ -102,6 +102,11 @@ fn legacy_vectors_keep_their_identity() {
             "legacy_request_with_expires_is_ambiguous" => {
                 assert_eq!(parsed.frame.kind, WireKind::Call);
                 assert!(parsed.ambiguous);
+            }
+            "legacy_response_with_params" => {
+                assert_eq!(parsed.frame.kind, WireKind::Reply);
+                assert!(parsed.ambiguous);
+                assert_eq!(parsed.frame.params, None);
             }
             "legacy_response_with_params_is_ambiguous" => {
                 assert_eq!(parsed.frame.kind, WireKind::Reply);

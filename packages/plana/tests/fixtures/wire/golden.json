@@ -1026,6 +1026,32 @@
         "expires_in": 1800,
         "expires_at": 0
       }
+    },
+    {
+      "name": "legacy_wrong_jsonrpc",
+      "mode": "dual",
+      "valid": false,
+      "reason": "jsonrpc_version",
+      "frame": {
+        "jsonrpc": "1.0",
+        "id": 42,
+        "method": "m"
+      }
+    },
+    {
+      "name": "legacy_response_with_params",
+      "mode": "dual",
+      "valid": true,
+      "legacy": true,
+      "ambiguous": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 42,
+        "result": {},
+        "params": {
+          "x": 1
+        }
+      }
     }
   ]
 }
