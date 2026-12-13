@@ -35,7 +35,14 @@ jobs:
       - name: Sync provider registry data
         run: python3 scripts/fetch_provider_registry.py
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo check --all-targets --all-features
+      # L-NEW-32: the committed Cargo.lock is part of the reviewed resolution.
+      # A dependency bump without a lock refresh fails here at the resolution
+      # level instead of the runner silently rewriting the lock in place.
+      # (--locked alone is enough: it intercepts the stale lock without
+      # compiling; --offline is deliberately absent because it would false-red
+      # a legitimate bump that introduces an uncached crate.)
+      - run: cargo metadata --locked --format-version 1 > /dev/null
+      - run: cargo check --locked --all-targets --all-features
 
   clippy:
     # Fork pull requests pay for their own CI: this job is heavy (it compiles,
@@ -63,7 +70,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - run: cargo clippy --all-targets --all-features -- -D warnings
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
   fmt:
     # Fork pull requests pay for their own CI: this job is heavy (it compiles,
@@ -104,7 +111,7 @@ jobs:
       - name: Sync provider registry data
         run: python3 scripts/fetch_provider_registry.py
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --all-features
+      - run: cargo test --locked --all-features
       # Round-21's finding: the ts-rs export tests REGENERATE the bindings
       # in place — a hand-edited generated file (the estimate fields lived
       # only as a hand-edit for a week) was silently wiped on the next
