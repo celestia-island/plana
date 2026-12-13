@@ -835,7 +835,7 @@
       "name": "reply_op_error_null",
       "mode": "strict",
       "valid": false,
-      "reason": "result_forbidden",
+      "reason": "error_forbidden",
       "frame": {
         "jsonrpc": "2.0",
         "kind": "reply",
@@ -942,6 +942,59 @@
         "jsonrpc": "2.0",
         "id": 42,
         "method": "m",
+        "params": null
+      }
+    },
+    {
+      "name": "reply_null_id_invalid_request",
+      "mode": "strict",
+      "valid": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": null,
+        "error": {
+          "code": -32600,
+          "message": "invalid request"
+        }
+      }
+    },
+    {
+      "name": "call_phase_null",
+      "mode": "strict",
+      "valid": false,
+      "reason": "phase_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "phase": null,
+        "method": "m"
+      }
+    },
+    {
+      "name": "legacy_request_with_expires_is_ambiguous",
+      "mode": "dual",
+      "valid": true,
+      "legacy": true,
+      "ambiguous": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 42,
+        "method": "m",
+        "expires_in": 10
+      }
+    },
+    {
+      "name": "legacy_response_with_params_is_ambiguous",
+      "mode": "dual",
+      "valid": true,
+      "legacy": true,
+      "ambiguous": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 42,
+        "result": {},
         "params": null
       }
     }

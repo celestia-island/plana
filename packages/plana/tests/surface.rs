@@ -259,7 +259,7 @@ fn jsonrpc_flat_method_aliases_cover_the_consumer_namespaces() {
 
 #[test]
 fn wire_v1_surface_resolves() {
-    use plana::jsonrpc::wire::{
+    use plana::jsonrpc::{
         Frame, FrameError, FrameId, FrameReason, OpPhase, ParsedFrame, WireKind, WireMode,
         FEATURE_KIND, FEATURE_OP, WIRE_VERSION,
     };

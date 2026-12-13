@@ -235,12 +235,12 @@ pub struct ParsedFrame {
     pub frame: Frame,
     /// True when the input omitted kind and was classified structurally.
     pub legacy: bool,
-    /// True when a legacy frame carried contradictory JSON-RPC members (a
-    /// method together with result/error, or a null id together with a
-    /// method, a method together with result/error, both result and error, a
-    /// non-parse error with a null id, or a null id with a result). Dual mode
-    /// should reject or at least log those instead of silently dropping a
-    /// member. Always false for kind frames.
+    /// True when a legacy frame carried contradictory JSON-RPC members: both
+    /// result and error, a method together with result/error, a null id
+    /// together with a method or a result, or a null id with an error that is
+    /// not a parse / invalid-request error. Dual mode should reject or at
+    /// least log those instead of silently dropping a member. Always false for
+    /// kind frames.
     pub ambiguous: bool,
 }
 
@@ -835,6 +835,12 @@ impl Frame {
                 }
             }
         }
+        if kind != "op" && object.contains_key("phase") {
+            return Err(FrameError::new(
+                FrameReason::PhaseForbidden,
+                "phase is not allowed on this frame",
+            ));
+        }
         let phase = match object.get("phase") {
             None => None,
             Some(Value::String(phase))
@@ -907,11 +913,15 @@ impl Frame {
                 .is_some_and(|code| {
                     code == error_codes::PARSE_ERROR || code == error_codes::INVALID_REQUEST
                 });
+            let carries_wire_only = ["op_id", "phase", "seq", "ref", "expires_in", "expires_at"]
+                .iter()
+                .any(|key| value.get(*key).is_some());
             (has_method && (has_result || has_error))
                 || (has_method && id_null)
                 || (has_result && has_error)
                 || (id_null && has_result)
                 || (id_null && has_error && !null_id_error_is_legal)
+                || carries_wire_only
         };
         let message: JsonRpcMessage = serde_json::from_value(value)
             .map_err(|error| FrameError::new(FrameReason::InvalidShape, error.to_string()))?;
@@ -928,6 +938,9 @@ impl Frame {
         if params_null {
             frame.params = Some(Value::Null);
         }
+        // A legacy RESPONSE has no params slot; carrying one means the
+        // projection would silently drop it.
+        let ambiguous = ambiguous || (frame.kind == WireKind::Reply && params_null);
         Ok(ParsedFrame {
             frame,
             legacy: true,
@@ -1111,7 +1124,7 @@ fn forbid_present_fields(
             check("ref", FrameReason::RefForbidden)?;
             if object.contains_key("op_id") {
                 check("result", FrameReason::ResultForbidden)?;
-                check("error", FrameReason::ResultForbidden)?;
+                check("error", FrameReason::ErrorForbidden)?;
             } else {
                 check("expires_in", FrameReason::ExpiresForbidden)?;
                 check("expires_at", FrameReason::ExpiresForbidden)?;
@@ -1732,6 +1745,25 @@ mod tests {
                 .reason,
             FrameReason::SeqForbidden
         );
+    }
+
+    #[test]
+    fn null_id_invalid_request_reply_is_legal_in_kind_and_legacy() {
+        let kind = json!({
+            "jsonrpc":"2.0","kind":"reply","id":null,
+            "error":{"code":-32600,"message":"invalid request"}
+        });
+        let parsed = Frame::parse_value(kind, WireMode::Strict).expect("legal reply");
+        assert_eq!(parsed.frame.id, Some(FrameId::Null));
+        assert!(parsed.validate().is_ok());
+
+        let legacy = json!({
+            "jsonrpc":"2.0","id":null,
+            "error":{"code":-32600,"message":"invalid request"}
+        });
+        let parsed = Frame::parse_value(legacy, WireMode::Dual).expect("legal legacy reply");
+        assert!(parsed.legacy);
+        assert!(!parsed.ambiguous);
     }
 
     #[test]
