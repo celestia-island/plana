@@ -1052,6 +1052,36 @@
           "x": 1
         }
       }
+    },
+    {
+      "name": "call_phase_bogus",
+      "mode": "strict",
+      "valid": false,
+      "reason": "phase_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "phase": "cancelled",
+        "method": "m"
+      }
+    },
+    {
+      "name": "reply_op_error_object",
+      "mode": "strict",
+      "valid": false,
+      "reason": "error_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "expires_in": 1800,
+        "error": {
+          "code": -32603,
+          "message": "x"
+        }
+      }
     }
   ]
 }

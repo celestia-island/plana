@@ -615,10 +615,11 @@ impl Frame {
                     ));
                 }
                 forbid(
-                    self.result.is_some() || self.error.is_some(),
-                    "result/error",
+                    self.result.is_some(),
+                    "result",
                     FrameReason::ResultForbidden,
                 )?;
+                forbid(self.error.is_some(), "error", FrameReason::ErrorForbidden)?;
                 let expires_in = self.expires_in.ok_or_else(|| {
                     FrameError::new(
                         FrameReason::ExpiresRequired,
@@ -2042,6 +2043,21 @@ mod tests {
                 FrameReason::ExpiresInvalid
             );
         }
+    }
+
+    #[test]
+    fn op_acceptance_validate_rejects_error_with_error_forbidden() {
+        let mut frame = Frame::reply_op(
+            Uuid::new_v4().to_string(),
+            Uuid::new_v4().to_string(),
+            60,
+            None,
+        );
+        frame.error = Some(JsonRpcError::internal_error("x"));
+        assert_eq!(
+            frame.validate().unwrap_err().reason,
+            FrameReason::ErrorForbidden
+        );
     }
 
     #[test]
