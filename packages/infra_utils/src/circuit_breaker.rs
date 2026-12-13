@@ -364,6 +364,13 @@ mod tests {
     use anyhow::Result;
 
     #[test]
+    // Deliberate suppression: this test pins the DEPRECATED method's own
+    // contract (closed state admits calls) rather than the `probe`
+    // replacement. The allow sits on the fn (its scope covers the whole
+    // test body); this function's only deprecated call is the one below,
+    // which is what the suppression is for. Reproducing the pin: deleting
+    // the allow turns this fn red under -D warnings (use of deprecated
+    // method) — mutation-verified.
     #[allow(deprecated)]
     fn test_starts_closed() -> Result<()> {
         let cb = CircuitBreaker::new("test", CircuitBreakerConfig::default());
@@ -373,6 +380,12 @@ mod tests {
     }
 
     #[test]
+    // Same deliberate suppression, one nuance: this test pins the legacy
+    // API's own threshold contract, but unlike the closed-state test a
+    // probe() form would ALSO pass here (an Open-state probe returns None
+    // too) — the deprecated call stays for contract fidelity, not
+    // necessity. Reproducing the pin: deleting the allow turns this fn
+    // red under -D warnings (use of deprecated method) — mutation-verified.
     #[allow(deprecated)]
     fn test_trips_on_threshold() -> Result<()> {
         let cb = CircuitBreaker::new(
