@@ -122,14 +122,13 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      # Cargo.lock is NOT committed (it is gitignored): a fresh checkout has
-      # no lockfile (so each publish would resolve independently), and a
-      # persistent runner may carry a stale untracked one from a previous
-      # run — `cargo publish --locked` then hard-fails with "cannot update
-      # the lock file because --locked was passed". The generate-lockfile
-      # step writes the CURRENT dependency graph into the checkout first,
-      # and `--locked` pins every publish step to exactly that graph, so the
-      # crates ship as one consistent snapshot of the same resolution.
+      # Cargo.lock IS committed (L-NEW-32 ruling, 2026-12-13): a fresh
+      # checkout carries the reviewed resolution. The regenerate step stays
+      # as the staleness guard — if a dependency bump landed without a lock
+      # refresh it rewrites the lock here (instead of `--locked` hard-failing
+      # with "cannot update the lock file"), and the `--locked` publish steps
+      # then pin every crate to exactly that regenerated graph, so the crates
+      # ship as one consistent snapshot of the same resolution.
       - name: Regenerate lockfile
         run: cargo generate-lockfile
 
