@@ -906,6 +906,32 @@
         "id": null,
         "method": "m"
       }
+    },
+    {
+      "name": "call_seq_null",
+      "mode": "strict",
+      "valid": false,
+      "reason": "seq_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "seq": null,
+        "method": "m"
+      }
+    },
+    {
+      "name": "reply_op_id_null",
+      "mode": "strict",
+      "valid": false,
+      "reason": "op_id_invalid",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "op_id": null,
+        "expires_in": 1800
+      }
     }
   ]
 }

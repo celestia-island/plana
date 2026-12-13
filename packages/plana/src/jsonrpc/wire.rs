@@ -831,22 +831,6 @@ impl Frame {
                 }
             }
         }
-        for (field, reason) in [
-            ("seq", FrameReason::SeqInvalid),
-            ("ref", FrameReason::RefInvalid),
-        ] {
-            if let Some(value) = object.get(field) {
-                match value.as_u64() {
-                    Some(number) if number <= MAX_JS_SAFE_INTEGER => {}
-                    _ => {
-                        return Err(FrameError::new(
-                            reason,
-                            format!("{field} must be an integer in 0..=2^53-1"),
-                        ));
-                    }
-                }
-            }
-        }
         let phase = match object.get("phase") {
             None => None,
             Some(Value::String(phase))
@@ -865,6 +849,22 @@ impl Frame {
             }
         };
         forbid_present_fields(object, kind, phase)?;
+        for (field, reason) in [
+            ("seq", FrameReason::SeqInvalid),
+            ("ref", FrameReason::RefInvalid),
+        ] {
+            if let Some(value) = object.get(field) {
+                match value.as_u64() {
+                    Some(number) if number <= MAX_JS_SAFE_INTEGER => {}
+                    _ => {
+                        return Err(FrameError::new(
+                            reason,
+                            format!("{field} must be an integer in 0..=2^53-1"),
+                        ));
+                    }
+                }
+            }
+        }
         let frame: Frame = serde_json::from_value(value)
             .map_err(|error| FrameError::new(FrameReason::InvalidShape, error.to_string()))?;
         frame.validate()?;
@@ -896,9 +896,18 @@ impl Frame {
             let has_result = value.get("result").is_some();
             let has_error = value.get("error").is_some();
             let id_null = value.get("id").is_some_and(Value::is_null);
+            let null_id_error_is_legal = value
+                .get("error")
+                .and_then(|error| error.get("code"))
+                .and_then(Value::as_i64)
+                .is_some_and(|code| {
+                    code == error_codes::PARSE_ERROR || code == error_codes::INVALID_REQUEST
+                });
             (has_method && (has_result || has_error))
                 || (has_method && id_null)
                 || (has_result && has_error)
+                || (id_null && has_result)
+                || (id_null && has_error && !null_id_error_is_legal)
         };
         let message: JsonRpcMessage = serde_json::from_value(value)
             .map_err(|error| FrameError::new(FrameReason::InvalidShape, error.to_string()))?;
@@ -996,6 +1005,13 @@ impl Frame {
         })
     }
 
+    /// Project to a legacy response, choosing the op-acceptance form when the
+    /// frame is an op acceptance. None when no legacy shape exists.
+    pub fn to_legacy_projection(&self) -> Option<JsonRpcResponse> {
+        self.to_legacy_op_accept()
+            .or_else(|| self.to_legacy_response())
+    }
+
     /// The legacy op-acceptance shape: a response whose result carries the
     /// op handle, which is what a pre-v1 client already understands.
     pub fn to_legacy_op_accept(&self) -> Option<JsonRpcResponse> {
@@ -1055,6 +1071,12 @@ fn forbid_present_fields(
             Ok(())
         }
     };
+    if kind == "reply" && object.get("op_id").is_some_and(Value::is_null) {
+        return Err(FrameError::new(
+            FrameReason::OpIdInvalid,
+            "op_id must be a UUID string",
+        ));
+    }
     match kind {
         "call" => {
             check("op_id", FrameReason::OpIdForbidden)?;
@@ -1142,6 +1164,18 @@ const MAX_JS_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 /// The wire-level ceiling for an op validity window (24h); the registry
 /// clamps to the published 10-30 minute band.
 const MAX_EXPIRES_IN_SECS: u64 = 86_400;
+
+impl From<Id> for FrameId {
+    fn from(id: Id) -> Self {
+        id_to_frame_id(id)
+    }
+}
+
+impl From<FrameId> for Id {
+    fn from(id: FrameId) -> Self {
+        frame_id_to_id(&id)
+    }
+}
 
 fn id_to_frame_id(id: Id) -> FrameId {
     match id {
@@ -1652,5 +1686,59 @@ mod tests {
         let mapped = error.to_jsonrpc_error();
         assert_eq!(mapped.message, "invalid frame");
         assert!(!mapped.message.contains("u64"));
+    }
+
+    #[test]
+    fn ambiguous_legacy_shapes_are_flagged() {
+        for (name, frame) in [
+            (
+                "result+error",
+                json!({"jsonrpc":"2.0","id":42,"result":{},"error":{"code":-32603,"message":"x"}}),
+            ),
+            (
+                "null id + result",
+                json!({"jsonrpc":"2.0","id":null,"result":{}}),
+            ),
+            (
+                "null id + non-parse error",
+                json!({"jsonrpc":"2.0","id":null,"error":{"code":-32052,"message":"x"}}),
+            ),
+        ] {
+            let parsed = Frame::parse_value(frame, WireMode::Dual).expect(name);
+            assert!(parsed.legacy, "{name}");
+            assert!(parsed.ambiguous, "{name}");
+        }
+        let legal = Frame::parse_value(
+            json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse"}}),
+            WireMode::Dual,
+        )
+        .expect("legal parse error");
+        assert!(!legal.ambiguous);
+    }
+
+    #[test]
+    fn forbidden_null_seq_reports_seq_forbidden() {
+        let frame = json!({"jsonrpc":"2.0","kind":"call","id":uuid(),"seq":null,"method":"m"});
+        assert_eq!(
+            Frame::parse_value(frame, WireMode::Strict)
+                .unwrap_err()
+                .reason,
+            FrameReason::SeqForbidden
+        );
+    }
+
+    #[test]
+    fn frame_id_conversions_and_projection() {
+        let id = Uuid::new_v4();
+        let frame = Frame::reply(id.to_string(), json!({"ok": true}));
+        let legacy = frame.to_legacy_projection().expect("reply projection");
+        assert_eq!(legacy.id, Id::String(id.to_string()));
+        let op_frame = Frame::reply_op(id.to_string(), Uuid::new_v4().to_string(), 60, None);
+        let projected = op_frame.to_legacy_projection().expect("op projection");
+        assert!(projected.result.expect("result")["op_id"].is_string());
+        let as_id: Id = FrameId::Number(7).into();
+        assert_eq!(as_id, Id::Number(7));
+        let as_frame_id: FrameId = Id::String("x".into()).into();
+        assert_eq!(as_frame_id, FrameId::String("x".into()));
     }
 }

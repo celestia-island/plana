@@ -10,6 +10,7 @@ struct Cases {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Case {
     name: String,
     mode: WireMode,
