@@ -237,10 +237,11 @@ pub struct ParsedFrame {
     pub legacy: bool,
     /// True when a legacy frame carried contradictory JSON-RPC members: both
     /// result and error, a method together with result/error, a null id
-    /// together with a method or a result, or a null id with an error that is
-    /// not a parse / invalid-request error. Dual mode should reject or at
-    /// least log those instead of silently dropping a member. Always false for
-    /// kind frames.
+    /// together with a method or a result, a null id with an error that is not
+    /// a parse / invalid-request error, or a member the legacy projection
+    /// would drop (op_id/phase/seq/ref/expires_*, and params on a response).
+    /// Dual mode should reject or at least log those instead of silently
+    /// dropping a member. Always false for kind frames.
     pub ambiguous: bool,
 }
 
@@ -1790,52 +1791,206 @@ mod tests {
             json!({"jsonrpc":"2.0","kind":"op","op_id":op,"phase":"done","seq":2,"method":"m"});
         let failed = json!({"jsonrpc":"2.0","kind":"op","op_id":op,"phase":"error","seq":2,"method":"m","error":{"code":-32603,"message":"x"}});
         let cases = [
-            ("call op_id", base(call.clone(), "op_id")),
-            ("call phase", base(call.clone(), "phase")),
-            ("call seq", base(call.clone(), "seq")),
-            ("call ref", base(call.clone(), "ref")),
-            ("call result", base(call.clone(), "result")),
-            ("call error", base(call.clone(), "error")),
-            ("call expires_in", base(call.clone(), "expires_in")),
-            ("call expires_at", base(call, "expires_at")),
-            ("event id", base(event.clone(), "id")),
-            ("event op_id", base(event.clone(), "op_id")),
-            ("event phase", base(event.clone(), "phase")),
-            ("event seq", base(event.clone(), "seq")),
-            ("event ref", base(event.clone(), "ref")),
-            ("event result", base(event.clone(), "result")),
-            ("event error", base(event.clone(), "error")),
-            ("event expires_in", base(event.clone(), "expires_in")),
-            ("event expires_at", base(event, "expires_at")),
-            ("reply method", base(reply.clone(), "method")),
-            ("reply params", base(reply.clone(), "params")),
-            ("reply phase", base(reply.clone(), "phase")),
-            ("reply seq", base(reply.clone(), "seq")),
-            ("reply ref", base(reply.clone(), "ref")),
-            ("reply expires_in", base(reply.clone(), "expires_in")),
-            ("reply expires_at", base(reply, "expires_at")),
-            ("reply_op result", base(reply_op.clone(), "result")),
-            ("reply_op error", base(reply_op, "error")),
-            ("op id", base(progress.clone(), "id")),
-            ("op expires_in", base(progress.clone(), "expires_in")),
-            ("op expires_at", base(progress.clone(), "expires_at")),
-            ("op progress result", base(progress.clone(), "result")),
-            ("op progress error", base(progress.clone(), "error")),
-            ("op progress ref", base(progress, "ref")),
-            ("op answer result", base(answer.clone(), "result")),
-            ("op answer error", base(answer, "error")),
-            ("op done error", base(done.clone(), "error")),
-            ("op done params", base(done.clone(), "params")),
-            ("op done ref", base(done, "ref")),
-            ("op error result", base(failed.clone(), "result")),
-            ("op error params", base(failed.clone(), "params")),
-            ("op error ref", base(failed, "ref")),
+            (
+                "call op_id",
+                base(call.clone(), "op_id"),
+                FrameReason::OpIdForbidden,
+            ),
+            (
+                "call phase",
+                base(call.clone(), "phase"),
+                FrameReason::PhaseForbidden,
+            ),
+            (
+                "call seq",
+                base(call.clone(), "seq"),
+                FrameReason::SeqForbidden,
+            ),
+            (
+                "call ref",
+                base(call.clone(), "ref"),
+                FrameReason::RefForbidden,
+            ),
+            (
+                "call result",
+                base(call.clone(), "result"),
+                FrameReason::ResultForbidden,
+            ),
+            (
+                "call error",
+                base(call.clone(), "error"),
+                FrameReason::ErrorForbidden,
+            ),
+            (
+                "call expires_in",
+                base(call.clone(), "expires_in"),
+                FrameReason::ExpiresForbidden,
+            ),
+            (
+                "call expires_at",
+                base(call, "expires_at"),
+                FrameReason::ExpiresForbidden,
+            ),
+            (
+                "event id",
+                base(event.clone(), "id"),
+                FrameReason::IdForbidden,
+            ),
+            (
+                "event op_id",
+                base(event.clone(), "op_id"),
+                FrameReason::OpIdForbidden,
+            ),
+            (
+                "event phase",
+                base(event.clone(), "phase"),
+                FrameReason::PhaseForbidden,
+            ),
+            (
+                "event seq",
+                base(event.clone(), "seq"),
+                FrameReason::SeqForbidden,
+            ),
+            (
+                "event ref",
+                base(event.clone(), "ref"),
+                FrameReason::RefForbidden,
+            ),
+            (
+                "event result",
+                base(event.clone(), "result"),
+                FrameReason::ResultForbidden,
+            ),
+            (
+                "event error",
+                base(event.clone(), "error"),
+                FrameReason::ErrorForbidden,
+            ),
+            (
+                "event expires_in",
+                base(event.clone(), "expires_in"),
+                FrameReason::ExpiresForbidden,
+            ),
+            (
+                "event expires_at",
+                base(event, "expires_at"),
+                FrameReason::ExpiresForbidden,
+            ),
+            (
+                "reply method",
+                base(reply.clone(), "method"),
+                FrameReason::MethodForbidden,
+            ),
+            (
+                "reply params",
+                base(reply.clone(), "params"),
+                FrameReason::ParamsForbidden,
+            ),
+            (
+                "reply phase",
+                base(reply.clone(), "phase"),
+                FrameReason::PhaseForbidden,
+            ),
+            (
+                "reply seq",
+                base(reply.clone(), "seq"),
+                FrameReason::SeqForbidden,
+            ),
+            (
+                "reply ref",
+                base(reply.clone(), "ref"),
+                FrameReason::RefForbidden,
+            ),
+            (
+                "reply expires_in",
+                base(reply.clone(), "expires_in"),
+                FrameReason::ExpiresForbidden,
+            ),
+            (
+                "reply expires_at",
+                base(reply, "expires_at"),
+                FrameReason::ExpiresForbidden,
+            ),
+            (
+                "reply_op result",
+                base(reply_op.clone(), "result"),
+                FrameReason::ResultForbidden,
+            ),
+            (
+                "reply_op error",
+                base(reply_op, "error"),
+                FrameReason::ErrorForbidden,
+            ),
+            (
+                "op id",
+                base(progress.clone(), "id"),
+                FrameReason::IdForbidden,
+            ),
+            (
+                "op expires_in",
+                base(progress.clone(), "expires_in"),
+                FrameReason::ExpiresForbidden,
+            ),
+            (
+                "op expires_at",
+                base(progress.clone(), "expires_at"),
+                FrameReason::ExpiresForbidden,
+            ),
+            (
+                "op progress result",
+                base(progress.clone(), "result"),
+                FrameReason::ResultForbidden,
+            ),
+            (
+                "op progress error",
+                base(progress.clone(), "error"),
+                FrameReason::ErrorForbidden,
+            ),
+            (
+                "op progress ref",
+                base(progress, "ref"),
+                FrameReason::RefForbidden,
+            ),
+            (
+                "op answer result",
+                base(answer.clone(), "result"),
+                FrameReason::ResultForbidden,
+            ),
+            (
+                "op answer error",
+                base(answer, "error"),
+                FrameReason::ErrorForbidden,
+            ),
+            (
+                "op done error",
+                base(done.clone(), "error"),
+                FrameReason::ErrorForbidden,
+            ),
+            (
+                "op done params",
+                base(done.clone(), "params"),
+                FrameReason::ParamsForbidden,
+            ),
+            ("op done ref", base(done, "ref"), FrameReason::RefForbidden),
+            (
+                "op error result",
+                base(failed.clone(), "result"),
+                FrameReason::ResultForbidden,
+            ),
+            (
+                "op error params",
+                base(failed.clone(), "params"),
+                FrameReason::ParamsForbidden,
+            ),
+            (
+                "op error ref",
+                base(failed, "ref"),
+                FrameReason::RefForbidden,
+            ),
         ];
-        for (name, frame) in cases {
-            assert!(
-                Frame::parse_value(frame, WireMode::Strict).is_err(),
-                "{name}: an explicit null must not satisfy a forbidden member"
-            );
+        for (name, frame, reason) in cases {
+            let error = Frame::parse_value(frame, WireMode::Strict).expect_err(name);
+            assert_eq!(error.reason, reason, "{name}");
         }
     }
 
@@ -1879,6 +2034,17 @@ mod tests {
                 FrameReason::ExpiresInvalid
             );
         }
+    }
+
+    #[test]
+    fn bounds_accept_the_valid_edges() {
+        let op = Uuid::new_v4().to_string();
+        let frame = Frame::op(op.clone(), OpPhase::Answer, 1, "m").with_ref(9_007_199_254_740_991);
+        frame.validate().expect("max safe ref is valid");
+        let frame = Frame::reply_op(Uuid::new_v4().to_string(), op, 86_400, Some(1));
+        frame
+            .validate()
+            .expect("max expires_in and positive expires_at are valid");
     }
 
     #[test]
