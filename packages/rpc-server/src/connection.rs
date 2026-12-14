@@ -27,7 +27,7 @@ use tokio::sync::{mpsc, oneshot};
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use plana::jsonrpc::deferred::DeferredOpRef;
 use plana::jsonrpc::wire::{
-    Frame, FrameError, FrameId, FrameReason, OpPhase, ParsedFrame, WireKind, WireMode,
+    Frame, FrameError, FrameId, FrameReason, ParsedFrame, WireKind, WireMode,
 };
 use plana::jsonrpc::{Id, JsonRpcError, JsonRpcNotification, JsonRpcResponse, JSONRPC_VERSION};
 use serde_json::{json, Value};
@@ -833,61 +833,49 @@ impl Connection<'_> {
                 self.metrics.bump(Counter::OpFrame);
                 tracing::debug!(op_id = %op_id, %phase, seq, "client op frame delivered");
             }
-            Err(error) => return self.refuse_op(&op_id, &method, error),
+            Err(error) => return self.refuse_op(&op_id, &method, error).await,
         }
         true
     }
 
-    /// Answer one refused client op frame on the sender's own lane.
+    /// Answer one refused client op frame.
     ///
-    /// The policy is uniform now that the registry is authoritative: a
-    /// violation that ends the channel is settled as failed and the terminal
-    /// frame is emitted by the registry (with its real seq); a frame for a
-    /// channel the sender cannot act on is answered only to the sender; a
-    /// frame for an already-terminal channel is dropped.
-    fn refuse_op(&self, op_id: &str, method: &str, error: OpFrameError) -> bool {
+    /// Two policies, by whether the sender owns the channel: a violation by
+    /// the attached owner ends the channel — it is settled as failed and the
+    /// registry emits the authoritative terminal frame with its real seq. A
+    /// frame from a connection that is not attached (unknown, expired or
+    /// not-attached op) is a stranger's frame: it is answered with a plain
+    /// -32600 reply on the sender's own lane and the real channel is left
+    /// untouched — never an op frame, which would be a terminal frame on a
+    /// channel the sender does not own.
+    async fn refuse_op(&self, op_id: &str, _method: &str, error: OpFrameError) -> bool {
         self.metrics.bump(Counter::RejectedOpFrame);
         if error.is_silent() {
             tracing::debug!(op_id, "op frame dropped: the channel already ended");
             return true;
         }
-        if error.ends_the_channel() {
-            if matches!(error, OpFrameError::PhaseViolation { .. }) {
-                self.metrics.bump(Counter::PhaseViolation);
+        if !error.ends_the_channel() {
+            // The registry's own error keeps its code and reason (-32052
+            // unknown, -32056 not attached): the sender learns why without
+            // the refusal being shaped as an op frame.
+            let wire: JsonRpcError = error.into();
+            return self.reply(OutReply::Error(FrameId::Null, wire)).await;
+        }
+        if matches!(error, OpFrameError::PhaseViolation { .. }) {
+            self.metrics.bump(Counter::PhaseViolation);
+        }
+        let op = DeferredOpRef::from_wire(op_id);
+        let wire: JsonRpcError = error.clone().into();
+        // The worker sees the client is gone before the channel closes.
+        let _ = self.server.deferred.cancel(&op);
+        match self.server.deferred.settle_external(&op, Err(wire)) {
+            Ok(()) => true,
+            Err(DeferredOpsError::Settled) => {
+                tracing::debug!(op_id, "op channel already settled; refusal frame dropped");
+                true
             }
-            let op = DeferredOpRef::from_wire(op_id);
-            let wire: JsonRpcError = error.clone().into();
-            // The worker sees the client is gone before the channel closes.
-            let _ = self.server.deferred.cancel(&op);
-            match self.server.deferred.settle_external(&op, Err(wire)) {
-                Ok(()) => return true,
-                Err(DeferredOpsError::Settled) => {
-                    tracing::debug!(op_id, "op channel already settled; refusal frame dropped");
-                    return true;
-                }
-                Err(_) => {}
-            }
+            Err(_) => true,
         }
-        let seq = self
-            .server
-            .pending_ops()
-            .next_server_seq(op_id)
-            .unwrap_or(1);
-        let wire: JsonRpcError = error.into();
-        let terminal =
-            Frame::op(op_id.to_string(), OpPhase::Error, seq, method.to_string()).with_error(wire);
-        if let Err(validate) = terminal.validate() {
-            tracing::warn!(
-                ?validate,
-                op_id,
-                "refusing to push an invalid op refusal frame"
-            );
-            return true;
-        }
-        if let Err(push) = self.outbound.push_op_frame(&terminal) {
-            tracing::debug!(?push, op_id, "could not push the op refusal frame");
-        }
-        true
     }
 
     /// Inbound `reply` (and legacy response): complete the pairing of a

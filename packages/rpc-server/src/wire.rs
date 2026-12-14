@@ -580,13 +580,24 @@ impl OpEntry {
 /// settlement — a terminal op stays queryable until its window closes, which
 /// is what keeps `op.status` authoritative even when the terminal frame was
 /// dropped on a saturated push lane.
-#[derive(Clone, Default)]
-pub struct PendingOps(Arc<Mutex<HashMap<String, OpEntry>>>);
+#[derive(Clone)]
+pub struct PendingOps {
+    table: Arc<Mutex<HashMap<String, OpEntry>>>,
+    /// Hard bound on retained entries, the registry's `max_retained`: the
+    /// window alone bounds entries in time, not in count, so a burst of
+    /// acceptances needs a count bound too.
+    max_entries: usize,
+}
+
+/// Bound on retained op entries when no registry config is given. Mirrors
+/// the deferred registry's default retention; a configured server takes the
+/// bound from its `DeferredOpsConfig::max_retained` instead.
+pub const DEFAULT_MAX_OP_ENTRIES: usize = 4096;
 
 impl std::fmt::Debug for PendingOps {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PendingOps")
-            .field("entries", &self.0.lock().unwrap().len())
+            .field("entries", &self.table.lock().unwrap().len())
             .finish()
     }
 }
@@ -608,7 +619,59 @@ fn live_entry<'a>(
     table.get_mut(op_id).ok_or(OpFrameError::Unknown)
 }
 
+impl Default for PendingOps {
+    fn default() -> Self {
+        Self::with_max_entries(DEFAULT_MAX_OP_ENTRIES)
+    }
+}
+
+/// Evict retained entries beyond `keep` so a registration always has room.
+/// Terminal entries go first (their only remaining value is an `op.status`
+/// answer), oldest expiry first; live entries are never evicted.
+fn evict_for_capacity(table: &mut HashMap<String, OpEntry>, keep: usize) {
+    if table.len() <= keep {
+        return;
+    }
+    let mut terminal: Vec<(i64, String)> = table
+        .iter()
+        .filter(|(_, entry)| entry.terminal)
+        .map(|(op_id, entry)| (entry.accepted.expires_at_ms, op_id.clone()))
+        .collect();
+    terminal.sort();
+    for (_, op_id) in terminal {
+        if table.len() <= keep {
+            return;
+        }
+        table.remove(&op_id);
+    }
+    // Every remaining entry is live: drop the one closest to its window so a
+    // new acceptance is still admitted rather than refused outright.
+    while table.len() > keep {
+        let oldest = table
+            .iter()
+            .min_by_key(|(_, entry)| entry.accepted.expires_at_ms)
+            .map(|(op_id, _)| op_id.clone());
+        let Some(oldest) = oldest else {
+            return;
+        };
+        table.remove(&oldest);
+    }
+}
+
 impl PendingOps {
+    /// A registry bounded to `max_entries` retained ops.
+    pub fn with_max_entries(max_entries: usize) -> Self {
+        Self {
+            table: Arc::default(),
+            max_entries: max_entries.max(1),
+        }
+    }
+
+    /// The retained-entry bound.
+    pub fn max_entries(&self) -> usize {
+        self.max_entries
+    }
+
     /// Record one acceptance without an owner handle. Kept for callers that
     /// only need the table (instrumentation, tests); the dispatch path uses
     /// [`PendingOps::register`] through [`crate::DeferredOps::begin_with`].
@@ -629,8 +692,9 @@ impl PendingOps {
         max_input_bytes: usize,
     ) {
         let now = now_ms();
-        let mut table = self.0.lock().unwrap();
+        let mut table = self.table.lock().unwrap();
         table.retain(|_, entry| now < entry.accepted.expires_at_ms);
+        evict_for_capacity(&mut table, self.max_entries.saturating_sub(1));
         let (inputs, inputs_rx) = mpsc::channel(OP_INPUT_QUEUE_CAPACITY);
         table.insert(
             accepted.op_id.clone(),
@@ -653,7 +717,7 @@ impl PendingOps {
     /// removed and not returned.
     pub fn get(&self, op_id: &str) -> Option<AcceptedOp> {
         let now = now_ms();
-        let mut table = self.0.lock().unwrap();
+        let mut table = self.table.lock().unwrap();
         let expired = {
             let entry = table.get(op_id)?;
             now >= entry.accepted.expires_at_ms
@@ -673,7 +737,7 @@ impl PendingOps {
     /// Forget one acceptance outright (a failing handler, or an op whose
     /// channel ended without a retained outcome).
     pub fn remove(&self, op_id: &str) -> Option<AcceptedOp> {
-        self.0
+        self.table
             .lock()
             .unwrap()
             .remove(op_id)
@@ -683,7 +747,7 @@ impl PendingOps {
     /// Remove every acceptance whose window has closed. Returns how many.
     pub fn retire_expired(&self) -> usize {
         let now = now_ms();
-        let mut table = self.0.lock().unwrap();
+        let mut table = self.table.lock().unwrap();
         let before = table.len();
         table.retain(|_, entry| now < entry.accepted.expires_at_ms);
         before - table.len()
@@ -693,7 +757,7 @@ impl PendingOps {
     /// that are still queryable through `op.status`.
     pub fn len(&self) -> usize {
         let now = now_ms();
-        let mut table = self.0.lock().unwrap();
+        let mut table = self.table.lock().unwrap();
         table.retain(|_, entry| now < entry.accepted.expires_at_ms);
         table.len()
     }
@@ -709,7 +773,7 @@ impl PendingOps {
     /// the caller's subject is indistinguishable from one that never existed.
     pub fn lookup(&self, op_id: &str, principal: &Principal) -> Result<OpLookup, OpFrameError> {
         let now = now_ms();
-        let mut table = self.0.lock().unwrap();
+        let mut table = self.table.lock().unwrap();
         let entry = live_entry(&mut table, op_id, now)?;
         if &entry.accepted.principal != principal {
             return Err(OpFrameError::Unknown);
@@ -732,7 +796,7 @@ impl PendingOps {
     pub fn accept_client_frame(&self, frame: ClientOpFrame<'_>) -> Result<(), OpFrameError> {
         let now = now_ms();
         let op_id = frame.op_id;
-        let mut table = self.0.lock().unwrap();
+        let mut table = self.table.lock().unwrap();
         let entry = live_entry(&mut table, op_id, now)?;
         if &entry.accepted.principal != frame.principal {
             return Err(OpFrameError::Unknown);
@@ -740,13 +804,17 @@ impl PendingOps {
         if entry.terminal {
             return Err(OpFrameError::Terminal);
         }
+        // Ownership is judged before any content rule: a frame from a
+        // connection that is not attached to the op is refused as a stranger
+        // and must never be able to end a channel it does not own, whatever
+        // method or phase it names.
+        if entry.owner.is_none() || entry.accepted.connection_id != frame.connection_id {
+            return Err(OpFrameError::NotAttached);
+        }
         if entry.accepted.method != frame.method {
             return Err(OpFrameError::PhaseViolation {
                 detail: "method_mismatch",
             });
-        }
-        if entry.owner.is_none() || entry.accepted.connection_id != frame.connection_id {
-            return Err(OpFrameError::NotAttached);
         }
         if !frame.phase.is_client_phase() {
             return Err(OpFrameError::PhaseViolation {
@@ -814,7 +882,7 @@ impl PendingOps {
     /// without consuming it. Used to answer a refusal to a caller that does
     /// not own the channel.
     pub fn next_server_seq(&self, op_id: &str) -> Option<u64> {
-        self.0
+        self.table
             .lock()
             .unwrap()
             .get(op_id)
@@ -833,7 +901,7 @@ impl PendingOps {
         owner: OutboundHandle,
     ) -> Result<OpLookup, OpFrameError> {
         let now = now_ms();
-        let mut table = self.0.lock().unwrap();
+        let mut table = self.table.lock().unwrap();
         let entry = live_entry(&mut table, op_id, now)?;
         if &entry.accepted.principal != principal {
             return Err(OpFrameError::Unknown);
@@ -855,7 +923,7 @@ impl PendingOps {
     /// worker keeps running; only pushed frames stop being delivered.
     pub fn detach(&self, op_id: &str, principal: &Principal) -> Result<OpLookup, OpFrameError> {
         let now = now_ms();
-        let mut table = self.0.lock().unwrap();
+        let mut table = self.table.lock().unwrap();
         let entry = live_entry(&mut table, op_id, now)?;
         if &entry.accepted.principal != principal {
             return Err(OpFrameError::Unknown);
@@ -878,7 +946,7 @@ impl PendingOps {
     /// worker that never takes it still leaves the frames buffered (bounded by
     /// [`OP_INPUT_QUEUE_CAPACITY`]) until the channel is refused with `-32054`.
     pub fn take_inputs(&self, op_id: &str) -> Option<mpsc::Receiver<OpInput>> {
-        self.0
+        self.table
             .lock()
             .unwrap()
             .get_mut(op_id)
@@ -903,7 +971,7 @@ impl PendingOps {
     ) -> Result<u64, OpFrameError> {
         let now = now_ms();
         let (seq, method, owner) = {
-            let mut table = self.0.lock().unwrap();
+            let mut table = self.table.lock().unwrap();
             let entry = live_entry(&mut table, op_id, now)?;
             if entry.terminal {
                 return Err(OpFrameError::Terminal);
@@ -957,7 +1025,7 @@ impl PendingOps {
         if phase != OpPhase::Ask {
             return;
         }
-        if let Some(entry) = self.0.lock().unwrap().get_mut(op_id) {
+        if let Some(entry) = self.table.lock().unwrap().get_mut(op_id) {
             entry.outstanding_asks.remove(&seq);
         }
     }
@@ -967,13 +1035,16 @@ impl PendingOps {
     /// the op is unknown or already terminal.
     pub fn terminal(&self, op_id: &str, outcome: &DeferredOpOutcome) -> Option<u64> {
         let (seq, frame, owner) = {
-            let mut table = self.0.lock().unwrap();
+            let mut table = self.table.lock().unwrap();
             let entry = table.get_mut(op_id)?;
             if entry.terminal {
                 return None;
             }
             entry.terminal = true;
             entry.outstanding_asks.clear();
+            // Close the input queue so a worker blocked on `inputs.recv()`
+            // wakes immediately instead of waiting for the window to close.
+            entry.inputs = None;
             let seq = entry.next_seq;
             if seq > MAX_OP_SEQ {
                 return None;

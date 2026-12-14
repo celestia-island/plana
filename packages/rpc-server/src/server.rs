@@ -373,6 +373,8 @@ impl RpcServerBuilder {
 
     pub fn build(self) -> RpcServer {
         let max = self.config.max_connections.max(1);
+        // Read before `config` is moved into the server below.
+        let max_op_entries = self.config.deferred_ops.max_retained;
         let deferred = DeferredOps::new(self.config.deferred_ops.clone());
         let mut methods = self.methods;
         // Built-in collection surface: every server speaks it, so no service
@@ -407,7 +409,9 @@ impl RpcServerBuilder {
             deferred,
             conn_permits: Arc::new(Semaphore::new(max)),
             wire_metrics: WireMetrics::default(),
-            pending_ops: PendingOps::default(),
+            // The op registry shares the deferred registry's retention bound,
+            // so one number governs how many ops either table may hold.
+            pending_ops: PendingOps::with_max_entries(max_op_entries),
             client_events: self.client_events,
             // 0 is reserved for the HTTP transport, which has no connection
             // state; a socket connection therefore never shares its id.
@@ -549,6 +553,12 @@ fn op_detach_handler(
     ctx: RpcRequestCtx,
 ) -> Pin<Box<dyn Future<Output = Result<Value, JsonRpcError>> + Send>> {
     Box::pin(async move {
+        // The HTTP transport has no attachment of its own: a detach from it
+        // could only unbind another connection's live channel.
+        if ctx.connection_id == 0 {
+            return Err(JsonRpcError::invalid_request()
+                .with_data(json!({ "reason": "transport_unsupported" })));
+        }
         let params: OpsResultParams = parse_ops_params(&ctx.params)?;
         let lookup = ctx
             .ops

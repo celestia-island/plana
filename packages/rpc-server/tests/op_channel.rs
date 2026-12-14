@@ -372,21 +372,38 @@ async fn unknown_and_unattached_op_frames_do_not_touch_a_live_op() {
     let answer = call_kind(&mut owner, ID2, "hold", json!({})).await;
     let op_id = answer["op_id"].as_str().expect("op_id").to_string();
 
-    // An id this server never issued: answered on the sender's lane.
+    // An id this server never issued: answered on the sender's own lane as a
+    // plain reply, never as an op frame (the sender owns no channel).
     let mut stranger = connect(&url).await;
     negotiate(&mut stranger, ID3, &["kind", "op"]).await;
     send_json(&mut stranger, op_frame(UNKNOWN_OP, "input", 1, "hold")).await;
-    let unknown = recv_matching(&mut stranger, |frame| frame["phase"] == "error").await;
-    assert_eq!(unknown["op_id"], UNKNOWN_OP);
+    let unknown = recv_matching(&mut stranger, |frame| frame.get("error").is_some()).await;
+    assert!(
+        unknown.get("phase").is_none(),
+        "a refusal is not an op frame"
+    );
     assert_eq!(unknown["error"]["code"], error_codes::OPS_UNKNOWN);
 
     // A same-principal connection that is not attached may not drive the op,
-    // and the refusal does not end it.
+    // and the refusal does not end it — whatever method or phase it names.
     send_json(&mut stranger, op_frame(&op_id, "input", 1, "hold")).await;
-    let unattached = recv_matching(&mut stranger, |frame| frame["phase"] == "error").await;
-    assert_eq!(unattached["op_id"], op_id);
+    let unattached = recv_matching(&mut stranger, |frame| frame.get("error").is_some()).await;
+    assert!(
+        unattached.get("phase").is_none(),
+        "a refusal is not an op frame"
+    );
     assert_eq!(unattached["error"]["code"], error_codes::PHASE_VIOLATION);
     assert_eq!(unattached["error"]["data"]["detail"], "not_attached");
+
+    // A stranger naming a wrong method is still only a stranger: it must not
+    // be judged a phase violation, or one frame would end someone else's op.
+    send_json(&mut stranger, op_frame(&op_id, "input", 2, "other.method")).await;
+    let stranger_wrong_method =
+        recv_matching(&mut stranger, |frame| frame.get("error").is_some()).await;
+    assert_eq!(
+        stranger_wrong_method["error"]["data"]["detail"], "not_attached",
+        "ownership is judged before any content rule"
+    );
 
     // The owner still drives it.
     send_json(&mut owner, op_frame(&op_id, "input", 1, "hold")).await;
@@ -426,10 +443,14 @@ async fn attach_moves_the_channel_to_a_reconnected_same_principal() {
     let attached = call_kind(&mut second, ID4, "op.attach", json!({"op_id": op_id})).await;
     assert_eq!(attached["result"]["attached"], true, "{attached}");
 
-    // The old connection is no longer attached: its frame is refused without
-    // ending the channel.
+    // The old connection is no longer attached: its frame is refused on its
+    // own lane as a plain reply, without ending the channel.
     send_json(&mut first, op_frame(&op_id, "input", 1, "hold")).await;
-    let refused = recv_matching(&mut first, |frame| frame["phase"] == "error").await;
+    let refused = recv_matching(&mut first, |frame| frame.get("error").is_some()).await;
+    assert!(
+        refused.get("phase").is_none(),
+        "a refusal is not an op frame"
+    );
     assert_eq!(refused["error"]["data"]["detail"], "not_attached");
 
     // The attached connection drives it and receives the terminal frame.
@@ -442,6 +463,160 @@ async fn attach_moves_the_channel_to_a_reconnected_same_principal() {
     negotiate(&mut intruder, ID5, &["kind", "op"]).await;
     let denied = call_kind(&mut intruder, ID6, "op.attach", json!({"op_id": op_id})).await;
     assert_eq!(denied["error"]["code"], error_codes::OPS_UNKNOWN);
+}
+
+/// A different principal is refused everywhere the registry judges
+/// ownership: the op frame, `ops.result` and `ops.cancel`. Each refusal
+/// answers as though the op did not exist, so an id outside the caller's
+/// tenant is indistinguishable from one that never was.
+#[tokio::test]
+async fn another_principal_cannot_frame_collect_or_cancel_an_op() {
+    let server = principal_server_with(|ctx: RpcRequestCtx| {
+        Box::pin(async move {
+            let (created, handle) = ctx.begin_deferred()?;
+            tokio::spawn(async move {
+                let inputs = handle.take_inputs().expect("an op channel");
+                tokio::pin!(inputs);
+                let _ = inputs.recv().await;
+                let _ = handle.complete(json!({"done": true})).await;
+            });
+            serde_json::to_value(created)
+                .map_err(|error| JsonRpcError::internal_error(&error.to_string()))
+        })
+    });
+    let url = spawn(server, "/api/ws").await;
+    let mut alice = connect_as(&url, Some("alice")).await;
+    negotiate(&mut alice, ID1, &["kind", "op"]).await;
+    let answer = call_kind(&mut alice, ID2, "hold", json!({})).await;
+    let op_id = answer["op_id"].as_str().expect("op_id").to_string();
+
+    let mut bob = connect_as(&url, Some("bob")).await;
+    negotiate(&mut bob, ID3, &["kind", "op"]).await;
+
+    // Bob's op frame names a different principal: answered, never delivered.
+    send_json(&mut bob, op_frame(&op_id, "input", 1, "hold")).await;
+    let frame_refused = recv_matching(&mut bob, |frame| frame.get("error").is_some()).await;
+    assert!(
+        frame_refused.get("phase").is_none(),
+        "a refusal is not an op frame"
+    );
+    assert_eq!(frame_refused["error"]["code"], error_codes::OPS_UNKNOWN);
+
+    // Bob cannot collect or cancel Alice's op.
+    let collected = call_kind(&mut bob, ID4, OPS_RESULT_METHOD, json!({"op_id": op_id})).await;
+    assert_eq!(collected["error"]["code"], error_codes::OPS_UNKNOWN);
+    let cancelled = call_kind(&mut bob, ID5, OPS_CANCEL_METHOD, json!({"op_id": op_id})).await;
+    assert_eq!(cancelled["error"]["code"], error_codes::OPS_UNKNOWN);
+
+    // Alice still owns a live op and drives it to completion.
+    let status = call_kind(&mut alice, ID6, "op.status", json!({"op_id": op_id})).await;
+    assert_eq!(status["result"]["status"], "pending");
+    send_json(&mut alice, op_frame(&op_id, "input", 1, "hold")).await;
+    let done = recv_matching(&mut alice, |frame| frame["phase"] == "done").await;
+    assert_eq!(done["result"]["done"], true);
+}
+
+/// The HTTP transport has no attachment of its own: `op.detach` over HTTP
+/// is refused exactly like `op.attach`, so an HTTP caller can never unbind
+/// a live WebSocket channel.
+#[tokio::test]
+async fn http_cannot_detach_a_live_channel() {
+    let (seen_tx, _seen_rx) = tokio::sync::mpsc::unbounded_channel();
+    let server = RpcServer::builder()
+        .config(test_config())
+        .method_ctx("hold", hold_handler(seen_tx))
+        .build();
+    let url = spawn(server, "/api/ws").await;
+    let http_url = url.replace("ws://", "http://");
+    let client = http_client();
+
+    let mut owner = connect(&url).await;
+    negotiate(&mut owner, ID1, &["kind", "op"]).await;
+    let answer = call_kind(&mut owner, ID2, "hold", json!({})).await;
+    let op_id = answer["op_id"].as_str().expect("op_id").to_string();
+
+    let detach = client
+        .post(&http_url)
+        .json(&json!({"jsonrpc": "2.0", "kind": "call", "id": ID3, "method": "op.detach", "params": {"op_id": op_id}}))
+        .send()
+        .await
+        .expect("http call");
+    assert_eq!(detach.status().as_u16(), 200);
+    let body: Value = detach.json().await.expect("json body");
+    assert_eq!(
+        body["error"]["code"],
+        plana::jsonrpc::error_codes::INVALID_REQUEST
+    );
+    assert_eq!(body["error"]["data"]["reason"], "transport_unsupported");
+
+    // The WebSocket owner is still attached.
+    let status = call_kind(&mut owner, ID4, "op.status", json!({"op_id": op_id})).await;
+    assert_eq!(status["result"]["attached"], true);
+}
+
+/// An op begun through the raw registry (`DeferredOps::begin`) has no
+/// dispatch acceptance and so cannot be collected through the built-in
+/// `ops.result`: the registry is the only source of collectable ops.
+#[tokio::test]
+async fn an_op_begun_outside_dispatch_is_not_collectable() {
+    let server = RpcServer::builder().config(test_config()).build();
+    let (_created, handle) = server
+        .deferred_ops()
+        .begin("raw.work", plana_rpc_server::OutboundHandle::closed())
+        .expect("the raw registry accepts the op");
+    let op_id = handle.op_id().to_string();
+    let url = spawn(server, "/api/ws").await;
+    let mut ws = connect(&url).await;
+    negotiate(&mut ws, ID1, &["kind", "op"]).await;
+    let collected = call_kind(&mut ws, ID2, OPS_RESULT_METHOD, json!({"op_id": op_id})).await;
+    assert_eq!(collected["error"]["code"], error_codes::OPS_UNKNOWN);
+}
+
+/// The registry is bounded in count as well as in time: once more than
+/// `max_entries` ops are retained, the terminal ones go first and a live
+/// op is never evicted to make room.
+#[test]
+fn the_registry_evicts_terminal_entries_first() {
+    let ops = plana_rpc_server::PendingOps::with_max_entries(2);
+    let owner = plana_rpc_server::OutboundHandle::closed();
+    let entry = |op_id: &str, expires_at_ms: i64| {
+        plana_rpc_server::AcceptedOp::new(
+            op_id.to_string(),
+            "m".to_string(),
+            1,
+            Principal::anonymous(),
+            60,
+            expires_at_ms,
+        )
+    };
+    ops.register(entry("op-live", i64::MAX), Some(owner.clone()), 1024);
+    ops.register(entry("op-done", i64::MAX), Some(owner.clone()), 1024);
+    let done = plana::jsonrpc::deferred::DeferredOpOutcome {
+        op_id: plana::jsonrpc::deferred::DeferredOpRef::from_wire("op-done"),
+        status: plana::jsonrpc::deferred::DeferredOpStatus::Completed,
+        method: "m".into(),
+        expires_in: 60,
+        cancel_requested: false,
+        result: Some(json!({})),
+        error: None,
+    };
+    ops.terminal("op-done", &done);
+    ops.register(entry("op-new", i64::MAX), Some(owner), 1024);
+    assert_eq!(ops.len(), 2, "the bound holds");
+    assert!(ops.contains("op-live"), "a live op is never evicted");
+    assert!(ops.contains("op-new"));
+    assert!(!ops.contains("op-done"), "the terminal op went first");
+}
+
+/// An HTTP client for the POST fallback. Installs the rustls provider once
+/// so this file's HTTP cases may run first, alone or in any order.
+fn http_client() -> reqwest::Client {
+    static PROVIDER: std::sync::Once = std::sync::Once::new();
+    #[allow(deprecated)]
+    PROVIDER.call_once(|| {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+    reqwest::Client::new()
 }
 
 /// A server with the principal hook plus one extra deferring method.
@@ -554,7 +729,11 @@ async fn detach_stops_pushes_but_the_op_stays_authoritative() {
 
     // No attached connection: an input frame is refused, not delivered.
     send_json(&mut ws, op_frame(&op_id, "input", 1, "detachable")).await;
-    let refused = recv_matching(&mut ws, |frame| frame["phase"] == "error").await;
+    let refused = recv_matching(&mut ws, |frame| frame.get("error").is_some()).await;
+    assert!(
+        refused.get("phase").is_none(),
+        "a refusal is not an op frame"
+    );
     assert_eq!(refused["error"]["data"]["detail"], "not_attached");
 
     // The authoritative status still answers, and cancel still reaches the
@@ -684,21 +863,12 @@ async fn http_collects_status_but_cannot_attach() {
         .await
         .expect("http call");
     let body: Value = attach.json().await.expect("json body");
-    assert_eq!(body["error"]["code"], error_codes::INVALID_REQUEST);
+    assert_eq!(
+        body["error"]["code"],
+        plana::jsonrpc::error_codes::INVALID_REQUEST
+    );
     assert_eq!(body["error"]["data"]["reason"], "transport_unsupported");
 }
-
-/// An HTTP client for the POST fallback (the workspace reqwest ships rustls
-/// without a crypto provider; install one once, order-independently).
-fn http_client() -> reqwest::Client {
-    static PROVIDER: std::sync::Once = std::sync::Once::new();
-    #[allow(deprecated)]
-    PROVIDER.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    });
-    reqwest::Client::new()
-}
-
 #[tokio::test]
 async fn a_terminal_op_drops_later_client_frames() {
     let server = RpcServer::builder()
