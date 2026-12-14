@@ -857,6 +857,15 @@ fn a_record_cannot_occupy_a_promised_slot() {
     assert!(ops.register(live(), None, 1024), "the dispatch still lands");
     assert_eq!(ops.len(), 2, "the bound holds");
     assert!(!ops.reserve(), "and nothing is left to promise");
+
+    // Every slot promised: a record that arrives now has nothing to take and
+    // must be dropped, or the promises that follow would overshoot.
+    let ops = plana_rpc_server::PendingOps::with_max_entries(1);
+    assert!(ops.reserve(), "the only slot is promised");
+    ops.record(live());
+    assert_eq!(ops.len(), 0, "a record takes no promised slot");
+    assert!(ops.register(live(), None, 1024));
+    assert_eq!(ops.len(), 1, "and the bound still holds");
 }
 
 /// A dispatch refused for want of a registry slot must not collect a victim

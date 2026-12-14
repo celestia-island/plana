@@ -630,6 +630,19 @@ impl Default for PendingOps {
     }
 }
 
+/// The one capacity gate every insert goes through. The reserved count is
+/// the slots already promised to in-flight registrations; those are not
+/// free. A promise that would push past the bound is refused outright --
+/// no eviction makes room for a promise -- and otherwise expired and
+/// terminal entries are swept to make room for this one insert.
+fn admit(table: &mut HashMap<String, OpEntry>, max_entries: usize, reserved: usize) -> bool {
+    let promised = reserved.saturating_add(1);
+    if promised > max_entries {
+        return false;
+    }
+    evict_for_capacity(table, max_entries - promised)
+}
+
 /// Make room for one more entry. Terminal entries go first (their only
 /// remaining value is an `op.status` answer), oldest expiry first. A live
 /// entry is never evicted: an op whose worker is still running must stay
@@ -681,8 +694,11 @@ impl PendingOps {
         // A slot promised to an in-flight dispatch is not free: the record
         // is dropped rather than taking it and letting the dispatch overshoot
         // the bound when it consumes its reservation.
-        let reserved = self.reserved.load(Ordering::Relaxed);
-        if evict_for_capacity(&mut table, self.max_entries.saturating_sub(1 + reserved)) {
+        if admit(
+            &mut table,
+            self.max_entries,
+            self.reserved.load(Ordering::Relaxed),
+        ) {
             insert_entry(
                 &mut table,
                 accepted,
@@ -717,13 +733,18 @@ impl PendingOps {
             .reserved
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
             .is_ok();
-        if !reserved {
-            // No reservation: judge on the slots that are really free, so a
-            // dispatch holding a promise is never squeezed out of the bound.
-            let promised = self.reserved.load(Ordering::Relaxed);
-            if !evict_for_capacity(&mut table, self.max_entries.saturating_sub(1 + promised)) {
-                return false;
-            }
+        // A reservation is honoured unconditionally: the slot was promised
+        // before the deferred entry existed. Without one, the same gate as
+        // every other insert judges the slots that are really free, so a
+        // dispatch holding a promise is never squeezed out of the bound.
+        if !reserved
+            && !admit(
+                &mut table,
+                self.max_entries,
+                self.reserved.load(Ordering::Relaxed),
+            )
+        {
+            return false;
         }
         insert_entry(&mut table, accepted, owner, max_input_bytes);
         true
@@ -736,18 +757,14 @@ impl PendingOps {
         let now = now_ms();
         let mut table = self.table.lock().unwrap();
         table.retain(|_, entry| now < entry.accepted.expires_at_ms);
-        let reserved = self.reserved.load(Ordering::Relaxed);
         // Every slot is either taken, or already promised to an in-flight
         // registration, or this one. The promises alone may never exceed the
-        // bound, whatever the table holds: no eviction makes room for a
-        // promise, and a saturating subtraction would keep handing them out.
-        let promised = reserved.saturating_add(1);
-        if promised > self.max_entries {
-            return false;
-        }
-        if table.len().saturating_add(promised) > self.max_entries
-            && !evict_for_capacity(&mut table, self.max_entries - promised)
-        {
+        // bound: the gate refuses a promise nothing can make room for.
+        if !admit(
+            &mut table,
+            self.max_entries,
+            self.reserved.load(Ordering::Relaxed),
+        ) {
             return false;
         }
         self.reserved
