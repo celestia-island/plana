@@ -139,6 +139,13 @@ pub struct RpcServerConfig {
     /// Serve the built-in `Base.Heartbeat` → `Base.HeartbeatAck` service on
     /// the control lane (default on).
     pub heartbeat: bool,
+
+    /// Topics one connection (as one principal) may subscribe to on the
+    /// broadcast event hub (default 64). Only consulted when the server mounts
+    /// the hub (`.event_fanout(true)`); a subscription past the budget is
+    /// refused with `-32054` + `data.reason = "hub_capacity"` instead of
+    /// growing the hub without a bound.
+    pub hub_max_topics_per_connection: usize,
 }
 
 impl Default for RpcServerConfig {
@@ -155,6 +162,7 @@ impl Default for RpcServerConfig {
             data_lane_capacity: 64,
             data_lane_send_timeout: Duration::from_secs(2),
             heartbeat: true,
+            hub_max_topics_per_connection: crate::hub::DEFAULT_MAX_TOPICS_PER_CONNECTION,
         }
     }
 }
@@ -254,6 +262,10 @@ mod tests {
         assert_eq!(config.push_lane_capacity, 256);
         assert_eq!(config.data_lane_capacity, 64);
         assert!(config.data_lane_send_timeout > Duration::ZERO);
+        assert_eq!(
+            config.hub_max_topics_per_connection, 64,
+            "the hub budget is a documented default, not an accident"
+        );
     }
 
     #[test]

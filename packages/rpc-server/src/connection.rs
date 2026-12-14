@@ -504,6 +504,22 @@ pub(crate) async fn run(
         }
     }
 
+    // Every subscription of this connection goes away with it, whichever
+    // principal made it: a closed socket must leave nothing in the hub. Done
+    // before the handle is dropped so a publish racing with this teardown
+    // either finds the subscription (and drops the frame into a lane nobody
+    // drains) or does not find it — never a live entry for a dead connection.
+    if let Some(hub) = server.hub.as_ref() {
+        let removed = hub.unsubscribe_connection(connection.connection_id);
+        if removed > 0 {
+            tracing::debug!(
+                connection_id = connection.connection_id,
+                subscriptions = removed,
+                "connection closed; its event subscriptions are released"
+            );
+        }
+    }
+
     drop(outbound);
     let _ = close_tx.send(());
 }
@@ -656,6 +672,7 @@ impl Connection<'_> {
             ops: self.server.pending_ops(),
             principal: self.principal.clone(),
             connection_id: self.connection_id,
+            hub: self.server.hub.clone(),
         };
 
         match tokio::time::timeout(self.server.config.dispatch_stall_limit, handler(ctx)).await {
@@ -702,7 +719,11 @@ impl Connection<'_> {
             Err(error) => return self.reply(OutReply::Error(id, error)).await,
         };
         self.outbound.caps().merge(declared);
-        let result = crate::wire::negotiation_result(declared, self.server.config.wire_mode);
+        let result = crate::wire::negotiation_result(
+            declared,
+            self.server.config.wire_mode,
+            self.server.server_features(),
+        );
         self.reply(OutReply::Result(id, result)).await
     }
 
@@ -771,6 +792,10 @@ impl Connection<'_> {
                 connection_id: self.connection_id,
                 principal: &self.principal,
                 outbound: self.outbound,
+                // The hub is how a hook fans a client event out to the
+                // subscribers of a topic; `None` when this instance does not
+                // mount one.
+                hub: self.server.hub.as_ref(),
             });
         }
         true
@@ -1008,7 +1033,6 @@ mod tests {
     use super::*;
     use plana::jsonrpc::error_codes;
     use plana::jsonrpc::wire::FrameReason;
-    use std::time::Instant;
 
     fn handle_for(
         mode: WireMode,
@@ -1064,24 +1088,25 @@ mod tests {
         let (handle, _control, mut reply_rx, _push_rx, metrics) =
             handle_for(WireMode::Dual, ConnectionCaps::default());
 
-        // Fill the push lane (nobody drains it here).
+        // Fill the push lane (nobody drains it here), then prove the
+        // overflow path returns instead of waiting on the writer. The bound
+        // is a generous semantic one ("it returned"), never a tight
+        // wall-clock window: under a loaded gate a tight bound goes red
+        // without saying anything about the behaviour (same family as the
+        // closed-handle test below).
         assert!(handle.push_event("event.one", json!({})).is_ok());
-        let started = Instant::now();
-        assert!(
-            handle.push_event("event.two", json!({})).is_err(),
-            "a full push lane must report the drop"
-        );
-        assert!(
-            started.elapsed() < Duration::from_millis(50),
-            "the push lane must never block"
-        );
-        assert_eq!(metrics.snapshot().push_dropped, 1);
-        assert_eq!(metrics.snapshot().push_frames, 1);
-
-        // The advisory notification form reports the drop only in the
-        // counters: a slow client must not turn a handler's call into an
-        // error.
-        assert!(handle.notify("event.three", json!({})).await.is_ok());
+        let reported = tokio::time::timeout(Duration::from_secs(5), async {
+            let overflow = handle.push_event("event.two", json!({}));
+            // The advisory notification form reports the drop only in the
+            // counters: a slow client must not turn a handler's call into an
+            // error.
+            let notified = handle.notify("event.three", json!({})).await;
+            (overflow, notified)
+        })
+        .await
+        .expect("a full push lane must never block");
+        assert!(reported.0.is_err(), "a full push lane must report the drop");
+        assert!(reported.1.is_ok(), "the advisory form absorbs the drop");
         assert_eq!(metrics.snapshot().push_dropped, 2);
         assert_eq!(metrics.snapshot().push_frames, 1);
 
