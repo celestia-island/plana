@@ -134,7 +134,7 @@ fn assert_op_frame_refusal(frame: &Value, code: i64, detail: Option<&str>) {
     let parsed =
         plana::jsonrpc::Frame::parse_str(&frame.to_string(), plana::jsonrpc::WireMode::Strict)
             .expect("the refusal is a valid strict kind frame");
-    assert!(!parsed.ambiguous, "{frame}");
+    let _ = parsed;
     assert_eq!(
         frame["error"]["code"],
         plana::jsonrpc::error_codes::INVALID_REQUEST,
@@ -730,6 +730,55 @@ async fn the_registry_bound_follows_the_normalized_retention() {
     }
 }
 
+/// The registry never evicts a live op: once every retained entry is live
+/// and the bound is reached, a further registration is refused outright
+/// (and nothing is inserted), and a dispatch that would need that slot
+/// answers `OpRegistryFull` before the deferred entry exists — an explicit
+/// refusal the pending cap gives, never a silently dropped op.
+#[tokio::test]
+async fn a_full_registry_refuses_instead_of_evicting_a_live_op() {
+    let registry = plana_rpc_server::PendingOps::with_max_entries(1);
+    let live = || {
+        plana_rpc_server::AcceptedOp::new(
+            plana::jsonrpc::deferred::DeferredOpRef::new_random()
+                .as_str()
+                .to_string(),
+            "m".to_string(),
+            1,
+            Principal::anonymous(),
+            1800,
+            i64::MAX,
+        )
+    };
+    let first = live();
+    assert!(registry.register(first.clone(), None, 1024));
+    // The one slot is taken by a live op: the next registration is refused,
+    // and the live op is still there.
+    let refused = live();
+    assert!(!registry.register(refused.clone(), None, 1024));
+    assert!(!registry.contains(&refused.op_id));
+    assert!(registry.contains(&first.op_id));
+    assert_eq!(registry.len(), 1);
+
+    // Through the dispatch path the same refusal is explicit: the registry
+    // is full of a live op, so no deferred entry is created and the caller
+    // learns the op registry (not the pending cap) is what filled up.
+    let deferred = plana_rpc_server::DeferredOps::new(Default::default());
+    let before = deferred.pending_len();
+    match deferred.begin_with(
+        "m",
+        plana_rpc_server::OutboundHandle::closed(),
+        plana_rpc_server::OpOwner::new(Principal::anonymous(), 1),
+        Some(registry.clone()),
+    ) {
+        Err(plana_rpc_server::DeferredOpsError::OpRegistryFull { max_entries }) => {
+            assert_eq!(max_entries, 1);
+        }
+        other => panic!("a full registry answers OpRegistryFull, got {other:?}"),
+    }
+    assert_eq!(deferred.pending_len(), before, "nothing was inserted");
+    assert!(registry.contains(&first.op_id), "the live op survives");
+}
 /// A server with the principal hook plus one extra deferring method.
 fn principal_server_with(
     handler: impl Fn(

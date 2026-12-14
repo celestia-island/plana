@@ -24,7 +24,7 @@
 //! never by bumping a number.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use plana::jsonrpc::deferred::{DeferredOpCreated, DeferredOpOutcome, DeferredOpStatus};
@@ -587,6 +587,11 @@ pub struct PendingOps {
     /// window alone bounds entries in time, not in count, so a burst of
     /// acceptances needs a count bound too.
     max_entries: usize,
+    /// Slots [`PendingOps::reserve`] handed out that [`PendingOps::register`]
+    /// has not consumed yet. A reservation is a promise: the registration
+    /// that follows it is admitted without a second capacity check, so the
+    /// two steps cannot race each other.
+    reserved: Arc<AtomicUsize>,
 }
 
 /// Bound on retained op entries when no registry config is given. Mirrors
@@ -654,6 +659,7 @@ impl PendingOps {
         Self {
             table: Arc::default(),
             max_entries: max_entries.max(1),
+            reserved: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -685,9 +691,17 @@ impl PendingOps {
         let now = now_ms();
         let mut table = self.table.lock().unwrap();
         table.retain(|_, entry| now < entry.accepted.expires_at_ms);
-        // Only expired or terminal entries make room; a live op is never
-        // evicted, so a full registry refuses instead.
-        if !evict_for_capacity(&mut table, self.max_entries.saturating_sub(1)) {
+        // A reservation made by `reserve` is honoured unconditionally: the
+        // slot was promised before the deferred entry existed, and a second
+        // check here is exactly the race the reservation exists to close.
+        // Without one (the instrumentation `record` path, or a caller that
+        // skipped the reservation) only expired or terminal entries make
+        // room; a live op is never evicted, so a full registry refuses.
+        let reserved = self
+            .reserved
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+            .is_ok();
+        if !reserved && !evict_for_capacity(&mut table, self.max_entries.saturating_sub(1)) {
             return false;
         }
         let (inputs, inputs_rx) = mpsc::channel(OP_INPUT_QUEUE_CAPACITY);
@@ -716,7 +730,13 @@ impl PendingOps {
         let now = now_ms();
         let mut table = self.table.lock().unwrap();
         table.retain(|_, entry| now < entry.accepted.expires_at_ms);
-        evict_for_capacity(&mut table, self.max_entries.saturating_sub(1))
+        let reserved = self.reserved.load(Ordering::Relaxed);
+        // Account for slots already promised to an in-flight registration.
+        evict_for_capacity(&mut table, self.max_entries.saturating_sub(1 + reserved))
+            && self
+                .reserved
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                .is_ok()
     }
 
     /// Look a live acceptance up. An acceptance whose window closed is

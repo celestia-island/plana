@@ -192,6 +192,13 @@ pub enum DeferredOpsError {
         /// The configured cap.
         max_pending: usize,
     },
+    /// The op registry is at its retention bound and every entry is live, so
+    /// the dispatch is refused rather than evicting a running op. Distinct
+    /// from [`Self::Capacity`]: the pending cap is not what was hit.
+    OpRegistryFull {
+        /// The registry's retained-entry bound.
+        max_entries: usize,
+    },
     /// The id was never issued by this server (or was evicted before its
     /// window elapsed).
     Unknown,
@@ -214,6 +221,10 @@ impl std::fmt::Display for DeferredOpsError {
             } => write!(
                 f,
                 "deferred-op registry at capacity ({pending}/{max_pending} pending)"
+            ),
+            Self::OpRegistryFull { max_entries } => write!(
+                f,
+                "op registry at its retention bound ({max_entries} live ops)"
             ),
             Self::Unknown => f.write_str("unknown deferred operation"),
             Self::Expired => f.write_str("deferred operation expired"),
@@ -238,6 +249,14 @@ impl From<DeferredOpsError> for JsonRpcError {
             .with_data(serde_json::json!({
                 "pending": pending,
                 "max_pending": max_pending,
+            })),
+            DeferredOpsError::OpRegistryFull { max_entries } => JsonRpcError::new(
+                error_codes::OPS_CAPACITY,
+                "op registry at its retention bound",
+            )
+            .with_data(serde_json::json!({
+                "reason": "op_registry_full",
+                "max_entries": max_entries,
             })),
             DeferredOpsError::Unknown => {
                 JsonRpcError::new(error_codes::OPS_UNKNOWN, "unknown deferred operation")
@@ -539,9 +558,8 @@ impl DeferredOps {
             // channel could not be opened.
             if let Some(registry) = &registry {
                 if !registry.reserve() {
-                    return Err(DeferredOpsError::Capacity {
-                        pending,
-                        max_pending: self.inner.config.max_pending,
+                    return Err(DeferredOpsError::OpRegistryFull {
+                        max_entries: registry.max_entries(),
                     });
                 }
             }
@@ -569,9 +587,9 @@ impl DeferredOps {
         };
         if let Some(registry) = &registry {
             let attached = (owner.connection_id != 0).then_some(origin);
-            // Reserved above: the only way this answers false is a concurrent
-            // fill between the reservation and here, and the registry is
-            // shared under the server, so a false here is a bug, not a state.
+            // The reservation above is consumed here, so this cannot be
+            // refused; the rollback only guards a registry that lost its
+            // reservation, and never leaves an op the client cannot see.
             let registered = registry.register(
                 AcceptedOp {
                     op_id: created.op_id.as_str().to_string(),
@@ -586,7 +604,13 @@ impl DeferredOps {
                 attached,
                 self.inner.config.max_op_input_bytes,
             );
-            debug_assert!(registered, "op registry refused after reserve");
+            if !registered {
+                let mut state = self.inner.state.lock().unwrap();
+                state.remove(&self.inner.pending, &created.op_id);
+                return Err(DeferredOpsError::OpRegistryFull {
+                    max_entries: registry.max_entries(),
+                });
+            }
         }
         Ok((
             created,
