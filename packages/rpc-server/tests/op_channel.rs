@@ -1202,6 +1202,26 @@ async fn a_terminal_op_drops_later_client_frames() {
 /// Assert no event with this method arrives within `window`. The advisory
 /// settlement announcement is the one this file watches for: it must follow the
 /// connection the op is attached to, never an old or a stranger connection.
+/// Neither a terminal op frame nor an `ops.settled` announcement arrives for
+/// `window`. Both conditions share one window on purpose: draining the stream
+/// for one of them would leave the other reading an empty socket and passing
+/// without ever seeing the frame it is supposed to reject.
+async fn assert_no_op_frame_and_no_settlement(ws: &mut Ws, window: Duration) {
+    let deadline = tokio::time::Instant::now() + window;
+    loop {
+        match tokio::time::timeout_at(deadline, recv_json(ws)).await {
+            Err(_) => return,
+            Ok(frame) => {
+                assert_ne!(frame["kind"], "op", "unexpected op frame: {frame}");
+                assert_ne!(
+                    frame["method"], OPS_SETTLED_METHOD,
+                    "unexpected settlement: {frame}"
+                );
+            }
+        }
+    }
+}
+
 async fn assert_no_event(ws: &mut Ws, method: &str, window: Duration) {
     let deadline = tokio::time::Instant::now() + window;
     loop {
@@ -1284,8 +1304,7 @@ async fn detach_silences_the_announcement_and_keeps_the_status_authoritative() {
     // The worker settles with nobody attached: neither the terminal frame nor
     // the advisory announcement is pushed.
     gate.notify_one();
-    assert_no_op_frame(&mut ws).await;
-    assert_no_event(&mut ws, OPS_SETTLED_METHOD, Duration::from_millis(300)).await;
+    assert_no_op_frame_and_no_settlement(&mut ws, Duration::from_millis(300)).await;
 
     // The outcome is still collectable: the authoritative path never depended
     // on the push lane.
