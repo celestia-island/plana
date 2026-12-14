@@ -12,20 +12,23 @@
 //!   instance may switch to `strict` only after `legacy_frames` has stayed at
 //!   zero for the agreed soak window, so the counter is the evidence, not a
 //!   guess.
-//! - [`PendingOps`] — the op acceptances this server handed out: the op id,
-//!   the method that created it, the connection that owns it, and when it
-//!   expires. The follow-up op slice makes `op.status` authoritative on top of
-//!   this table; P0b1 only records and resolves it.
+//! - [`PendingOps`] — the authoritative op registry: the op id, the method
+//!   that created it, the owner principal and attached connection, the expiry
+//!   window, the `seq` / outstanding-`ask` bookkeeping, the input byte budget
+//!   and the input queue. `op.status` / `op.cancel` / `op.attach` /
+//!   `op.detach` answer from this table; [`crate::DeferredOps`] owns only the
+//!   outcome payload.
 //!
 //! Versioning stays where the wire put it: the protocol version is
 //! [`PROTOCOL_VERSION`] (1) and capabilities are negotiated as feature names,
 //! never by bumping a number.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use plana::jsonrpc::deferred::DeferredOpCreated;
+use plana::jsonrpc::deferred::{DeferredOpCreated, DeferredOpOutcome, DeferredOpStatus};
+use plana::jsonrpc::wire::{Frame, OpPhase};
 use plana::jsonrpc::wire::{
     WireMode, FEATURE_CLIENT_EVENTS, FEATURE_EVENT_FANOUT, FEATURE_KIND, FEATURE_OP,
     FEATURE_REVERSE_CALL, WIRE_VERSION,
@@ -33,6 +36,11 @@ use plana::jsonrpc::wire::{
 use plana::jsonrpc::JsonRpcError;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use tokio::sync::mpsc;
+
+use crate::auth::Principal;
+use crate::connection::OutboundHandle;
+use crate::deferred::OpInput;
 
 /// The method a peer calls to declare its capabilities on this connection.
 ///
@@ -41,6 +49,24 @@ use serde_json::{json, Value};
 /// answer echoes the server feature set, the declared client feature set and
 /// the configured [`WireMode`]. Unknown feature names are refused with
 /// `-32602` — a typo must not silently read as "feature not supported".
+/// Authoritative op status: `op.status {op_id}` answers the acceptance state
+/// (owner visibility, outstanding asks, next seq) plus the current outcome.
+/// Never a bare registry lookup: the op registry is the authority, so an id
+/// the server did not issue (or issued to another principal) is `-32052`.
+pub const OP_STATUS_METHOD: &str = "op.status";
+
+/// Best-effort cancellation request: `op.cancel {op_id}`. Same answer shape as
+/// the legacy [`plana::jsonrpc::deferred::OPS_CANCEL_METHOD`] alias.
+pub const OP_CANCEL_METHOD: &str = "op.cancel";
+
+/// Attach a reconnected connection to an op: `op.attach {op_id}`. Requires the
+/// same principal that owns the op; a different principal sees `-32052`.
+pub const OP_ATTACH_METHOD: &str = "op.attach";
+
+/// Release the attached connection: `op.detach {op_id}`. The op stays
+/// collectable through `op.status` and its worker keeps running.
+pub const OP_DETACH_METHOD: &str = "op.detach";
+
 pub const NEGOTIATE_METHOD: &str = "rpc.negotiate";
 
 /// The protocol version this server speaks. Tracks the wire version: a bump is
@@ -224,7 +250,9 @@ pub struct WireMetricsSnapshot {
     /// Client `op` frames refused (feature not declared, direction, unknown
     /// op). Phase-state violations use `phase_violations` as well.
     pub rejected_op_frames: u64,
-    /// Op phase-state violations (an answer that matches no outstanding ask).
+    /// Op phase-state violations: a phase the sender may not originate, a
+    /// replayed client `seq`, an `answer` naming no outstanding `ask`, or a
+    /// method that does not match the accepted op.
     pub phase_violations: u64,
     /// Push frames enqueued (events, op frames, server-initiated calls).
     pub push_frames: u64,
@@ -275,6 +303,49 @@ impl WireMetrics {
     }
 }
 
+/// Largest op `seq` value an op frame may carry: the JS-safe integer ceiling
+/// the wire validator enforces (2^53-1).
+const MAX_OP_SEQ: u64 = 9_007_199_254_740_991;
+
+/// Depth of one op's client-input queue. A caller that outruns its worker past
+/// this many frames is refused with `-32054` instead of letting the queue grow
+/// without a bound.
+const OP_INPUT_QUEUE_CAPACITY: usize = 64;
+
+/// Who began an operation: the authenticated subject and the connection that
+/// own it.
+///
+/// The principal survives a reconnect; the connection id does not.
+/// [`PendingOps::attach`] moves the owner connection, never the principal, so
+/// an operation cannot be taken over by a differently authenticated client.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpOwner {
+    /// The subject the operation belongs to.
+    pub principal: Principal,
+    /// The connection that began it (0 for the HTTP transport, which has no
+    /// push lane and therefore attaches no owner handle).
+    pub connection_id: u64,
+}
+
+impl OpOwner {
+    /// The owner of one acceptance.
+    pub fn new(principal: Principal, connection_id: u64) -> Self {
+        Self {
+            principal,
+            connection_id,
+        }
+    }
+
+    /// The owner of an operation begun outside a dispatch: anonymous, with no
+    /// connection a frame could be pushed to.
+    pub fn anonymous() -> Self {
+        Self {
+            principal: Principal::anonymous(),
+            connection_id: 0,
+        }
+    }
+}
+
 /// One operation this server accepted as a long task.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcceptedOp {
@@ -282,10 +353,12 @@ pub struct AcceptedOp {
     pub op_id: String,
     /// The method whose dispatch answered with the handle.
     pub method: String,
-    /// The connection the acceptance reply was sent on (0 for the HTTP
-    /// transport, which has no connection state). The follow-up slice uses it
-    /// for the default same-owner rule of `op.status` / `op.attach`.
+    /// The connection currently attached to the op (0 for the HTTP transport).
+    /// [`PendingOps::attach`] moves it without changing [`AcceptedOp::principal`].
     pub connection_id: u64,
+    /// The authenticated subject that owns the op: `op.status` / `op.cancel` /
+    /// `op.attach` / `op.detach` default to the same principal.
+    pub principal: Principal,
     /// The advertised validity window, in seconds.
     pub expires_in: u64,
     /// Absolute expiry in Unix epoch milliseconds, for clients that should not
@@ -294,6 +367,25 @@ pub struct AcceptedOp {
 }
 
 impl AcceptedOp {
+    /// Record one acceptance.
+    pub fn new(
+        op_id: impl Into<String>,
+        method: impl Into<String>,
+        connection_id: u64,
+        principal: Principal,
+        expires_in: u64,
+        expires_at_ms: i64,
+    ) -> Self {
+        Self {
+            op_id: op_id.into(),
+            method: method.into(),
+            connection_id,
+            principal,
+            expires_in,
+            expires_at_ms,
+        }
+    }
+
     /// True once the advertised window has closed.
     pub fn is_expired(&self, now_ms: i64) -> bool {
         now_ms >= self.expires_at_ms
@@ -307,36 +399,398 @@ fn now_ms() -> i64 {
         .unwrap_or(i64::MAX)
 }
 
-/// The server-side op-acceptance table.
-///
-/// P0b1 records an acceptance and resolves it for inbound client op frames
-/// (input needs a live, same-connection handle). The op registry slice adds
-/// authoritative `op.status` / `op.cancel` / `op.attach` on top of this table
-/// and the seq/ask bookkeeping the phase rules need; it is deliberately not
-/// duplicated here.
-#[derive(Clone, Debug, Default)]
-pub struct PendingOps(Arc<Mutex<HashMap<String, AcceptedOp>>>);
+/// Point-in-time view of one op channel's bookkeeping.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpChannelState {
+    /// True when a connection is currently bound to the channel.
+    pub attached: bool,
+    /// The attached connection, if any.
+    pub owner_connection_id: Option<u64>,
+    /// The seq the next server-originated frame (`progress` / `ask` /
+    /// terminal) will carry.
+    pub next_seq: u64,
+    /// Ask seqs the server issued and the client has not answered yet.
+    pub outstanding_asks: Vec<u64>,
+    /// Input / answer payload bytes accepted for this op so far.
+    pub input_bytes: usize,
+    /// True once the terminal `done` / `error` frame has been emitted (or the
+    /// channel was ended by a violation). Further client frames are dropped.
+    pub terminal: bool,
+}
 
-impl PendingOps {
-    /// Record one acceptance. A repeated op id keeps the latest entry (an op id
-    /// is minted per acceptance and never reused by this build). Recording
-    /// also retires every acceptance whose advertised window has closed, so
-    /// the table is bounded by the live window rather than by history.
-    pub fn record(&self, accepted: AcceptedOp) {
-        let mut table = self.0.lock().unwrap();
-        table.retain(|_, entry| !entry.is_expired(now_ms()));
-        table.insert(accepted.op_id.clone(), accepted);
+/// One inbound client op frame, as the registry validates it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClientOpFrame<'a> {
+    /// The op the frame names.
+    pub op_id: &'a str,
+    /// The sender's principal.
+    pub principal: &'a Principal,
+    /// The sender's connection id.
+    pub connection_id: u64,
+    /// The method the frame claims (must equal the accepted method).
+    pub method: &'a str,
+    /// `input` or `answer`.
+    pub phase: OpPhase,
+    /// The client's sequence number for this frame.
+    pub seq: u64,
+    /// The ask seq an `answer` replies to.
+    pub ask_ref: Option<u64>,
+    /// The frame payload, when it carried one.
+    pub params: Option<Value>,
+}
+
+/// One live acceptance plus the state of its op channel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpLookup {
+    /// The acceptance record.
+    pub accepted: AcceptedOp,
+    /// The channel bookkeeping.
+    pub state: OpChannelState,
+}
+
+/// Why the registry refused one op frame or lookup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpFrameError {
+    /// No live op with this id for this principal. A wrong-principal lookup
+    /// answers this too, so an id outside the caller's tenant is
+    /// indistinguishable from an id that never existed.
+    Unknown,
+    /// The id existed and its validity window has elapsed.
+    Expired,
+    /// The principal owns the op, but another connection is attached to it.
+    NotAttached,
+    /// The channel already emitted its terminal frame; a second terminal frame
+    /// is itself a wire violation, so the frame is dropped without an answer.
+    Terminal,
+    /// A phase / seq / ref violation: the channel must end (`-32056`).
+    PhaseViolation {
+        /// Stable sub-reason, reported as `error.data.detail`.
+        detail: &'static str,
+    },
+    /// The input budget or the input queue is exhausted (`-32054`).
+    Capacity {
+        /// Stable sub-reason, reported as `error.data.detail`.
+        detail: &'static str,
+    },
+    /// The channel cannot deliver a server-originated frame (detached, or the
+    /// push lane refused it). Not a wire refusal.
+    Unavailable {
+        /// Stable sub-reason for diagnostics.
+        detail: &'static str,
+    },
+}
+
+impl OpFrameError {
+    /// True when the refusal must end the op channel: a protocol violation or
+    /// a hard capacity refusal. The caller settles the deferred op with
+    /// [`OpFrameError::to_jsonrpc_error`], which both answers the sender and
+    /// marks the channel terminal.
+    pub fn ends_the_channel(&self) -> bool {
+        matches!(self, Self::PhaseViolation { .. } | Self::Capacity { .. })
     }
 
-    /// Look a live acceptance up. An acceptance whose window closed is not
-    /// returned: the op registry no longer holds its work, so its channel
-    /// must not keep accepting frames.
+    /// True when no frame may answer the refusal: the channel already ended,
+    /// and a second terminal frame would itself be a wire violation.
+    pub fn is_silent(&self) -> bool {
+        matches!(self, Self::Terminal)
+    }
+
+    /// The JSON-RPC error a refusal is reported as.
+    pub fn to_jsonrpc_error(&self) -> JsonRpcError {
+        match self {
+            Self::Unknown => JsonRpcError::new(
+                plana::jsonrpc::error_codes::OPS_UNKNOWN,
+                "unknown deferred operation",
+            )
+            .with_data(json!({ "reason": "unknown_op_id" })),
+            Self::Expired => JsonRpcError::new(
+                plana::jsonrpc::error_codes::OPS_EXPIRED,
+                "deferred operation expired",
+            )
+            .with_data(json!({ "reason": "op_id_expired" })),
+            Self::NotAttached => phase_violation_error("not_attached"),
+            Self::Terminal => phase_violation_error("op_terminal"),
+            Self::PhaseViolation { detail } => phase_violation_error(detail),
+            Self::Capacity { detail } => JsonRpcError::new(
+                plana::jsonrpc::error_codes::OPS_CAPACITY,
+                "op input capacity exhausted",
+            )
+            .with_data(json!({ "reason": "op_input_capacity", "detail": detail })),
+            Self::Unavailable { detail } => {
+                JsonRpcError::internal_error(&format!("op channel unavailable: {detail}"))
+            }
+        }
+    }
+}
+
+fn phase_violation_error(detail: &'static str) -> JsonRpcError {
+    JsonRpcError::new(
+        plana::jsonrpc::error_codes::PHASE_VIOLATION,
+        "op phase violation: the frame does not match the op channel state",
+    )
+    .with_data(json!({ "reason": "phase_violation", "detail": detail }))
+}
+
+impl From<OpFrameError> for JsonRpcError {
+    fn from(error: OpFrameError) -> Self {
+        error.to_jsonrpc_error()
+    }
+}
+
+/// One op's registry entry: the acceptance plus the state of its channel.
+struct OpEntry {
+    accepted: AcceptedOp,
+    /// Where pushed op frames (progress / ask / terminal) go. `None` after
+    /// `op.detach` and before/without an attachment.
+    owner: Option<OutboundHandle>,
+    /// Next server-originated seq (starts at 1).
+    next_seq: u64,
+    /// Last client-originated seq accepted; 0 until the first frame.
+    last_client_seq: u64,
+    /// Ask seqs waiting for an answer.
+    outstanding_asks: BTreeSet<u64>,
+    input_bytes: usize,
+    max_input_bytes: usize,
+    inputs: Option<mpsc::Sender<OpInput>>,
+    inputs_rx: Option<mpsc::Receiver<OpInput>>,
+    terminal: bool,
+}
+
+impl OpEntry {
+    fn snapshot(&self) -> OpChannelState {
+        OpChannelState {
+            attached: self.owner.is_some(),
+            owner_connection_id: self.owner.as_ref().map(|_| self.accepted.connection_id),
+            next_seq: self.next_seq,
+            outstanding_asks: self.outstanding_asks.iter().copied().collect(),
+            input_bytes: self.input_bytes,
+            terminal: self.terminal,
+        }
+    }
+}
+
+/// The server-side op registry: who owns each accepted operation, how far its
+/// frame sequences have advanced, which asks are unanswered, and the lane its
+/// server-originated frames are pushed on.
+///
+/// This table is the **authoritative** op state: `op.status`, `op.cancel`,
+/// `op.attach` and `op.detach` answer from it (deferring to
+/// [`crate::DeferredOps`] only for the outcome payload), and inbound op frames
+/// are validated against it before anything is delivered. An entry outlives
+/// settlement — a terminal op stays queryable until its window closes, which
+/// is what keeps `op.status` authoritative even when the terminal frame was
+/// dropped on a saturated push lane.
+#[derive(Clone)]
+pub struct PendingOps {
+    table: Arc<Mutex<HashMap<String, OpEntry>>>,
+    /// Hard bound on retained entries, the registry's `max_retained`: the
+    /// window alone bounds entries in time, not in count, so a burst of
+    /// acceptances needs a count bound too.
+    max_entries: usize,
+    /// Slots [`PendingOps::reserve`] handed out that [`PendingOps::register`]
+    /// has not consumed yet. A reservation is a promise: the registration
+    /// that follows it is admitted without a second capacity check, so the
+    /// two steps cannot race each other.
+    reserved: Arc<AtomicUsize>,
+}
+
+/// Bound on retained op entries when no registry config is given. Mirrors
+/// the deferred registry's default retention; a configured server takes the
+/// bound from its `DeferredOpsConfig::max_retained` instead.
+pub const DEFAULT_MAX_OP_ENTRIES: usize = 4096;
+
+impl std::fmt::Debug for PendingOps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingOps")
+            .field("entries", &self.table.lock().unwrap().len())
+            .finish()
+    }
+}
+
+/// Look one entry up and fail if its window has closed, removing it then.
+fn live_entry<'a>(
+    table: &'a mut HashMap<String, OpEntry>,
+    op_id: &str,
+    now_ms: i64,
+) -> Result<&'a mut OpEntry, OpFrameError> {
+    let expired = match table.get(op_id) {
+        None => return Err(OpFrameError::Unknown),
+        Some(entry) => now_ms >= entry.accepted.expires_at_ms,
+    };
+    if expired {
+        table.remove(op_id);
+        return Err(OpFrameError::Expired);
+    }
+    table.get_mut(op_id).ok_or(OpFrameError::Unknown)
+}
+
+impl Default for PendingOps {
+    fn default() -> Self {
+        Self::with_max_entries(DEFAULT_MAX_OP_ENTRIES)
+    }
+}
+
+/// The one capacity gate every insert goes through. The reserved count is
+/// the slots already promised to in-flight registrations; those are not
+/// free. A promise that would push past the bound is refused outright --
+/// no eviction makes room for a promise -- and otherwise expired and
+/// terminal entries are swept to make room for this one insert.
+fn admit(table: &mut HashMap<String, OpEntry>, max_entries: usize, reserved: usize) -> bool {
+    let promised = reserved.saturating_add(1);
+    if promised > max_entries {
+        return false;
+    }
+    evict_for_capacity(table, max_entries - promised)
+}
+
+/// Make room for one more entry. Terminal entries go first (their only
+/// remaining value is an `op.status` answer), oldest expiry first. A live
+/// entry is never evicted: an op whose worker is still running must stay
+/// collectable. Answers whether room was made.
+fn evict_for_capacity(table: &mut HashMap<String, OpEntry>, keep: usize) -> bool {
+    if table.len() <= keep {
+        return true;
+    }
+    let mut terminal: Vec<(i64, String)> = table
+        .iter()
+        .filter(|(_, entry)| entry.terminal)
+        .map(|(op_id, entry)| (entry.accepted.expires_at_ms, op_id.clone()))
+        .collect();
+    terminal.sort();
+    for (_, op_id) in terminal {
+        table.remove(&op_id);
+        if table.len() <= keep {
+            return true;
+        }
+    }
+    table.len() <= keep
+}
+
+impl PendingOps {
+    /// A registry bounded to `max_entries` retained ops.
+    pub fn with_max_entries(max_entries: usize) -> Self {
+        Self {
+            table: Arc::default(),
+            max_entries: max_entries.max(1),
+            reserved: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    /// The retained-entry bound.
+    pub fn max_entries(&self) -> usize {
+        self.max_entries
+    }
+
+    /// Record one acceptance without an owner handle. Kept for callers that
+    /// only need the table (instrumentation, tests); the dispatch path uses
+    /// [`PendingOps::register`] through [`crate::DeferredOps::begin_with`].
+    pub fn record(&self, accepted: AcceptedOp) {
+        // Instrumentation helper: judged on its own merits, never at the
+        // expense of a reservation a dispatch is about to consume. A full
+        // registry silently drops the record.
+        let now = now_ms();
+        let mut table = self.table.lock().unwrap();
+        table.retain(|_, entry| now < entry.accepted.expires_at_ms);
+        // A slot promised to an in-flight dispatch is not free: the record
+        // is dropped rather than taking it and letting the dispatch overshoot
+        // the bound when it consumes its reservation.
+        if admit(
+            &mut table,
+            self.max_entries,
+            self.reserved.load(Ordering::Relaxed),
+        ) {
+            insert_entry(
+                &mut table,
+                accepted,
+                None,
+                crate::deferred::DEFAULT_MAX_OP_INPUT_BYTES,
+            );
+        }
+    }
+
+    /// Register one acceptance and open its op channel.
+    ///
+    /// `owner` is the lane pushed frames ride on; `None` opens a channel with
+    /// no attached connection (the HTTP transport, or an op begun outside a
+    /// dispatch). `max_input_bytes` bounds the client payload bytes the channel
+    /// accepts over its lifetime.
+    pub fn register(
+        &self,
+        accepted: AcceptedOp,
+        owner: Option<OutboundHandle>,
+        max_input_bytes: usize,
+    ) -> bool {
+        let now = now_ms();
+        let mut table = self.table.lock().unwrap();
+        table.retain(|_, entry| now < entry.accepted.expires_at_ms);
+        // A reservation made by `reserve` is honoured unconditionally: the
+        // slot was promised before the deferred entry existed, and a second
+        // check here is exactly the race the reservation exists to close.
+        // Without one (the instrumentation `record` path, or a caller that
+        // skipped the reservation) only expired or terminal entries make
+        // room; a live op is never evicted, so a full registry refuses.
+        let reserved = self
+            .reserved
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+            .is_ok();
+        // A reservation is honoured unconditionally: the slot was promised
+        // before the deferred entry existed. Without one, the same gate as
+        // every other insert judges the slots that are really free, so a
+        // dispatch holding a promise is never squeezed out of the bound.
+        if !reserved
+            && !admit(
+                &mut table,
+                self.max_entries,
+                self.reserved.load(Ordering::Relaxed),
+            )
+        {
+            return false;
+        }
+        insert_entry(&mut table, accepted, owner, max_input_bytes);
+        true
+    }
+
+    /// Whether a registration would be admitted right now: expired and
+    /// terminal entries are swept first. A caller that must not insert into
+    /// two tables and then roll one back asks this before reserving.
+    pub fn reserve(&self) -> bool {
+        let now = now_ms();
+        let mut table = self.table.lock().unwrap();
+        table.retain(|_, entry| now < entry.accepted.expires_at_ms);
+        // Every slot is either taken, or already promised to an in-flight
+        // registration, or this one. The promises alone may never exceed the
+        // bound: the gate refuses a promise nothing can make room for.
+        if !admit(
+            &mut table,
+            self.max_entries,
+            self.reserved.load(Ordering::Relaxed),
+        ) {
+            return false;
+        }
+        self.reserved
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                // The bound is re-checked inside the CAS: the `load` above is
+                // a snapshot, and two concurrent reservations could otherwise
+                // both pass it.
+                (n < self.max_entries).then(|| n + 1)
+            })
+            .is_ok()
+    }
+
+    /// Look a live acceptance up. An acceptance whose window closed is
+    /// removed and not returned.
     pub fn get(&self, op_id: &str) -> Option<AcceptedOp> {
-        let table = self.0.lock().unwrap();
-        table
-            .get(op_id)
-            .filter(|entry| !entry.is_expired(now_ms()))
-            .cloned()
+        let now = now_ms();
+        let mut table = self.table.lock().unwrap();
+        let expired = {
+            let entry = table.get(op_id)?;
+            now >= entry.accepted.expires_at_ms
+        };
+        if expired {
+            table.remove(op_id);
+            return None;
+        }
+        table.get(op_id).map(|entry| entry.accepted.clone())
     }
 
     /// True when this server issued `op_id` and it is still live.
@@ -344,27 +798,341 @@ impl PendingOps {
         self.get(op_id).is_some()
     }
 
-    /// Retire one acceptance (terminal frame sent, or the op channel is done).
+    /// Forget one acceptance outright (a failing handler, or an op whose
+    /// channel ended without a retained outcome).
     pub fn remove(&self, op_id: &str) -> Option<AcceptedOp> {
-        self.0.lock().unwrap().remove(op_id)
+        self.table
+            .lock()
+            .unwrap()
+            .remove(op_id)
+            .map(|entry| entry.accepted)
     }
 
-    /// Retire every acceptance whose window has closed. Returns how many.
+    /// Remove every acceptance whose window has closed. Returns how many.
     pub fn retire_expired(&self) -> usize {
-        let mut table = self.0.lock().unwrap();
+        let now = now_ms();
+        let mut table = self.table.lock().unwrap();
         let before = table.len();
-        table.retain(|_, entry| !entry.is_expired(now_ms()));
+        table.retain(|_, entry| now < entry.accepted.expires_at_ms);
         before - table.len()
     }
 
-    /// Number of live acceptances.
+    /// Number of live (not yet expired) acceptances, including settled ones
+    /// that are still queryable through `op.status`.
     pub fn len(&self) -> usize {
-        self.0.lock().unwrap().len()
+        let now = now_ms();
+        let mut table = self.table.lock().unwrap();
+        table.retain(|_, entry| now < entry.accepted.expires_at_ms);
+        table.len()
     }
 
     /// True when no acceptance is live.
     pub fn is_empty(&self) -> bool {
-        self.0.lock().unwrap().is_empty()
+        self.len() == 0
+    }
+
+    /// Resolve one acceptance and its channel state for `principal`.
+    ///
+    /// A wrong principal answers [`OpFrameError::Unknown`]: an op id outside
+    /// the caller's subject is indistinguishable from one that never existed.
+    pub fn lookup(&self, op_id: &str, principal: &Principal) -> Result<OpLookup, OpFrameError> {
+        let now = now_ms();
+        let mut table = self.table.lock().unwrap();
+        let entry = live_entry(&mut table, op_id, now)?;
+        if &entry.accepted.principal != principal {
+            return Err(OpFrameError::Unknown);
+        }
+        Ok(OpLookup {
+            accepted: entry.accepted.clone(),
+            state: entry.snapshot(),
+        })
+    }
+
+    /// Validate one client-originated `op` frame against the channel state.
+    ///
+    /// Enforced here: ownership (principal + attached connection), phase
+    /// direction, strictly increasing client `seq`, an `answer`'s `ref`
+    /// naming an outstanding ask, the method matching the accepted method, and
+    /// the per-op input byte budget. On success the frame is queued for the
+    /// worker ([`crate::OpInput`]) and the accounting advances; on failure the
+    /// frame is not delivered and the caller decides whether the refusal ends
+    /// the channel (`OpFrameError::ends_the_channel`).
+    pub fn accept_client_frame(&self, frame: ClientOpFrame<'_>) -> Result<(), OpFrameError> {
+        let now = now_ms();
+        let op_id = frame.op_id;
+        let mut table = self.table.lock().unwrap();
+        let entry = live_entry(&mut table, op_id, now)?;
+        if &entry.accepted.principal != frame.principal {
+            return Err(OpFrameError::Unknown);
+        }
+        if entry.terminal {
+            return Err(OpFrameError::Terminal);
+        }
+        // Ownership is judged before any content rule: a frame from a
+        // connection that is not attached to the op is refused as a stranger
+        // and must never be able to end a channel it does not own, whatever
+        // method or phase it names.
+        if entry.owner.is_none() || entry.accepted.connection_id != frame.connection_id {
+            return Err(OpFrameError::NotAttached);
+        }
+        if entry.accepted.method != frame.method {
+            return Err(OpFrameError::PhaseViolation {
+                detail: "method_mismatch",
+            });
+        }
+        if !frame.phase.is_client_phase() {
+            return Err(OpFrameError::PhaseViolation {
+                detail: "server_phase",
+            });
+        }
+        if frame.seq <= entry.last_client_seq {
+            return Err(OpFrameError::PhaseViolation {
+                detail: "seq_replayed",
+            });
+        }
+        if frame.phase == OpPhase::Answer {
+            let Some(ask) = frame.ask_ref else {
+                return Err(OpFrameError::PhaseViolation {
+                    detail: "ref_missing",
+                });
+            };
+            if !entry.outstanding_asks.contains(&ask) {
+                return Err(OpFrameError::PhaseViolation {
+                    detail: "no_outstanding_ask",
+                });
+            }
+        }
+        let bytes = frame
+            .params
+            .as_ref()
+            .and_then(|value| serde_json::to_vec(value).ok())
+            .map_or(0, |encoded| encoded.len());
+        if entry.input_bytes.saturating_add(bytes) > entry.max_input_bytes {
+            return Err(OpFrameError::Capacity {
+                detail: "op_input_bytes",
+            });
+        }
+        let Some(sender) = entry.inputs.as_ref() else {
+            return Err(OpFrameError::Terminal);
+        };
+        let input = OpInput {
+            phase: frame.phase,
+            seq: frame.seq,
+            ask_ref: frame.ask_ref,
+            params: frame.params,
+        };
+        match sender.try_send(input) {
+            Ok(()) => {
+                entry.input_bytes = entry.input_bytes.saturating_add(bytes);
+                entry.last_client_seq = frame.seq;
+                if frame.phase == OpPhase::Answer {
+                    if let Some(ask) = frame.ask_ref {
+                        entry.outstanding_asks.remove(&ask);
+                    }
+                }
+                Ok(())
+            }
+            Err(mpsc::error::TrySendError::Full(_)) => Err(OpFrameError::Capacity {
+                detail: "op_input_queue",
+            }),
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                entry.inputs = None;
+                Err(OpFrameError::Terminal)
+            }
+        }
+    }
+
+    /// Bind `connection_id` as the op's new owner (same principal only).
+    ///
+    /// The principal never moves: a reconnect by the same subject may take the
+    /// channel over, a different subject sees an unknown op.
+    pub fn attach(
+        &self,
+        op_id: &str,
+        principal: &Principal,
+        connection_id: u64,
+        owner: OutboundHandle,
+    ) -> Result<OpLookup, OpFrameError> {
+        let now = now_ms();
+        let mut table = self.table.lock().unwrap();
+        let entry = live_entry(&mut table, op_id, now)?;
+        if &entry.accepted.principal != principal {
+            return Err(OpFrameError::Unknown);
+        }
+        if entry.terminal {
+            return Err(OpFrameError::PhaseViolation {
+                detail: "op_terminal",
+            });
+        }
+        entry.accepted.connection_id = connection_id;
+        entry.owner = Some(owner);
+        Ok(OpLookup {
+            accepted: entry.accepted.clone(),
+            state: entry.snapshot(),
+        })
+    }
+
+    /// Release the attached connection. The op stays collectable and its
+    /// worker keeps running; only pushed frames stop being delivered.
+    pub fn detach(&self, op_id: &str, principal: &Principal) -> Result<OpLookup, OpFrameError> {
+        let now = now_ms();
+        let mut table = self.table.lock().unwrap();
+        let entry = live_entry(&mut table, op_id, now)?;
+        if &entry.accepted.principal != principal {
+            return Err(OpFrameError::Unknown);
+        }
+        if entry.terminal {
+            return Err(OpFrameError::PhaseViolation {
+                detail: "op_terminal",
+            });
+        }
+        entry.owner = None;
+        Ok(OpLookup {
+            accepted: entry.accepted.clone(),
+            state: entry.snapshot(),
+        })
+    }
+
+    /// Take the receiver of this op's client frames, at most once.
+    ///
+    /// Draining it is how a worker observes `input` / `answer` frames; a
+    /// worker that never takes it still leaves the frames buffered (bounded by
+    /// [`OP_INPUT_QUEUE_CAPACITY`]) until the channel is refused with `-32054`.
+    pub fn take_inputs(&self, op_id: &str) -> Option<mpsc::Receiver<OpInput>> {
+        self.table
+            .lock()
+            .unwrap()
+            .get_mut(op_id)
+            .and_then(|entry| entry.inputs_rx.take())
+    }
+
+    /// Push one server-originated `progress` frame; returns its seq.
+    pub fn emit_progress(&self, op_id: &str, params: Option<Value>) -> Result<u64, OpFrameError> {
+        self.emit_server_frame(op_id, OpPhase::Progress, params)
+    }
+
+    /// Push one `ask` frame and record its seq as outstanding; returns the seq.
+    pub fn emit_ask(&self, op_id: &str, params: Option<Value>) -> Result<u64, OpFrameError> {
+        self.emit_server_frame(op_id, OpPhase::Ask, params)
+    }
+
+    fn emit_server_frame(
+        &self,
+        op_id: &str,
+        phase: OpPhase,
+        params: Option<Value>,
+    ) -> Result<u64, OpFrameError> {
+        let now = now_ms();
+        let (seq, method, owner) = {
+            let mut table = self.table.lock().unwrap();
+            let entry = live_entry(&mut table, op_id, now)?;
+            if entry.terminal {
+                return Err(OpFrameError::Terminal);
+            }
+            let Some(owner) = entry.owner.clone() else {
+                return Err(OpFrameError::NotAttached);
+            };
+            let seq = entry.next_seq;
+            if seq > MAX_OP_SEQ {
+                return Err(OpFrameError::Terminal);
+            }
+            entry.next_seq = seq + 1;
+            if phase == OpPhase::Ask {
+                entry.outstanding_asks.insert(seq);
+            }
+            (seq, entry.accepted.method.clone(), owner)
+        };
+        let mut frame = Frame::op(op_id, phase, seq, method);
+        if let Some(params) = params {
+            frame = frame.with_params(params);
+        }
+        if let Err(error) = frame.validate() {
+            tracing::warn!(?error, op_id, "refusing to push an invalid op frame");
+            self.forget_ask(op_id, phase, seq);
+            return Err(OpFrameError::Unavailable {
+                detail: "invalid_frame",
+            });
+        }
+        if !owner.declares(Features::OP) {
+            self.forget_ask(op_id, phase, seq);
+            if phase == OpPhase::Ask {
+                // A peer that did not negotiate `op` never reads the question;
+                // answering Ok would leave the worker waiting for an answer
+                // nobody can send.
+                return Err(OpFrameError::Unavailable {
+                    detail: "op_feature_not_declared",
+                });
+            }
+            return Ok(seq);
+        }
+        if owner.push_op_frame(&frame).is_err() {
+            self.forget_ask(op_id, phase, seq);
+            return Err(OpFrameError::Unavailable {
+                detail: "push_lane_full",
+            });
+        }
+        Ok(seq)
+    }
+
+    fn forget_ask(&self, op_id: &str, phase: OpPhase, seq: u64) {
+        if phase != OpPhase::Ask {
+            return;
+        }
+        if let Some(entry) = self.table.lock().unwrap().get_mut(op_id) {
+            entry.outstanding_asks.remove(&seq);
+        }
+    }
+
+    /// Mark the channel terminal and push its authoritative `done` / `error`
+    /// frame with the real server seq. Returns the emitted seq, or `None` when
+    /// the op is unknown or already terminal.
+    pub fn terminal(&self, op_id: &str, outcome: &DeferredOpOutcome) -> Option<u64> {
+        let (seq, frame, owner) = {
+            let mut table = self.table.lock().unwrap();
+            let entry = table.get_mut(op_id)?;
+            if entry.terminal {
+                return None;
+            }
+            entry.terminal = true;
+            entry.outstanding_asks.clear();
+            // Close the input queue so a worker blocked on `inputs.recv()`
+            // wakes immediately instead of waiting for the window to close.
+            entry.inputs = None;
+            let seq = entry.next_seq;
+            if seq > MAX_OP_SEQ {
+                return None;
+            }
+            entry.next_seq = seq + 1;
+            let frame =
+                match outcome.status {
+                    DeferredOpStatus::Failed => {
+                        Frame::op(op_id, OpPhase::Error, seq, entry.accepted.method.clone())
+                            .with_error(outcome.error.clone().unwrap_or_else(|| {
+                                JsonRpcError::internal_error("operation failed")
+                            }))
+                    }
+                    DeferredOpStatus::Pending | DeferredOpStatus::Completed => {
+                        Frame::op(op_id, OpPhase::Done, seq, entry.accepted.method.clone())
+                            .with_result(outcome.result.clone().unwrap_or(Value::Null))
+                    }
+                };
+            let owner = entry.owner.take();
+            (seq, frame, owner)
+        };
+        if let Err(error) = frame.validate() {
+            tracing::warn!(
+                ?error,
+                op_id,
+                "refusing to push an invalid terminal op frame"
+            );
+            return None;
+        }
+        if let Some(owner) = owner {
+            if owner.declares(Features::OP) && owner.push_op_frame(&frame).is_err() {
+                tracing::debug!(op_id, "terminal op frame dropped on a full push lane");
+            }
+        }
+        Some(seq)
     }
 }
 
@@ -426,6 +1194,31 @@ pub(crate) fn negotiation_result(declared: Features, mode: WireMode) -> Value {
 /// tell the caller the op it can collect (`-32051`).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct DeferralCell(Arc<Mutex<Option<DeferredOpCreated>>>);
+
+/// Open the op channel and insert it; capacity was judged by the caller.
+fn insert_entry(
+    table: &mut HashMap<String, OpEntry>,
+    accepted: AcceptedOp,
+    owner: Option<OutboundHandle>,
+    max_input_bytes: usize,
+) {
+    let (inputs, inputs_rx) = mpsc::channel(OP_INPUT_QUEUE_CAPACITY);
+    table.insert(
+        accepted.op_id.clone(),
+        OpEntry {
+            accepted,
+            owner,
+            next_seq: 1,
+            last_client_seq: 0,
+            outstanding_asks: BTreeSet::new(),
+            input_bytes: 0,
+            max_input_bytes: max_input_bytes.max(1),
+            inputs: Some(inputs),
+            inputs_rx: Some(inputs_rx),
+            terminal: false,
+        },
+    );
+}
 
 impl DeferralCell {
     pub(crate) fn record(&self, created: DeferredOpCreated) {
@@ -573,18 +1366,23 @@ mod tests {
     #[test]
     fn pending_ops_record_and_retire() {
         let ops = PendingOps::default();
-        let accepted = AcceptedOp {
-            op_id: "01912345-6789-7abc-8def-0123456789ab".into(),
-            method: "slow.upstream".into(),
-            connection_id: 7,
-            expires_in: 1800,
-            expires_at_ms: 1_800_000_000_000,
-        };
+        let accepted = AcceptedOp::new(
+            "01912345-6789-7abc-8def-0123456789ab",
+            "slow.upstream",
+            7,
+            Principal::new("user-a"),
+            1800,
+            1_800_000_000_000,
+        );
         ops.record(accepted.clone());
         assert_eq!(ops.len(), 1);
         assert!(!ops.is_empty());
         assert!(ops.contains(&accepted.op_id));
         assert_eq!(ops.get(&accepted.op_id), Some(accepted.clone()));
+        assert_eq!(
+            ops.get(&accepted.op_id).unwrap().principal,
+            Principal::new("user-a")
+        );
         assert_eq!(ops.remove(&accepted.op_id), Some(accepted));
         assert!(ops.is_empty());
         assert_eq!(ops.get("missing"), None);
@@ -601,6 +1399,215 @@ mod tests {
         assert_eq!(snapshot.legacy_frames, 2);
         assert_eq!(snapshot.push_dropped, 1);
         assert_eq!(snapshot.push_frames, 0);
+    }
+
+    fn registry_for(principal: &str) -> PendingOps {
+        let ops = PendingOps::default();
+        ops.register(
+            AcceptedOp::new(
+                "01912345-6789-7abc-8def-0123456789ab",
+                "slow.upstream",
+                1,
+                Principal::new(principal),
+                1800,
+                i64::MAX,
+            ),
+            Some(OutboundHandle::closed()),
+            1024,
+        );
+        ops
+    }
+
+    #[test]
+    fn expired_entries_are_filtered_from_counts_and_lookups() {
+        let ops = PendingOps::default();
+        ops.record(AcceptedOp::new(
+            "live",
+            "m",
+            1,
+            Principal::anonymous(),
+            1800,
+            i64::MAX,
+        ));
+        ops.record(AcceptedOp::new(
+            "stale",
+            "m",
+            1,
+            Principal::anonymous(),
+            1800,
+            0,
+        ));
+        assert_eq!(ops.len(), 1, "a closed window is not live");
+        assert!(!ops.is_empty());
+        assert!(!ops.contains("stale"));
+        assert!(ops.lookup("stale", &Principal::anonymous()).is_err());
+    }
+
+    #[test]
+    fn attach_and_detach_require_the_same_principal() {
+        let ops = registry_for("user-a");
+        let op = "01912345-6789-7abc-8def-0123456789ab";
+        let stranger = Principal::new("user-b");
+        assert_eq!(
+            ops.attach(op, &stranger, 2, OutboundHandle::closed()),
+            Err(OpFrameError::Unknown),
+            "another principal must not see the op exists"
+        );
+        assert_eq!(ops.detach(op, &stranger), Err(OpFrameError::Unknown));
+
+        let owner = Principal::new("user-a");
+        let attached = ops.attach(op, &owner, 2, OutboundHandle::closed()).unwrap();
+        assert_eq!(attached.accepted.connection_id, 2);
+        assert!(attached.state.attached);
+        let detached = ops.detach(op, &owner).unwrap();
+        assert!(!detached.state.attached);
+        assert_eq!(detached.state.owner_connection_id, None);
+    }
+
+    fn client_frame<'a>(
+        op: &'a str,
+        principal: &'a Principal,
+        connection_id: u64,
+        method: &'a str,
+        phase: OpPhase,
+        seq: u64,
+    ) -> ClientOpFrame<'a> {
+        ClientOpFrame {
+            op_id: op,
+            principal,
+            connection_id,
+            method,
+            phase,
+            seq,
+            ask_ref: None,
+            params: None,
+        }
+    }
+
+    #[test]
+    fn client_frames_need_increasing_seq_and_the_accepted_method() {
+        let ops = registry_for("user-a");
+        let op = "01912345-6789-7abc-8def-0123456789ab";
+        let owner = Principal::new("user-a");
+        assert!(ops
+            .accept_client_frame(client_frame(
+                op,
+                &owner,
+                1,
+                "slow.upstream",
+                OpPhase::Input,
+                1
+            ))
+            .is_ok());
+        assert_eq!(
+            ops.accept_client_frame(client_frame(
+                op,
+                &owner,
+                1,
+                "slow.upstream",
+                OpPhase::Input,
+                1
+            )),
+            Err(OpFrameError::PhaseViolation {
+                detail: "seq_replayed"
+            })
+        );
+        assert_eq!(
+            ops.accept_client_frame(ClientOpFrame {
+                ask_ref: Some(1),
+                ..client_frame(op, &owner, 1, "slow.upstream", OpPhase::Answer, 2)
+            }),
+            Err(OpFrameError::PhaseViolation {
+                detail: "no_outstanding_ask"
+            })
+        );
+        assert_eq!(
+            ops.accept_client_frame(client_frame(
+                op,
+                &owner,
+                1,
+                "other.method",
+                OpPhase::Input,
+                2
+            )),
+            Err(OpFrameError::PhaseViolation {
+                detail: "method_mismatch"
+            })
+        );
+        // A connection that is not the attached one may not drive the channel.
+        assert_eq!(
+            ops.accept_client_frame(client_frame(
+                op,
+                &owner,
+                2,
+                "slow.upstream",
+                OpPhase::Input,
+                2
+            )),
+            Err(OpFrameError::NotAttached)
+        );
+    }
+
+    #[test]
+    fn the_input_budget_is_enforced_per_op() {
+        let ops = PendingOps::default();
+        ops.register(
+            AcceptedOp::new("op-bytes", "m", 1, Principal::anonymous(), 1800, i64::MAX),
+            Some(OutboundHandle::closed()),
+            8,
+        );
+        assert_eq!(
+            ops.accept_client_frame(ClientOpFrame {
+                params: Some(json!({"payload": "way too large"})),
+                ..client_frame(
+                    "op-bytes",
+                    &Principal::anonymous(),
+                    1,
+                    "m",
+                    OpPhase::Input,
+                    1
+                )
+            }),
+            Err(OpFrameError::Capacity {
+                detail: "op_input_bytes"
+            })
+        );
+    }
+
+    #[test]
+    fn the_terminal_frame_uses_the_real_seq_and_is_emitted_once() {
+        let ops = registry_for("user-a");
+        let op = "01912345-6789-7abc-8def-0123456789ab";
+        let outcome = DeferredOpOutcome {
+            op_id: plana::jsonrpc::deferred::DeferredOpRef::from_wire(op),
+            status: DeferredOpStatus::Completed,
+            method: "slow.upstream".into(),
+            expires_in: 1800,
+            cancel_requested: false,
+            result: Some(json!({"ok": true})),
+            error: None,
+        };
+        assert_eq!(ops.terminal(op, &outcome), Some(1));
+        assert_eq!(
+            ops.terminal(op, &outcome),
+            None,
+            "exactly one terminal frame"
+        );
+        let lookup = ops.lookup(op, &Principal::new("user-a")).unwrap();
+        assert!(lookup.state.terminal);
+        assert!(!lookup.state.attached);
+        assert_eq!(lookup.state.next_seq, 2);
+        assert_eq!(
+            ops.accept_client_frame(client_frame(
+                op,
+                &Principal::new("user-a"),
+                1,
+                "slow.upstream",
+                OpPhase::Input,
+                1
+            )),
+            Err(OpFrameError::Terminal)
+        );
     }
 
     #[test]

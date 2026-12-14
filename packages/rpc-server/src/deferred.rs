@@ -44,13 +44,19 @@
 //!   open). A destructive read would make a single lost response frame lose an
 //!   outcome the caller already paid for, and would make retrying a collection
 //!   unsafe. The price is retention bounded by the caps below.
-//! - **Settlement notification is advisory.** When the originating
-//!   connection is still open the registry pushes `ops.settled {op_id,
-//!   status}` on the data lane, best-effort and payload-free. It is never the
-//!   authoritative path: a client that misses it polls `ops.result`.
-//! - **Cancellation is a flag, not a scheduler.** `ops.cancel` records a
-//!   request the worker may observe ([`OpHandle::cancel_requested`]); the
-//!   registry never kills anything.
+//! - **Settlement notification is advisory.** When the attached connection is
+//!   still open the registry pushes `ops.settled {op_id, status}` on the push
+//!   lane, best-effort and payload-free. The authoritative path is the
+//!   terminal `op` frame on the channel plus `op.status`; a client that misses
+//!   them polls `op.status` (or the legacy `ops.result`).
+//! - **Cancellation is a flag, not a scheduler.** `op.cancel` (alias
+//!   `ops.cancel`) records a request the worker may observe
+//!   ([`OpHandle::cancel_requested`]); the registry never kills anything.
+//! - **The op channel is explicit.** A worker that wants client `input` /
+//!   `answer` frames takes their queue with [`OpHandle::take_inputs`], and a
+//!   worker that has a question calls [`OpHandle::ask`] (the client answers
+//!   with an `answer` whose `ref` names the ask seq). Progress and the
+//!   terminal frame ride the same bounded push lane.
 //! - **Bounded and self-pruning.** Expired entries are dropped on every
 //!   [`DeferredOps::begin`] and on every lookup of an expired id, so memory
 //!   cannot grow without limit; there is no background task to own or shut
@@ -71,10 +77,20 @@ use plana::jsonrpc::deferred::{
     DeferredOpCreated, DeferredOpOutcome, DeferredOpRef, DeferredOpSettledParams, DeferredOpStatus,
     OpsCancelResult, DEFAULT_CLIENT_TTL_SECS, OPS_SETTLED_METHOD,
 };
+use plana::jsonrpc::wire::OpPhase;
 use plana::jsonrpc::{error_codes, JsonRpcError};
 use serde_json::Value;
+use tokio::sync::mpsc;
 
 use crate::connection::OutboundHandle;
+use crate::wire::{AcceptedOp, OpOwner, PendingOps};
+
+/// Default per-op budget of client payload bytes (`input` / `answer` params).
+///
+/// The op registry refuses further frames with `-32054` once the budget is
+/// spent, which ends the channel instead of letting one caller buffer
+/// without a bound.
+pub const DEFAULT_MAX_OP_INPUT_BYTES: usize = 1024 * 1024;
 
 /// Tuning knobs of a [`DeferredOps`] registry.
 #[derive(Debug, Clone)]
@@ -114,6 +130,11 @@ pub struct DeferredOpsConfig {
     /// the price of a hard bound; raise `max_retained` for services whose
     /// results are large or whose clients collect slowly.
     pub max_retained: usize,
+
+    /// Maximum client payload bytes (`input` / `answer` params) one operation
+    /// may deliver to its worker (default 1 MiB). A frame that would exceed
+    /// the budget is refused with `-32054` and the channel ends.
+    pub max_op_input_bytes: usize,
 }
 
 impl Default for DeferredOpsConfig {
@@ -122,6 +143,7 @@ impl Default for DeferredOpsConfig {
             ttl: Duration::from_secs(DEFAULT_CLIENT_TTL_SECS),
             max_pending: 1024,
             max_retained: 4096,
+            max_op_input_bytes: DEFAULT_MAX_OP_INPUT_BYTES,
         }
     }
 }
@@ -151,6 +173,7 @@ impl DeferredOpsConfig {
             ttl: self.ttl.clamp(Self::MIN_TTL, Self::MAX_TTL),
             max_pending,
             max_retained: self.max_retained.max(max_pending),
+            max_op_input_bytes: self.max_op_input_bytes.max(1),
         }
     }
 }
@@ -169,6 +192,13 @@ pub enum DeferredOpsError {
         /// The configured cap.
         max_pending: usize,
     },
+    /// The op registry is at its retention bound and every entry is live, so
+    /// the dispatch is refused rather than evicting a running op. Distinct
+    /// from [`Self::Capacity`]: the pending cap is not what was hit.
+    OpRegistryFull {
+        /// The registry's retained-entry bound.
+        max_entries: usize,
+    },
     /// The id was never issued by this server (or was evicted before its
     /// window elapsed).
     Unknown,
@@ -176,6 +206,10 @@ pub enum DeferredOpsError {
     Expired,
     /// The operation already settled; there is nothing left to settle.
     Settled,
+    /// The op channel cannot carry the frame (it was never opened, the
+    /// connection detached, or the push lane refused it). Raised by the
+    /// worker-facing channel helpers, never by the outcome registry itself.
+    Unavailable,
 }
 
 impl std::fmt::Display for DeferredOpsError {
@@ -188,9 +222,14 @@ impl std::fmt::Display for DeferredOpsError {
                 f,
                 "deferred-op registry at capacity ({pending}/{max_pending} pending)"
             ),
+            Self::OpRegistryFull { max_entries } => write!(
+                f,
+                "op registry at its retention bound ({max_entries} live ops)"
+            ),
             Self::Unknown => f.write_str("unknown deferred operation"),
             Self::Expired => f.write_str("deferred operation expired"),
             Self::Settled => f.write_str("deferred operation already settled"),
+            Self::Unavailable => f.write_str("operation channel unavailable"),
         }
     }
 }
@@ -211,6 +250,14 @@ impl From<DeferredOpsError> for JsonRpcError {
                 "pending": pending,
                 "max_pending": max_pending,
             })),
+            DeferredOpsError::OpRegistryFull { max_entries } => JsonRpcError::new(
+                error_codes::OPS_CAPACITY,
+                "op registry at its retention bound",
+            )
+            .with_data(serde_json::json!({
+                "reason": "op_registry_full",
+                "max_entries": max_entries,
+            })),
             DeferredOpsError::Unknown => {
                 JsonRpcError::new(error_codes::OPS_UNKNOWN, "unknown deferred operation")
                     .with_data(serde_json::json!({ "reason": "unknown_op_id" }))
@@ -222,10 +269,35 @@ impl From<DeferredOpsError> for JsonRpcError {
             DeferredOpsError::Settled => {
                 JsonRpcError::internal_error("deferred operation already settled")
             }
+            DeferredOpsError::Unavailable => {
+                JsonRpcError::internal_error("operation channel unavailable")
+            }
         }
     }
 }
 
+/// One client-originated op frame delivered to its worker.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpInput {
+    /// `input` or `answer` (the two client phases).
+    pub phase: OpPhase,
+    /// The client's sequence number for this frame (strictly increasing).
+    pub seq: u64,
+    /// The ask seq an `answer` replies to.
+    pub ask_ref: Option<u64>,
+    /// The frame payload, when it carried one.
+    pub params: Option<Value>,
+}
+
+/// What settlement hands back to the announcement step.
+struct DeferredSettlement {
+    outcome: DeferredOpOutcome,
+    /// The connection to send the advisory settlement event to.
+    origin: Option<OutboundHandle>,
+    /// The authoritative op registry the channel lives in, if this op was
+    /// begun through a dispatch.
+    registry: Option<PendingOps>,
+}
 struct Settlement {
     result: Option<Value>,
     error: Option<JsonRpcError>,
@@ -241,6 +313,10 @@ struct Entry {
     /// The connection the op was begun on, kept for the best-effort
     /// settlement notification only; released as soon as the op settles.
     origin: Option<OutboundHandle>,
+    /// The authoritative op registry this op's channel lives in, if the op
+    /// was begun through a dispatch. `None` for a registry-only begin (a
+    /// supervisor settling work begun outside the RPC surface).
+    registry: Option<PendingOps>,
     /// Monotonic order of settlement, and the key this entry holds in
     /// `State::settled` once it settles (0 while pending, which is a valid
     /// NOTE: 0 doubles as the "pending" sentinel while the first real settled
@@ -424,6 +500,25 @@ impl DeferredOps {
         method: &str,
         origin: OutboundHandle,
     ) -> Result<(DeferredOpCreated, OpHandle), DeferredOpsError> {
+        self.begin_with(method, origin, OpOwner::anonymous(), None)
+    }
+
+    /// Begin an operation whose op channel belongs to `owner` and is
+    /// registered in `registry`.
+    ///
+    /// This is the dispatch path's entry point: it records the acceptance
+    /// (principal, connection, window) before the handle is returned, so a
+    /// worker that settles immediately can never race ahead of its own
+    /// registration. `origin` is the connection settlement notifications and
+    /// pushed op frames go to; `owner.connection_id == 0` (the HTTP transport)
+    /// registers no attached connection, because there is no push lane.
+    pub fn begin_with(
+        &self,
+        method: &str,
+        origin: OutboundHandle,
+        owner: OpOwner,
+        registry: Option<PendingOps>,
+    ) -> Result<(DeferredOpCreated, OpHandle), DeferredOpsError> {
         let now = Instant::now();
         let op_id = DeferredOpRef::new_random();
         // `checked_add`, not `+`: `begin` runs on the dispatch path, outside
@@ -452,6 +547,18 @@ impl DeferredOps {
                     max_pending: self.inner.config.max_pending,
                 });
             }
+            // The op registry is bounded separately and never evicts a
+            // live op, so a full registry must refuse here, before the
+            // deferred entry exists and before retention drops a settled
+            // result: a refused dispatch must leave the table untouched,
+            // not collect a victim on its way to being turned away.
+            if let Some(registry) = &registry {
+                if !registry.reserve() {
+                    return Err(DeferredOpsError::OpRegistryFull {
+                        max_entries: registry.max_entries(),
+                    });
+                }
+            }
             evict_for_retention(
                 &mut state,
                 &self.inner.pending,
@@ -465,7 +572,8 @@ impl DeferredOps {
                     deadline,
                     settlement: None,
                     cancel_requested: false,
-                    origin: Some(origin),
+                    origin: Some(origin.clone()),
+                    registry: registry.clone(),
                     settled_seq: 0,
                 },
             );
@@ -478,11 +586,39 @@ impl DeferredOps {
             op_id: op_id.clone(),
             expires_in: secs_ceil(deadline.saturating_duration_since(now)),
         };
+        if let Some(registry) = &registry {
+            let attached = (owner.connection_id != 0).then_some(origin);
+            // The reservation above is consumed here, so this cannot be
+            // refused; the rollback only guards a registry that lost its
+            // reservation, and never leaves an op the client cannot see.
+            let registered = registry.register(
+                AcceptedOp {
+                    op_id: created.op_id.as_str().to_string(),
+                    method: method.to_string(),
+                    connection_id: owner.connection_id,
+                    principal: owner.principal,
+                    expires_in: created.expires_in,
+                    expires_at_ms: epoch_ms().saturating_add(
+                        i64::try_from(created.expires_in.saturating_mul(1000)).unwrap_or(i64::MAX),
+                    ),
+                },
+                attached,
+                self.inner.config.max_op_input_bytes,
+            );
+            if !registered {
+                let mut state = self.inner.state.lock().unwrap();
+                state.remove(&self.inner.pending, &created.op_id);
+                return Err(DeferredOpsError::OpRegistryFull {
+                    max_entries: registry.max_entries(),
+                });
+            }
+        }
         Ok((
             created,
             OpHandle {
                 ops: self.clone(),
                 op: op_id,
+                registry,
             },
         ))
     }
@@ -584,13 +720,14 @@ impl DeferredOps {
         self.inner.pending.load(Ordering::Relaxed)
     }
 
-    /// Settle an operation: returns the status to announce and the origin to
-    /// notify, or the reason the settlement was refused.
+    /// Settle an operation: returns the outcome to announce, the origin to
+    /// notify and the op registry the channel belongs to, or the reason the
+    /// settlement was refused.
     fn settle(
         &self,
         op: &DeferredOpRef,
         settlement: Settlement,
-    ) -> Result<(DeferredOpStatus, Option<OutboundHandle>), DeferredOpsError> {
+    ) -> Result<DeferredSettlement, DeferredOpsError> {
         let now = Instant::now();
         let seq = self.inner.seq.fetch_add(1, Ordering::Relaxed);
         let mut state = self.inner.state.lock().unwrap();
@@ -614,13 +751,108 @@ impl DeferredOps {
         }
         entry.settlement = Some(settlement);
         entry.settled_seq = seq;
-        let status = entry.status();
         // The settlement notification is best-effort: release the origin as
         // soon as it has been handed back to the caller.
         let origin = entry.origin.take();
+        let outcome = entry.outcome(op, now);
+        let registry = entry.registry.clone();
         state.settled.insert(seq, op.clone());
         self.inner.pending.fetch_sub(1, Ordering::Relaxed);
-        Ok((status, origin))
+        Ok(DeferredSettlement {
+            outcome,
+            origin,
+            registry,
+        })
+    }
+
+    /// Settle an operation from outside its worker handle.
+    ///
+    /// The server uses this when a client op frame violates the channel rules:
+    /// the terminal error frame is emitted from the authoritative registry with
+    /// the real server `seq`, and the outcome stays collectable (so `op.status`
+    /// keeps answering even after the push lane dropped the frame).
+    pub fn settle_external(
+        &self,
+        op: &DeferredOpRef,
+        outcome: Result<Value, JsonRpcError>,
+    ) -> Result<(), DeferredOpsError> {
+        let settlement = match outcome {
+            Ok(result) => Settlement {
+                result: Some(result),
+                error: None,
+            },
+            Err(error) => Settlement {
+                result: None,
+                error: Some(error),
+            },
+        };
+        self.apply_settlement(op, settlement).map(|_| ())
+    }
+
+    /// Point the settlement notification at `origin`.
+    ///
+    /// `op.attach` rebinds the op to the reconnected connection; this keeps
+    /// the advisory `ops.settled` announcement on the same connection as the
+    /// terminal op frame. A settled op has nothing left to announce, so the
+    /// call succeeds without changing anything.
+    pub fn rebind(
+        &self,
+        op: &DeferredOpRef,
+        origin: OutboundHandle,
+    ) -> Result<(), DeferredOpsError> {
+        let now = Instant::now();
+        let mut state = self.inner.state.lock().unwrap();
+        let expired = match state.entries.get(op) {
+            None => return Err(DeferredOpsError::Unknown),
+            Some(entry) => now >= entry.deadline,
+        };
+        if expired {
+            state.remove(&self.inner.pending, op);
+            return Err(DeferredOpsError::Expired);
+        }
+        let entry = state
+            .entries
+            .get_mut(op)
+            .expect("the entry exists until it is removed");
+        if entry.settlement.is_some() {
+            return Ok(());
+        }
+        entry.origin = Some(origin);
+        Ok(())
+    }
+
+    /// Settle and announce: emit the terminal op frame on the channel, then
+    /// send the advisory settlement event to the (possibly re-attached)
+    /// origin. The terminal frame goes first because it is authoritative; a
+    /// full push lane drops it without changing what `op.status` answers.
+    fn apply_settlement(
+        &self,
+        op: &DeferredOpRef,
+        settlement: Settlement,
+    ) -> Result<DeferredOpOutcome, DeferredOpsError> {
+        let settled = self.settle(op, settlement)?;
+        if let Some(registry) = &settled.registry {
+            registry.terminal(op.as_str(), &settled.outcome);
+        }
+        if let Some(origin) = settled.origin {
+            let params = DeferredOpSettledParams {
+                op_id: op.clone(),
+                status: settled.outcome.status,
+            };
+            if let Ok(params) = serde_json::to_value(params) {
+                // Best-effort and never blocking: a client that is not
+                // draining its lane (or has gone away) must not be able to
+                // stall the worker that just settled the operation — the
+                // outcome is already retained and collectable.
+                if origin.try_notify(OPS_SETTLED_METHOD, params).is_err() {
+                    tracing::debug!(
+                        op_id = op.as_str(),
+                        "settle notification dropped; the client can still collect"
+                    );
+                }
+            }
+        }
+        Ok(settled.outcome)
     }
 
     /// Read the cancellation flag without a full lookup.
@@ -682,6 +914,14 @@ fn evict_for_retention(state: &mut State, pending: &AtomicUsize, max_retained: u
     }
 }
 
+/// Unix epoch milliseconds; 0 on a clock that is before the epoch.
+fn epoch_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 /// Round a duration up to whole seconds (so a freshly created window reads as
 /// its full length rather than one second short).
 fn secs_ceil(d: Duration) -> u64 {
@@ -697,6 +937,9 @@ fn secs_ceil(d: Duration) -> u64 {
 pub struct OpHandle {
     ops: DeferredOps,
     op: DeferredOpRef,
+    /// The op registry this channel lives in; `None` for a begin outside a
+    /// dispatch (see [`DeferredOps::begin`]).
+    registry: Option<PendingOps>,
 }
 
 impl Clone for OpHandle {
@@ -704,6 +947,7 @@ impl Clone for OpHandle {
         Self {
             ops: self.ops.clone(),
             op: self.op.clone(),
+            registry: self.registry.clone(),
         }
     }
 }
@@ -762,26 +1006,60 @@ impl OpHandle {
     }
 
     async fn settle(&self, settlement: Settlement) -> Result<(), DeferredOpsError> {
-        let (status, origin) = self.ops.settle(&self.op, settlement)?;
-        if let Some(origin) = origin {
-            let params = DeferredOpSettledParams {
-                op_id: self.op.clone(),
-                status,
-            };
-            if let Ok(params) = serde_json::to_value(params) {
-                // Best-effort and never blocking: a client that is not
-                // draining its lane (or has gone away) must not be able to
-                // stall the worker that just settled the operation — the
-                // outcome is already retained and collectable.
-                if origin.try_notify(OPS_SETTLED_METHOD, params).is_err() {
-                    tracing::debug!(
-                        op_id = self.op.as_str(),
-                        "settle notification dropped; the client can still collect"
-                    );
-                }
-            }
+        self.ops.apply_settlement(&self.op, settlement).map(|_| ())
+    }
+
+    /// Take the receiver of this operation's client frames, at most once.
+    ///
+    /// The queue is bounded ([`DEFAULT_MAX_OP_INPUT_BYTES`] bounds the payload
+    /// bytes, the registry bounds the depth) and a worker that never drains it
+    /// does not lose frames silently: the client is refused with `-32054` once
+    /// the queue fills. `None` when the op was begun without a channel (see
+    /// [`DeferredOps::begin`]) or the receiver was already taken.
+    pub fn take_inputs(&self) -> Option<mpsc::Receiver<OpInput>> {
+        self.registry.as_ref()?.take_inputs(self.op.as_str())
+    }
+
+    /// Push one `progress` frame and return its seq.
+    ///
+    /// Best-effort on a full push lane ([`DeferredOpsError::Unavailable`]):
+    /// progress is advisory, the client falls back to `op.status`.
+    pub fn progress(&self, params: Option<Value>) -> Result<u64, DeferredOpsError> {
+        self.channel()?
+            .emit_progress(self.op.as_str(), params)
+            .map_err(DeferredOpsError::from)
+    }
+
+    /// Push one `ask` frame, record its seq as outstanding and return it.
+    ///
+    /// The client answers with an `answer` frame whose `ref` names this seq;
+    /// the registry refuses an answer that names no outstanding ask (or one
+    /// already consumed) with `-32056`. A dropped ask
+    /// ([`DeferredOpsError::Unavailable`]) is not recorded, so the worker can
+    /// decide to retry or fail instead of waiting for an answer nobody saw.
+    pub fn ask(&self, params: Option<Value>) -> Result<u64, DeferredOpsError> {
+        self.channel()?
+            .emit_ask(self.op.as_str(), params)
+            .map_err(DeferredOpsError::from)
+    }
+
+    fn channel(&self) -> Result<&PendingOps, DeferredOpsError> {
+        self.registry.as_ref().ok_or(DeferredOpsError::Unavailable)
+    }
+}
+
+impl From<crate::wire::OpFrameError> for DeferredOpsError {
+    fn from(error: crate::wire::OpFrameError) -> Self {
+        use crate::wire::OpFrameError;
+        match error {
+            OpFrameError::Unknown => Self::Unknown,
+            OpFrameError::Expired => Self::Expired,
+            OpFrameError::NotAttached
+            | OpFrameError::Terminal
+            | OpFrameError::PhaseViolation { .. }
+            | OpFrameError::Capacity { .. }
+            | OpFrameError::Unavailable { .. } => Self::Unavailable,
         }
-        Ok(())
     }
 }
 
@@ -795,6 +1073,7 @@ mod tests {
             ttl,
             max_pending,
             max_retained,
+            max_op_input_bytes: DEFAULT_MAX_OP_INPUT_BYTES,
         })
     }
 

@@ -24,8 +24,11 @@
 //!   hostage. Handlers MUST therefore be cancellation-safe.
 //! - **Deferred operations** — a first-class primitive for handlers whose
 //!   upstream cannot be bounded in seconds: answer immediately with an
-//!   opaque op ref plus its validity window, settle later, collect through
-//!   the built-in `ops.result` / `ops.cancel` methods ([`DeferredOps`]).
+//!   opaque op ref plus its validity window, settle later, and talk to the
+//!   client over the op channel. The built-in `op.status` / `op.cancel` /
+//!   `op.attach` / `op.detach` methods are backed by the authoritative
+//!   [`PendingOps`] registry ([`DeferredOps`] owns the outcome payload);
+//!   `ops.result` / `ops.cancel` remain as the legacy aliases.
 //! - **Connection admission** — a semaphore caps concurrent connections;
 //!   upgrades beyond the cap are refused before the WebSocket handshake.
 //! - **Per-connection auth + per-request guard** — the auth hook runs once
@@ -82,7 +85,7 @@ pub mod deferred;
 pub mod server;
 pub mod wire;
 
-pub use auth::{AuthContext, ConnectionAuthFn, RequestGuardFn};
+pub use auth::{AuthContext, ConnectionAuthFn, Principal, PrincipalFn, RequestGuardFn};
 pub use close_codes::{
     HEARTBEAT_ACK_METHOD, HEARTBEAT_METHOD, IDLE_TIMEOUT, INTERNAL_ERROR, NORMAL, POLICY_VIOLATION,
     UNSUPPORTED_DATA,
@@ -92,13 +95,17 @@ pub use config::{
     PUSH_LANE_CAPACITY_ENV, WIRE_MODE_ENV,
 };
 pub use connection::{CallReply, LaneClosed, OutboundHandle};
-pub use deferred::{DeferredOps, DeferredOpsConfig, DeferredOpsError, OpHandle};
+pub use deferred::{
+    DeferredOps, DeferredOpsConfig, DeferredOpsError, OpHandle, OpInput, DEFAULT_MAX_OP_INPUT_BYTES,
+};
 pub use server::{
-    ext_error_codes, ClientEventFn, RpcRequestCtx, RpcServer, RpcServerBuilder, ServerHandlerFn,
+    ext_error_codes, ClientEvent, ClientEventFn, RpcRequestCtx, RpcServer, RpcServerBuilder,
+    ServerHandlerFn,
 };
 pub use wire::{
-    AcceptedOp, ConnectionCaps, Features, PendingOps, WireMetrics, WireMetricsSnapshot,
-    NEGOTIATE_METHOD, PROTOCOL_VERSION, SERVER_FEATURES,
+    AcceptedOp, ConnectionCaps, Features, OpChannelState, OpFrameError, OpLookup, OpOwner,
+    PendingOps, WireMetrics, WireMetricsSnapshot, NEGOTIATE_METHOD, OP_ATTACH_METHOD,
+    OP_CANCEL_METHOD, OP_DETACH_METHOD, OP_STATUS_METHOD, PROTOCOL_VERSION, SERVER_FEATURES,
 };
 
 /// Protocol constants shared by servers built on this crate.
@@ -109,6 +116,8 @@ pub mod protocol {
     };
     pub use crate::server::ext_error_codes;
 
+    /// The authoritative op methods of the service profile.
+    pub use crate::wire::{OP_ATTACH_METHOD, OP_CANCEL_METHOD, OP_DETACH_METHOD, OP_STATUS_METHOD};
     /// Deferred-operation methods served by this crate, re-exported so a
     /// client-side consumer can name them without depending on the wire
     /// crate directly.

@@ -25,18 +25,24 @@ use futures::{SinkExt, StreamExt};
 use tokio::sync::{mpsc, oneshot};
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
+use plana::jsonrpc::deferred::DeferredOpRef;
 use plana::jsonrpc::wire::{
-    Frame, FrameError, FrameId, FrameReason, OpPhase, ParsedFrame, WireKind, WireMode,
+    Frame, FrameError, FrameId, FrameReason, ParsedFrame, WireKind, WireMode,
 };
 use plana::jsonrpc::{Id, JsonRpcError, JsonRpcNotification, JsonRpcResponse, JSONRPC_VERSION};
 use serde_json::{json, Value};
 
-use crate::auth::AuthContext;
+use crate::auth::{AuthContext, Principal};
 use crate::close_codes;
+use crate::deferred::DeferredOpsError;
 use crate::server::{
-    deferred_stalled_reply, op_acceptance_reply, stalled_reply, RpcRequestCtx, RpcServer,
+    deferred_stalled_reply, op_acceptance_reply, stalled_reply, ClientEvent, RpcRequestCtx,
+    RpcServer,
 };
-use crate::wire::{ConnectionCaps, Counter, DeferralCell, Features, WireMetrics, NEGOTIATE_METHOD};
+use crate::wire::{
+    ClientOpFrame, ConnectionCaps, Counter, DeferralCell, Features, OpFrameError, WireMetrics,
+    NEGOTIATE_METHOD,
+};
 
 /// One serialized frame or a close request bound for the socket.
 pub(crate) enum Wire {
@@ -435,6 +441,7 @@ pub(crate) async fn run(
     let writer = tokio::spawn(run_writer(sink, control_rx, reply_rx, push_rx, close_rx));
 
     let metrics = server.wire_metrics();
+    let principal = server.principal_for(&conn_auth);
     let outbound = OutboundHandle {
         control: control_tx,
         reply: reply_tx,
@@ -449,6 +456,7 @@ pub(crate) async fn run(
         auth: &conn_auth,
         outbound: &outbound,
         connection_id: server.next_connection_id(),
+        principal,
         metrics,
     };
 
@@ -524,6 +532,9 @@ struct Connection<'a> {
     auth: &'a AuthContext,
     outbound: &'a OutboundHandle,
     connection_id: u64,
+    /// The principal this connection authenticated as; the owner of every op
+    /// begun here and the only subject allowed to act on those ops.
+    principal: Principal,
     metrics: WireMetrics,
 }
 
@@ -642,13 +653,13 @@ impl Connection<'_> {
             outbound: self.outbound.clone(),
             deferred: self.server.deferred.clone(),
             acceptance: acceptance.clone(),
+            ops: self.server.pending_ops(),
+            principal: self.principal.clone(),
+            connection_id: self.connection_id,
         };
 
         match tokio::time::timeout(self.server.config.dispatch_stall_limit, handler(ctx)).await {
-            Ok(Ok(result)) => {
-                self.finish_acceptance(id, &method, result, &acceptance)
-                    .await
-            }
+            Ok(Ok(result)) => self.finish_acceptance(id, result, &acceptance).await,
             Ok(Err(error)) => {
                 abandon_acceptance(self.server, &acceptance);
                 self.reply(OutReply::Error(id, error)).await
@@ -661,13 +672,7 @@ impl Connection<'_> {
                         method = %method,
                         "dispatch stalled after deferring; the op handle is still delivered"
                     );
-                    let reply = deferred_stalled_reply(
-                        self.server,
-                        self.connection_id,
-                        id,
-                        &method,
-                        created,
-                    );
+                    let reply = deferred_stalled_reply(self.server, id, created);
                     return self.reply(reply).await;
                 }
                 tracing::warn!(method = %method, "dispatch stalled; frame dropped");
@@ -679,12 +684,11 @@ impl Connection<'_> {
     async fn finish_acceptance(
         &self,
         id: FrameId,
-        method: &str,
         result: Value,
         acceptance: &DeferralCell,
     ) -> bool {
         if let Some(created) = acceptance.take() {
-            let reply = op_acceptance_reply(self.server, self.connection_id, id, method, created);
+            let reply = op_acceptance_reply(self.server, id, created);
             return self.reply(reply).await;
         }
         self.reply(OutReply::Result(id, result)).await
@@ -761,20 +765,35 @@ impl Connection<'_> {
 
         self.metrics.bump(Counter::ClientEvent);
         if let Some(hook) = &self.server.client_events {
-            hook(&method, &params);
+            hook(ClientEvent {
+                method: &method,
+                params: &params,
+                connection_id: self.connection_id,
+                principal: &self.principal,
+                outbound: self.outbound,
+            });
         }
         true
     }
 
     /// Inbound `op` frame (client input / answer).
     ///
-    /// The frame was already shape-validated by the wire parser; what is left
-    /// is direction and state: only `input` / `answer` are client phases, an
-    /// answer must name an outstanding ask, and the op must be one this server
-    /// issued on this connection. The redefinition slice replaces the last two
-    /// checks with the authoritative op registry (`op.status` / `op.attach`);
-    /// the wire has no correlating id for an op frame, so a *state* refusal is
-    /// answered on the op channel itself with a terminal `error` frame.
+    /// The wire parser already validated the frame *shape*; this is the
+    /// authoritative state check. The op registry owns the channel: it decides
+    /// ownership (principal + attached connection), phase direction, strict
+    /// client `seq` ordering, that an `answer` names an outstanding `ask`, and
+    /// the input budget. A frame that passes is queued to the worker; a
+    /// violation is answered with the terminal `error` frame the channel will
+    /// actually carry (real server `seq`, built through `Frame::validate`), and
+    /// the op is settled as failed so `op.status` stays authoritative even if
+    /// the push lane dropped that frame.
+    ///
+    /// An op frame has no correlating call id, so an op the sender may not act
+    /// on is answered on the sender's own lane (`-32052` for unknown / wrong
+    /// principal, `-32056` for a same-principal connection that is not
+    /// attached) without touching the real channel. A frame for an op whose
+    /// terminal frame already went out is dropped: a second terminal frame
+    /// would itself be a wire violation.
     async fn accept_op(&self, parsed: ParsedFrame) -> bool {
         let frame = parsed.frame;
         let op_id = frame.op_id.clone().unwrap_or_default();
@@ -784,6 +803,7 @@ impl Connection<'_> {
             // malformed frame.
             return true;
         };
+        let seq = frame.seq.unwrap_or(0);
 
         if !self.outbound.declares(Features::OP) {
             self.metrics.bump(Counter::RejectedOpFrame);
@@ -795,69 +815,76 @@ impl Connection<'_> {
             return self.reply(OutReply::Error(FrameId::Null, error)).await;
         }
 
-        if phase.is_server_phase() {
-            self.metrics.bump(Counter::RejectedOpFrame);
-            let error = FrameError::new(
-                FrameReason::DirectionViolation,
-                format!("phase {phase} is server-originated"),
-            )
-            .to_jsonrpc_error();
-            return self.reply(OutReply::Error(FrameId::Null, error)).await;
-        }
-
-        let accepted = self
+        let input = self
             .server
             .pending_ops()
-            .get(&op_id)
-            .filter(|accepted| accepted.connection_id == self.connection_id);
-        let Some(accepted) = accepted else {
-            self.metrics.bump(Counter::RejectedOpFrame);
-            // No correlating id exists on an op frame, so the only answer
-            // would be a frame for an op this connection does not own. Drop it
-            // with the reason logged instead of inventing one.
-            tracing::debug!(
-                op_id = %op_id,
-                "dropping op frame for an op this connection does not own"
-            );
-            return true;
-        };
-
-        match phase {
-            OpPhase::Input => {
+            .accept_client_frame(ClientOpFrame {
+                op_id: &op_id,
+                principal: &self.principal,
+                connection_id: self.connection_id,
+                method: &method,
+                phase,
+                seq,
+                ask_ref: frame.r#ref,
+                params: frame.params.clone(),
+            });
+        match input {
+            Ok(()) => {
                 self.metrics.bump(Counter::OpFrame);
-                tracing::debug!(
-                    op_id = %op_id,
-                    method = %accepted.method,
-                    "client input accepted (delivery lands with the op registry)"
-                );
-                true
+                tracing::debug!(op_id = %op_id, %phase, seq, "client op frame delivered");
             }
-            OpPhase::Answer => {
-                // This build never issues an `ask`, so no outstanding ask seq
-                // can match: an answer is a phase-state violation (-32056).
-                self.metrics.bump(Counter::PhaseViolation);
-                tracing::warn!(
-                    op_id = %op_id,
-                    method = %method,
-                    "op answer matches no outstanding ask; closing the op channel"
-                );
-                self.fail_op(&frame, method, phase_violation_error())
-            }
-            // Rejected above; never reached.
-            OpPhase::Progress | OpPhase::Ask | OpPhase::Done | OpPhase::Error => true,
-        }
-    }
-
-    /// Answer an op-channel violation with the one correlatable frame: a
-    /// terminal `error` op frame carrying the protocol error code.
-    fn fail_op(&self, frame: &Frame, method: String, error: JsonRpcError) -> bool {
-        let op_id = frame.op_id.clone().unwrap_or_default();
-        self.server.pending_ops().remove(&op_id);
-        let terminal = Frame::op(op_id, OpPhase::Error, 1, method).with_error(error);
-        if let Err(error) = self.outbound.push_op_frame(&terminal) {
-            tracing::debug!(?error, "could not push the terminal op error frame");
+            Err(error) => return self.refuse_op(&op_id, &method, error).await,
         }
         true
+    }
+
+    /// Answer one refused client op frame.
+    ///
+    /// Two policies, by whether the sender owns the channel: a violation by
+    /// the attached owner ends the channel — it is settled as failed and the
+    /// registry emits the authoritative terminal frame with its real seq. A
+    /// frame from a connection that is not attached (unknown, expired or
+    /// not-attached op) is a stranger's frame: it is answered with a plain
+    /// -32600 reply on the sender's own lane and the real channel is left
+    /// untouched — never an op frame, which would be a terminal frame on a
+    /// channel the sender does not own.
+    async fn refuse_op(&self, op_id: &str, _method: &str, error: OpFrameError) -> bool {
+        self.metrics.bump(Counter::RejectedOpFrame);
+        if error.is_silent() {
+            tracing::debug!(op_id, "op frame dropped: the channel already ended");
+            return true;
+        }
+        if !error.ends_the_channel() {
+            // An op frame carries no id, so the refusal can only be a null-id
+            // reply — and the wire allows a null id only on a parse /
+            // invalid-request answer. The refusal is therefore shaped as
+            // -32600 and carries the registry's own code and reason in
+            // `data`, so the sender learns why without the frame falling
+            // back to a legacy shape.
+            let wire: JsonRpcError = error.into();
+            let refusal = JsonRpcError::invalid_request().with_data(json!({
+                "reason": "op_frame_refused",
+                "code": wire.code,
+                "detail": wire.data.as_ref().and_then(|data| data.get("detail")).cloned(),
+                "registry_reason": wire.data.as_ref().and_then(|data| data.get("reason")).cloned(),
+            }));
+            return self.reply(OutReply::Error(FrameId::Null, refusal)).await;
+        }
+        if matches!(error, OpFrameError::PhaseViolation { .. }) {
+            self.metrics.bump(Counter::PhaseViolation);
+        }
+        let op = DeferredOpRef::from_wire(op_id);
+        let wire: JsonRpcError = error.clone().into();
+        // The worker sees the client is gone before the channel closes.
+        let _ = self.server.deferred.cancel(&op);
+        match self.server.deferred.settle_external(&op, Err(wire)) {
+            Ok(()) => true,
+            Err(DeferredOpsError::Settled) => {
+                tracing::debug!(op_id, "op channel already settled; refusal frame dropped");
+                true
+            }
+            Err(_) => true,
+        }
     }
 
     /// Inbound `reply` (and legacy response): complete the pairing of a
@@ -923,17 +950,6 @@ fn raw_frame_id(value: &Value) -> Option<FrameId> {
         Value::Number(number) => number.as_i64().map(FrameId::Number),
         _ => None,
     }
-}
-
-/// The -32056 refusal for an op frame whose phase does not match the channel
-/// state. Defined next to the other service-profile extension codes; the op
-/// registry slice folds it into its authoritative status answers.
-fn phase_violation_error() -> JsonRpcError {
-    JsonRpcError::new(
-        crate::server::ext_error_codes::PHASE_VIOLATION,
-        "op phase violation: the frame does not match the op channel state",
-    )
-    .with_data(json!({ "reason": "phase_violation" }))
 }
 
 /// Drain control (biased) before reply, and reply before push, then write
@@ -1222,10 +1238,17 @@ mod tests {
     #[tokio::test]
     async fn a_closed_handle_reports_drops_instead_of_hanging() {
         let handle = OutboundHandle::closed();
-        let started = Instant::now();
-        assert!(handle.try_notify("ops.settled", json!({})).is_err());
-        assert!(handle.notify("ops.settled", json!({})).await.is_err());
-        assert!(started.elapsed() < Duration::from_millis(50));
+        // A closed handle reports the drop instead of waiting on a lane
+        // nobody drains. The point is the absence of a hang, so the bound is
+        // generous: a tight wall-clock limit turns scheduler jitter under a
+        // loaded gate into a red test without saying anything about the
+        // behaviour.
+        let reported = tokio::time::timeout(Duration::from_secs(5), async {
+            assert!(handle.try_notify("ops.settled", json!({})).is_err());
+            assert!(handle.notify("ops.settled", json!({})).await.is_err());
+        })
+        .await;
+        assert!(reported.is_ok(), "a closed handle must not hang");
         assert_eq!(handle.features(), Features::empty());
     }
 

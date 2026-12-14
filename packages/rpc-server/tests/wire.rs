@@ -255,8 +255,13 @@ async fn events_require_the_client_events_feature() {
     let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
     let server = RpcServer::builder()
         .method("echo", |params: Value| async move { Ok(params) })
-        .on_client_event(move |method: &str, params: &Value| {
-            let _ = event_tx.send((method.to_string(), params.clone()));
+        .on_client_event(move |event: plana_rpc_server::ClientEvent<'_>| {
+            let _ = event_tx.send((
+                event.method.to_string(),
+                event.params.clone(),
+                event.connection_id,
+                event.principal.as_str().to_string(),
+            ));
         })
         .build();
     let metrics = server.wire_metrics();
@@ -281,12 +286,15 @@ async fn events_require_the_client_events_feature() {
         json!({"jsonrpc": "2.0", "kind": "event", "method": "watch.event", "params": {"a": 2}}),
     )
     .await;
-    let (method, params) = tokio::time::timeout(Duration::from_secs(2), event_rx.recv())
-        .await
-        .expect("the hook must observe the event")
-        .expect("hook payload");
+    let (method, params, connection_id, principal) =
+        tokio::time::timeout(Duration::from_secs(2), event_rx.recv())
+            .await
+            .expect("the hook must observe the event")
+            .expect("hook payload");
     assert_eq!(method, "watch.event");
     assert_eq!(params["a"], 2);
+    assert_ne!(connection_id, 0, "a socket connection has a real id");
+    assert_eq!(principal, "anonymous");
     assert_eq!(metrics.snapshot().client_events, 1);
 
     // No error reply was queued: the next reply is the echo answer.
@@ -345,9 +353,21 @@ async fn heartbeat_is_acked_in_both_dialects() {
 
 #[tokio::test]
 async fn op_acceptance_is_recorded_and_resolved() {
+    let (input_tx, mut input_rx) = tokio::sync::mpsc::unbounded_channel();
     let server = RpcServer::builder()
-        .method_ctx("slow.upstream", |ctx: RpcRequestCtx| async move {
-            ctx.defer(|_handle| async move { Ok(json!({"settled": true})) })
+        .method_ctx("slow.upstream", move |ctx: RpcRequestCtx| {
+            let input_tx = input_tx.clone();
+            async move {
+                let (created, handle) = ctx.begin_deferred()?;
+                let mut inputs = handle.take_inputs().expect("a fresh op channel");
+                tokio::spawn(async move {
+                    while let Some(input) = inputs.recv().await {
+                        let _ = input_tx.send(input);
+                    }
+                });
+                serde_json::to_value(created)
+                    .map_err(|e| plana::jsonrpc::JsonRpcError::internal_error(&e.to_string()))
+            }
         })
         .method("echo", |params: Value| async move { Ok(params) })
         .build();
@@ -358,7 +378,7 @@ async fn op_acceptance_is_recorded_and_resolved() {
     negotiate(&mut ws, ID1, &["kind", "op"]).await;
 
     // The acceptance reply carries the op handle and its window, never a
-    // result; the server records it as pending.
+    // result; the server records it as pending before answering.
     let answer = call_kind(&mut ws, ID2, "slow.upstream", json!({})).await;
     assert_eq!(answer["kind"], "reply", "{answer}");
     assert!(answer.get("result").is_none(), "{answer}");
@@ -373,31 +393,46 @@ async fn op_acceptance_is_recorded_and_resolved() {
     assert_eq!(accepted.method, "slow.upstream");
     assert_eq!(accepted.expires_in, 1800);
 
-    // A client input frame for that op is accepted (no wire answer).
+    // A client input frame is delivered to the worker (not merely counted).
     send_json(
         &mut ws,
         json!({"jsonrpc": "2.0", "kind": "op", "op_id": op_id, "phase": "input", "seq": 1, "method": "slow.upstream", "params": {"answer": "x"}}),
     )
     .await;
-    // The op worker settled, so an advisory event may ride the push lane; the
-    // echo reply proves the connection is healthy and the input was accepted.
-    let alive = call_kind(&mut ws, ID3, "echo", json!({"ok": 4})).await;
-    assert_eq!(alive["result"]["ok"], 4);
+    let delivered = tokio::time::timeout(Duration::from_secs(2), input_rx.recv())
+        .await
+        .expect("the worker must receive the input")
+        .expect("input payload");
+    assert_eq!(delivered.seq, 1);
+    assert_eq!(delivered.params.expect("params")["answer"], "x");
     assert_eq!(metrics.snapshot().op_frames, 1);
 
-    // An answer can name no outstanding ask in this build: the op channel
-    // answers with a terminal error frame carrying -32056.
+    // This build never issued an ask: the channel answers with a terminal
+    // error frame carrying -32056 and the op's real server seq (1 here).
     send_json(
         &mut ws,
-        json!({"jsonrpc": "2.0", "kind": "op", "op_id": op_id, "phase": "answer", "seq": 1, "ref": 1, "method": "slow.upstream", "params": {"answer": "y"}}),
+        json!({"jsonrpc": "2.0", "kind": "op", "op_id": op_id, "phase": "answer", "seq": 2, "ref": 1, "method": "slow.upstream", "params": {"answer": "y"}}),
     )
     .await;
     let terminal = recv_matching(&mut ws, |frame| frame["kind"] == "op").await;
     assert_eq!(terminal["phase"], "error");
     assert_eq!(terminal["op_id"], op_id);
+    assert_eq!(
+        terminal["seq"], 1,
+        "the terminal frame carries the real seq"
+    );
     assert_eq!(terminal["error"]["code"], -32056);
     assert_eq!(terminal["error"]["data"]["reason"], "phase_violation");
-    assert!(!pending.contains(&op_id), "a terminal frame retires the op");
+    assert_eq!(terminal["error"]["data"]["detail"], "no_outstanding_ask");
+
+    // The terminal frame does not delete the op: `op.status` stays
+    // authoritative until the window closes.
+    let status = call_kind(&mut ws, ID3, "op.status", json!({"op_id": op_id})).await;
+    assert_eq!(status["result"]["status"], "failed", "{status}");
+    assert_eq!(status["result"]["error"]["code"], -32056);
+    assert_eq!(status["result"]["attached"], false);
+    assert_eq!(status["result"]["next_seq"], 2);
+    assert!(pending.contains(&op_id), "a settled op stays queryable");
 }
 
 #[tokio::test]
@@ -729,13 +764,14 @@ async fn an_op_acceptance_reply_completes_a_reverse_call() {
 #[tokio::test]
 async fn an_expired_acceptance_retires_itself() {
     let pending = PendingOps::default();
-    let fresh = AcceptedOp {
-        op_id: OP_ID.to_string(),
-        method: "slow.upstream".into(),
-        connection_id: 1,
-        expires_in: 1800,
-        expires_at_ms: i64::MAX,
-    };
+    let fresh = AcceptedOp::new(
+        OP_ID,
+        "slow.upstream",
+        1,
+        plana_rpc_server::Principal::anonymous(),
+        1800,
+        i64::MAX,
+    );
     let mut stale = fresh.clone();
     stale.op_id = STALE_OP_ID.to_string();
     stale.expires_at_ms = 0;

@@ -19,17 +19,19 @@ use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 
 use plana::jsonrpc::deferred::{
-    DeferredOpCreated, OpsCancelParams, OpsResultParams, OPS_CANCEL_METHOD, OPS_RESULT_METHOD,
+    DeferredOpCreated, DeferredOpOutcome, OpsCancelParams, OpsResultParams, OPS_CANCEL_METHOD,
+    OPS_RESULT_METHOD,
 };
 use plana::jsonrpc::wire::{Frame, FrameError, FrameId, FrameReason, WireKind, WireMode};
 use plana::jsonrpc::{Id, JsonRpcError, JsonRpcResponse};
 
-use crate::auth::{AuthContext, ConnectionAuthFn, RequestGuardFn};
+use crate::auth::{AuthContext, ConnectionAuthFn, Principal, PrincipalFn, RequestGuardFn};
 use crate::config::RpcServerConfig;
 use crate::connection::{self, encode_reply, OutReply, OutboundHandle};
 use crate::deferred::{DeferredOps, DeferredOpsError, OpHandle};
 use crate::wire::{
-    AcceptedOp, Counter, DeferralCell, Features, PendingOps, WireMetrics, NEGOTIATE_METHOD,
+    Counter, DeferralCell, Features, OpLookup, OpOwner, PendingOps, WireMetrics, NEGOTIATE_METHOD,
+    OP_ATTACH_METHOD, OP_CANCEL_METHOD, OP_DETACH_METHOD, OP_STATUS_METHOD,
 };
 
 /// Extension error codes of the service profile (beyond JSON-RPC standard
@@ -44,19 +46,33 @@ pub mod ext_error_codes {
     /// request that stalls **without** deferring keeps `-32603` +
     /// `data.stalled = true`.
     pub const DISPATCH_STALLED: i64 = -32051;
-    /// An op frame does not match the op channel state (an answer that names
-    /// no outstanding ask).
-    ///
-    /// TODO(P0b2): fold this into `plana::jsonrpc::error_codes` once the op
-    /// registry owns the phase state machine; the constant lives here for now
-    /// so the wire crate keeps its published error set unchanged.
-    pub const PHASE_VIOLATION: i64 = -32056;
+}
+
+/// Everything a service needs to route one accepted client `event` frame.
+///
+/// The hook runs on the connection's read loop, so it must not block. The
+/// identity is carried explicitly (not inferred from the payload) because a
+/// fan-out hub has to know **who** published and **where** to answer: the
+/// event hub slice consumes this shape directly.
+#[derive(Clone, Copy)]
+pub struct ClientEvent<'a> {
+    /// The event method.
+    pub method: &'a str,
+    /// The event payload (`null` when absent).
+    pub params: &'a Value,
+    /// The server-assigned connection id (never 0: 0 is the HTTP transport,
+    /// which has no event lane).
+    pub connection_id: u64,
+    /// The principal the connection authenticated as.
+    pub principal: &'a Principal,
+    /// The push-lane handle bound to the publishing connection, so the hook
+    /// can answer or fan out on the publisher's own lane.
+    pub outbound: &'a OutboundHandle,
 }
 
 /// Hook invoked for every accepted client `event` frame (a peer that declared
-/// the `client-events` feature). Runs on the connection's read loop, so it
-/// must not block; the broadcast hub slice consumes it.
-pub type ClientEventFn = Arc<dyn Fn(&str, &Value) + Send + Sync>;
+/// the `client-events` feature).
+pub type ClientEventFn = Arc<dyn Fn(ClientEvent<'_>) + Send + Sync>;
 
 /// Full-context handler signature. Handlers receive the method name, the
 /// request params, the connection's auth context, and a notification handle
@@ -80,12 +96,20 @@ pub struct RpcRequestCtx {
     /// The server-global deferred-operation registry. Use
     /// [`RpcRequestCtx::defer`] (or [`RpcRequestCtx::begin_deferred`]) when
     /// this method's upstream can outlive the dispatch stall limit; collect
-    /// paths are served by the built-in `ops.result` / `ops.cancel` methods.
+    /// paths are served by the built-in `op.status` / `op.cancel` methods
+    /// (`ops.result` / `ops.cancel` remain the legacy aliases).
     pub deferred: DeferredOps,
     /// Records the op acceptance this dispatch produced, so the reply carries
     /// the op handle (and a stalled-after-deferring dispatch can still tell
     /// the caller what to collect).
     pub(crate) acceptance: DeferralCell,
+    /// The authoritative op registry (`op.status` / `op.cancel` / `op.attach`
+    /// / `op.detach`, and the phase/seq bookkeeping of inbound op frames).
+    pub(crate) ops: PendingOps,
+    /// The principal this connection (or HTTP request) authenticated as.
+    pub(crate) principal: Principal,
+    /// The server-assigned connection id; 0 on the HTTP POST transport.
+    pub(crate) connection_id: u64,
 }
 
 impl RpcRequestCtx {
@@ -100,6 +124,21 @@ impl RpcRequestCtx {
         self.outbound.features()
     }
 
+    /// The principal this connection authenticated as.
+    pub fn principal(&self) -> &Principal {
+        &self.principal
+    }
+
+    /// The server-assigned connection id (0 on the HTTP transport).
+    pub fn connection_id(&self) -> u64 {
+        self.connection_id
+    }
+
+    /// The authoritative op registry this connection shares with the server.
+    pub fn op_registry(&self) -> PendingOps {
+        self.ops.clone()
+    }
+
     /// Adopt a deferred operation for this request, bound to this
     /// connection for the best-effort settlement notification.
     ///
@@ -111,7 +150,12 @@ impl RpcRequestCtx {
     /// [`RpcRequestCtx::defer`] when the work is a single future: it enforces
     /// that every started operation is settled.
     pub fn begin_deferred(&self) -> Result<(DeferredOpCreated, OpHandle), DeferredOpsError> {
-        let (created, handle) = self.deferred.begin(&self.method, self.outbound.clone())?;
+        let (created, handle) = self.deferred.begin_with(
+            &self.method,
+            self.outbound.clone(),
+            OpOwner::new(self.principal.clone(), self.connection_id),
+            Some(self.ops.clone()),
+        )?;
         self.acceptance.record(created.clone());
         Ok((created, handle))
     }
@@ -203,6 +247,7 @@ pub struct RpcServerBuilder {
     config: RpcServerConfig,
     auth: Option<ConnectionAuthFn>,
     guard: Option<RequestGuardFn>,
+    principal_of: Option<PrincipalFn>,
     client_events: Option<ClientEventFn>,
     methods: HashMap<String, ServerHandlerFn>,
 }
@@ -219,6 +264,7 @@ impl RpcServerBuilder {
             config: RpcServerConfig::default(),
             auth: None,
             guard: None,
+            principal_of: None,
             client_events: None,
             methods: HashMap::new(),
         }
@@ -268,6 +314,24 @@ impl RpcServerBuilder {
         self
     }
 
+    /// Extract the authenticated principal from the connection's auth context.
+    ///
+    /// Ownership of an op is the principal, not the connection id: a client
+    /// that reconnects and authenticates as the same subject may `op.attach`
+    /// to its own operations. Without this hook every connection carries
+    /// [`Principal::ANONYMOUS`] (the pre-registry behaviour: any client of the
+    /// server may act on an op id it knows).
+    ///
+    /// The hook runs once per connection (and once per HTTP POST request), not
+    /// on the dispatch path.
+    pub fn principal<F>(mut self, extract: F) -> Self
+    where
+        F: Fn(&AuthContext) -> Option<Principal> + Send + Sync + 'static,
+    {
+        self.principal_of = Some(Arc::new(extract));
+        self
+    }
+
     /// Observe accepted client `event` frames (see [`ClientEventFn`]).
     ///
     /// Only peers that negotiated the `client-events` feature reach the hook;
@@ -275,7 +339,7 @@ impl RpcServerBuilder {
     /// pre-wire behaviour (dropped, heartbeat acked).
     pub fn on_client_event<F>(mut self, hook: F) -> Self
     where
-        F: Fn(&str, &Value) + Send + Sync + 'static,
+        F: Fn(ClientEvent<'_>) + Send + Sync + 'static,
     {
         self.client_events = Some(Arc::new(hook));
         self
@@ -310,6 +374,11 @@ impl RpcServerBuilder {
     pub fn build(self) -> RpcServer {
         let max = self.config.max_connections.max(1);
         let deferred = DeferredOps::new(self.config.deferred_ops.clone());
+        // The op registry shares the deferred registry's retention bound as
+        // the deferred registry NORMALIZED it (max_retained is raised to at
+        // least max_pending): reading the raw value here could leave the op
+        // registry smaller than the deferred one and evict live ops.
+        let max_op_entries = deferred.config().max_retained;
         let mut methods = self.methods;
         // Built-in collection surface: every server speaks it, so no service
         // hand-rolls its own collection method (a service may still override
@@ -320,15 +389,32 @@ impl RpcServerBuilder {
         methods
             .entry(OPS_CANCEL_METHOD.to_string())
             .or_insert_with(|| -> ServerHandlerFn { Arc::new(ops_cancel_handler) });
+        // The authoritative op surface. `ops.result` / `ops.cancel` stay as the
+        // legacy aliases of `op.status` (collection shape) and `op.cancel`.
+        methods
+            .entry(OP_STATUS_METHOD.to_string())
+            .or_insert_with(|| -> ServerHandlerFn { Arc::new(op_status_handler) });
+        methods
+            .entry(OP_CANCEL_METHOD.to_string())
+            .or_insert_with(|| -> ServerHandlerFn { Arc::new(ops_cancel_handler) });
+        methods
+            .entry(OP_ATTACH_METHOD.to_string())
+            .or_insert_with(|| -> ServerHandlerFn { Arc::new(op_attach_handler) });
+        methods
+            .entry(OP_DETACH_METHOD.to_string())
+            .or_insert_with(|| -> ServerHandlerFn { Arc::new(op_detach_handler) });
         RpcServer {
             methods: Arc::new(methods),
             auth: self.auth,
             guard: self.guard,
+            principal_of: self.principal_of,
             config: self.config,
             deferred,
             conn_permits: Arc::new(Semaphore::new(max)),
             wire_metrics: WireMetrics::default(),
-            pending_ops: PendingOps::default(),
+            // The op registry shares the deferred registry's retention bound,
+            // so one number governs how many ops either table may hold.
+            pending_ops: PendingOps::with_max_entries(max_op_entries),
             client_events: self.client_events,
             // 0 is reserved for the HTTP transport, which has no connection
             // state; a socket connection therefore never shares its id.
@@ -343,29 +429,151 @@ fn parse_ops_params<T: serde::de::DeserializeOwned>(params: &Value) -> Result<T,
         .map_err(|e| JsonRpcError::invalid_params(&format!("ops params: {e}")))
 }
 
-/// `ops.result {op_id}` — collect a deferred outcome (non-destructively: the
-/// entry stays collectable until its window elapses, or until the retention
-/// cap evicts it — the id then answers `-32052`).
+/// Resolve one op id through the **authoritative** registry first, then read
+/// its outcome.
+///
+/// The registry check is what makes `op.status` authoritative: an id the
+/// server did not issue, or one owned by another principal, answers `-32052`
+/// even if a stale outcome happens to be retained. A window that closed
+/// between the two tables retires the acceptance and answers `-32053`.
+fn resolve_op(
+    ctx: &RpcRequestCtx,
+    params: &OpsResultParams,
+) -> Result<(OpLookup, DeferredOpOutcome), JsonRpcError> {
+    let lookup = ctx
+        .ops
+        .lookup(params.op_id.as_str(), ctx.principal())
+        .map_err(JsonRpcError::from)?;
+    match ctx.deferred.status(&params.op_id) {
+        Ok(outcome) => Ok((lookup, outcome)),
+        Err(error) => {
+            let wire: JsonRpcError = error.into();
+            if wire.code == plana::jsonrpc::error_codes::OPS_UNKNOWN
+                || wire.code == plana::jsonrpc::error_codes::OPS_EXPIRED
+            {
+                ctx.ops.remove(params.op_id.as_str());
+            }
+            Err(wire)
+        }
+    }
+}
+
+/// The `op.status` answer: the outcome plus the channel bookkeeping a client
+/// needs to decide what to send next (whether it is attached, which asks are
+/// outstanding, the seq its next server frame will carry).
+fn op_status_value(lookup: &OpLookup, outcome: &DeferredOpOutcome) -> Result<Value, JsonRpcError> {
+    let mut value = serde_json::to_value(outcome)
+        .map_err(|e| JsonRpcError::internal_error(&format!("op status: {e}")))?;
+    let Value::Object(object) = &mut value else {
+        return Err(JsonRpcError::internal_error(
+            "op status: outcome is not an object",
+        ));
+    };
+    object.insert("attached".into(), json!(lookup.state.attached));
+    object.insert("pending_asks".into(), json!(lookup.state.outstanding_asks));
+    object.insert("next_seq".into(), json!(lookup.state.next_seq));
+    object.insert("input_bytes".into(), json!(lookup.state.input_bytes));
+    Ok(value)
+}
+
+/// `ops.result {op_id}` — legacy collection alias: the outcome shape only
+/// (`op.status` adds the channel bookkeeping). Non-destructive: the entry
+/// stays collectable until its window elapses, or until the retention cap
+/// evicts it — the id then answers `-32052`.
 fn ops_result_handler(
     ctx: RpcRequestCtx,
 ) -> Pin<Box<dyn Future<Output = Result<Value, JsonRpcError>> + Send>> {
     Box::pin(async move {
         let params: OpsResultParams = parse_ops_params(&ctx.params)?;
-        let outcome = ctx.deferred.status(&params.op_id)?;
+        let (_, outcome) = resolve_op(&ctx, &params)?;
         serde_json::to_value(outcome)
             .map_err(|e| JsonRpcError::internal_error(&format!("deferred outcome: {e}")))
     })
 }
 
-/// `ops.cancel {op_id}` — record a best-effort cancellation request.
+/// `op.status {op_id}` — the authoritative status answer.
+fn op_status_handler(
+    ctx: RpcRequestCtx,
+) -> Pin<Box<dyn Future<Output = Result<Value, JsonRpcError>> + Send>> {
+    Box::pin(async move {
+        let params: OpsResultParams = parse_ops_params(&ctx.params)?;
+        let (lookup, outcome) = resolve_op(&ctx, &params)?;
+        op_status_value(&lookup, &outcome)
+    })
+}
+
+/// `op.cancel {op_id}` — record a best-effort cancellation request. `ops.cancel`
+/// is the legacy alias and answers the same shape.
 fn ops_cancel_handler(
     ctx: RpcRequestCtx,
 ) -> Pin<Box<dyn Future<Output = Result<Value, JsonRpcError>> + Send>> {
     Box::pin(async move {
         let params: OpsCancelParams = parse_ops_params(&ctx.params)?;
+        ctx.ops
+            .lookup(params.op_id.as_str(), ctx.principal())
+            .map_err(JsonRpcError::from)?;
         let result = ctx.deferred.cancel(&params.op_id)?;
         serde_json::to_value(result)
             .map_err(|e| JsonRpcError::internal_error(&format!("deferred cancel: {e}")))
+    })
+}
+
+/// `op.attach {op_id}` — bind this connection to an op it owns (same
+/// principal), which is how a reconnected client resumes receiving its frames.
+///
+/// The HTTP transport has no push lane, so it is refused there.
+fn op_attach_handler(
+    ctx: RpcRequestCtx,
+) -> Pin<Box<dyn Future<Output = Result<Value, JsonRpcError>> + Send>> {
+    Box::pin(async move {
+        if ctx.connection_id == 0 {
+            return Err(JsonRpcError::invalid_request()
+                .with_data(json!({ "reason": "transport_unsupported" })));
+        }
+        let params: OpsResultParams = parse_ops_params(&ctx.params)?;
+        let lookup = ctx
+            .ops
+            .attach(
+                params.op_id.as_str(),
+                ctx.principal(),
+                ctx.connection_id,
+                ctx.outbound.clone(),
+            )
+            .map_err(JsonRpcError::from)?;
+        if let Err(error) = ctx.deferred.rebind(&params.op_id, ctx.outbound.clone()) {
+            if !matches!(error, DeferredOpsError::Unknown) {
+                return Err(error.into());
+            }
+        }
+        let outcome = ctx.deferred.status(&params.op_id)?;
+        op_status_value(&lookup, &outcome)
+    })
+}
+
+/// `op.detach {op_id}` — release this connection from the op. The worker keeps
+/// running and the outcome stays collectable through `op.status` / `ops.result`.
+fn op_detach_handler(
+    ctx: RpcRequestCtx,
+) -> Pin<Box<dyn Future<Output = Result<Value, JsonRpcError>> + Send>> {
+    Box::pin(async move {
+        // The HTTP transport has no attachment of its own: a detach from it
+        // could only unbind another connection's live channel.
+        if ctx.connection_id == 0 {
+            return Err(JsonRpcError::invalid_request()
+                .with_data(json!({ "reason": "transport_unsupported" })));
+        }
+        let params: OpsResultParams = parse_ops_params(&ctx.params)?;
+        let lookup = ctx
+            .ops
+            .detach(params.op_id.as_str(), ctx.principal())
+            .map_err(JsonRpcError::from)?;
+        if let Err(error) = ctx.deferred.rebind(&params.op_id, OutboundHandle::closed()) {
+            if !matches!(error, DeferredOpsError::Unknown) {
+                return Err(error.into());
+            }
+        }
+        let outcome = ctx.deferred.status(&params.op_id)?;
+        op_status_value(&lookup, &outcome)
     })
 }
 
@@ -375,6 +583,7 @@ pub struct RpcServer {
     pub(crate) methods: Arc<HashMap<String, ServerHandlerFn>>,
     pub(crate) auth: Option<ConnectionAuthFn>,
     pub(crate) guard: Option<RequestGuardFn>,
+    pub(crate) principal_of: Option<PrincipalFn>,
     pub(crate) config: RpcServerConfig,
     /// Server-global: shared by every connection, which is what lets a
     /// client collect an outcome from a different connection than the one
@@ -409,6 +618,18 @@ impl RpcServer {
     /// instrumentation.
     pub fn pending_ops(&self) -> PendingOps {
         self.pending_ops.clone()
+    }
+
+    /// The principal a freshly authenticated connection carries.
+    ///
+    /// A configured hook wins; `None` (or no hook at all) falls back to
+    /// [`Principal::anonymous`], which keeps the pre-registry behaviour where
+    /// every client of one server shares the op namespace.
+    pub(crate) fn principal_for(&self, auth: &AuthContext) -> Principal {
+        self.principal_of
+            .as_ref()
+            .and_then(|extract| extract(auth))
+            .unwrap_or_else(Principal::anonymous)
     }
 
     /// Mint the next connection id (monotonic; used by the op ownership rule).
@@ -540,7 +761,8 @@ async fn post_endpoint(
         None => Arc::new(()),
     };
 
-    let reply = dispatch_http(&server, conn_auth, &method, params, id).await;
+    let principal = server.principal_for(&conn_auth);
+    let reply = dispatch_http(&server, conn_auth, principal, &method, params, id).await;
     // Mirror the inbound dialect: a legacy request gets a legacy response (the
     // only shape an old HTTP client can read), a kind call gets a kind reply.
     // `strict` always answers kind; it never parsed a legacy frame anyway.
@@ -569,6 +791,7 @@ fn unsupported_transport() -> Response {
 async fn dispatch_http(
     server: &Arc<RpcServer>,
     conn_auth: AuthContext,
+    principal: Principal,
     method: &str,
     params: Value,
     id: FrameId,
@@ -594,13 +817,19 @@ async fn dispatch_http(
         // here, and vice versa.
         deferred: server.deferred.clone(),
         acceptance: acceptance.clone(),
+        // The HTTP transport has no push lane and no connection id: an op
+        // begun here is collectable through `op.status`, but nothing can be
+        // pushed to it and `op.attach` is refused.
+        ops: server.pending_ops(),
+        principal,
+        connection_id: 0,
     };
 
     match tokio::time::timeout(server.config.dispatch_stall_limit, handler(ctx)).await {
         Ok(Ok(result)) => match acceptance.take() {
             // HTTP has no connection state: the acceptance is owned by
             // connection id 0, and the client collects with `ops.result`.
-            Some(created) => op_acceptance_reply(server, 0, id, method, created),
+            Some(created) => op_acceptance_reply(server, id, created),
             None => OutReply::Result(id, result),
         },
         Ok(Err(err)) => {
@@ -608,7 +837,7 @@ async fn dispatch_http(
             OutReply::Error(id, err)
         }
         Err(_) => match acceptance.take() {
-            Some(created) => deferred_stalled_reply(server, 0, id, method, created),
+            Some(created) => deferred_stalled_reply(server, id, created),
             None => stalled_reply(server, id),
         },
     }
@@ -626,34 +855,28 @@ fn expires_at_ms(expires_in: u64) -> i64 {
     i64::try_from(now_ms.saturating_add(window_ms)).unwrap_or(i64::MAX)
 }
 
-/// Record one op acceptance and return the absolute expiry to advertise.
-fn record_acceptance(
-    server: &RpcServer,
-    connection_id: u64,
-    method: &str,
-    created: &DeferredOpCreated,
-) -> i64 {
-    let expires_at_ms = expires_at_ms(created.expires_in);
-    server.pending_ops().record(AcceptedOp {
-        op_id: created.op_id.as_str().to_string(),
-        method: method.to_string(),
-        connection_id,
-        expires_in: created.expires_in,
-        expires_at_ms,
-    });
-    expires_at_ms
+/// The absolute expiry recorded for one acceptance.
+///
+/// Recording happens at `begin` time (`RpcRequestCtx::begin_deferred`), not
+/// here: a worker can settle immediately, and a reply built later must not be
+/// the thing that makes an op exist. The fallback covers an acceptance begun
+/// outside the dispatch path, whose entry this reply was never told about.
+fn accepted_expiry(server: &RpcServer, created: &DeferredOpCreated) -> i64 {
+    server
+        .pending_ops()
+        .get(created.op_id.as_str())
+        .map(|accepted| accepted.expires_at_ms)
+        .unwrap_or_else(|| expires_at_ms(created.expires_in))
 }
 
 /// The reply for a call whose handler deferred: the op handle plus its window,
-/// never a result (the outcome arrives through `ops.result` / the op channel).
+/// never a result (the outcome arrives through `op.status` / the op channel).
 pub(crate) fn op_acceptance_reply(
     server: &RpcServer,
-    connection_id: u64,
     id: FrameId,
-    method: &str,
     created: DeferredOpCreated,
 ) -> OutReply {
-    let expires_at_ms = record_acceptance(server, connection_id, method, &created);
+    let expires_at_ms = accepted_expiry(server, &created);
     OutReply::OpAccept {
         id,
         op_id: created.op_id.as_str().to_string(),
@@ -666,12 +889,10 @@ pub(crate) fn op_acceptance_reply(
 /// stall limit: `-32051` plus the op handle the caller can still collect.
 pub(crate) fn deferred_stalled_reply(
     server: &RpcServer,
-    connection_id: u64,
     id: FrameId,
-    method: &str,
     created: DeferredOpCreated,
 ) -> OutReply {
-    let expires_at_ms = record_acceptance(server, connection_id, method, &created);
+    let expires_at_ms = accepted_expiry(server, &created);
     let error = JsonRpcError::new(
         ext_error_codes::DISPATCH_STALLED,
         "dispatch stalled after the request deferred",
@@ -717,17 +938,16 @@ mod tests {
     #[test]
     fn acceptance_records_the_op_with_its_owner_and_window() {
         let server = RpcServer::builder().build();
-        let created = DeferredOpCreated {
-            op_id: plana::jsonrpc::deferred::DeferredOpRef::new_random(),
-            expires_in: 1800,
-        };
-        let reply = op_acceptance_reply(
-            &server,
-            3,
-            FrameId::Number(1),
-            "slow.upstream",
-            created.clone(),
-        );
+        let (created, _handle) = server
+            .deferred
+            .begin_with(
+                "slow.upstream",
+                OutboundHandle::closed(),
+                OpOwner::new(Principal::new("user-a"), 3),
+                Some(server.pending_ops()),
+            )
+            .expect("the registry has room");
+        let reply = op_acceptance_reply(&server, FrameId::Number(1), created.clone());
         let out = match reply {
             OutReply::OpAccept {
                 op_id,
@@ -743,10 +963,11 @@ mod tests {
         let accepted = server
             .pending_ops()
             .get(created.op_id.as_str())
-            .expect("recorded");
+            .expect("recorded at begin");
         assert_eq!(accepted.connection_id, 3);
         assert_eq!(accepted.method, "slow.upstream");
         assert_eq!(accepted.expires_in, 1800);
+        assert_eq!(accepted.principal, Principal::new("user-a"));
     }
 
     #[test]
@@ -757,11 +978,16 @@ mod tests {
                 ..RpcServerConfig::default()
             })
             .build();
-        let created = DeferredOpCreated {
-            op_id: plana::jsonrpc::deferred::DeferredOpRef::new_random(),
-            expires_in: 60,
-        };
-        let reply = deferred_stalled_reply(&server, 1, FrameId::Number(2), "slow", created.clone());
+        let (created, _handle) = server
+            .deferred
+            .begin_with(
+                "slow",
+                OutboundHandle::closed(),
+                OpOwner::new(Principal::anonymous(), 1),
+                Some(server.pending_ops()),
+            )
+            .expect("the registry has room");
+        let reply = deferred_stalled_reply(&server, FrameId::Number(2), created.clone());
         match reply {
             OutReply::Error(_id, error) => {
                 assert_eq!(error.code, ext_error_codes::DISPATCH_STALLED);
@@ -792,8 +1018,8 @@ mod tests {
     }
 
     #[test]
-    fn phase_violation_code_is_pinned() {
-        assert_eq!(ext_error_codes::PHASE_VIOLATION, -32056);
+    fn phase_violation_code_lives_in_the_wire_crate() {
+        assert_eq!(plana::jsonrpc::error_codes::PHASE_VIOLATION, -32056);
         assert_eq!(ext_error_codes::DISPATCH_STALLED, -32051);
         assert_eq!(ext_error_codes::SERVICE_BUSY, -32050);
     }
