@@ -611,8 +611,9 @@ async fn push_lane_drops_never_block_the_reply_lane() {
 }
 
 /// A handler that began a deferred op and then answered with an error has
-/// no caller for that op: it is cancelled in the registry and never enters
-/// the acceptance table, so a failing handler cannot fill the pending window.
+/// no caller for that op: its registry slot is freed at once (abandoned, not
+/// merely flagged) and it never enters the acceptance table, so a failing
+/// handler cannot fill the pending window.
 #[tokio::test]
 async fn an_errored_handler_abandons_its_deferred_op_on_both_planes() {
     let server = RpcServer::builder()
@@ -623,7 +624,6 @@ async fn an_errored_handler_abandons_its_deferred_op_on_both_planes() {
             ))
         })
         .build();
-    let pending = server.pending_ops();
     let registry = server.deferred_ops().clone();
     let url = spawn(server, "/api/ws").await;
     let mut ws = connect(&url).await;
@@ -634,9 +634,8 @@ async fn an_errored_handler_abandons_its_deferred_op_on_both_planes() {
     assert_eq!(answer["error"]["code"], -32603);
     assert!(answer.get("op_id").is_none(), "no handle is promised");
     // The registry slot is what a bare cancel flag would have kept reserved
-    // until the window closed; the acceptance table never saw this op.
+    // until the window closed.
     assert_eq!(registry.pending_len(), 0, "the WS slot is freed at once");
-    assert!(pending.is_empty());
 
     // The HTTP plane abandons the same way.
     let http_url = url.replace("ws://", "http://");

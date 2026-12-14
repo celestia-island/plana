@@ -130,9 +130,9 @@ impl PendingReplies {
 }
 
 /// A handler that began a deferred op and then answered with an error has
-/// no caller for that op: cancel it in the registry and retire it from the
-/// acceptance table, so a failing handler cannot fill the pending window
-/// with work nobody will collect.
+/// no caller for that op: abandon it in the registry (the slot is freed, not
+/// flagged) and retire it from the acceptance table, so a failing handler
+/// cannot fill the pending window with work nobody will collect.
 pub(crate) fn abandon_acceptance(server: &RpcServer, acceptance: &DeferralCell) {
     if let Some(created) = acceptance.take() {
         // Free the registry slot now; a mere cancel flag would keep the
