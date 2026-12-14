@@ -828,6 +828,87 @@ async fn a_refused_dispatch_leaves_no_deferred_entry() {
     );
     assert_eq!(deferred.pending_len(), pending);
 }
+/// A reservation is a claim on a slot: an instrumentation record that
+/// arrives while a dispatch holds one is dropped rather than taking the
+/// promised slot and letting the dispatch overshoot the bound.
+#[test]
+fn a_record_cannot_occupy_a_promised_slot() {
+    let ops = plana_rpc_server::PendingOps::with_max_entries(2);
+    let live = || {
+        plana_rpc_server::AcceptedOp::new(
+            plana::jsonrpc::deferred::DeferredOpRef::new_random()
+                .as_str()
+                .to_string(),
+            "m".to_string(),
+            1,
+            Principal::anonymous(),
+            1800,
+            i64::MAX,
+        )
+    };
+    ops.record(live());
+    assert_eq!(ops.len(), 1, "the first record takes the free slot");
+    assert!(
+        ops.reserve(),
+        "the remaining slot is promised to a dispatch"
+    );
+    ops.record(live());
+    assert_eq!(ops.len(), 1, "the record is dropped, not the promise");
+    assert!(ops.register(live(), None, 1024), "the dispatch still lands");
+    assert_eq!(ops.len(), 2, "the bound holds");
+    assert!(!ops.reserve(), "and nothing is left to promise");
+}
+
+/// A dispatch refused for want of a registry slot must not collect a victim
+/// on its way out: retention eviction runs only once the registry admitted
+/// the op, so a refused dispatch leaves settled results collectable.
+#[tokio::test]
+async fn a_refused_dispatch_keeps_the_settled_results() {
+    let registry = plana_rpc_server::PendingOps::with_max_entries(1);
+    let live = plana_rpc_server::AcceptedOp::new(
+        plana::jsonrpc::deferred::DeferredOpRef::new_random()
+            .as_str()
+            .to_string(),
+        "m".to_string(),
+        1,
+        Principal::anonymous(),
+        1800,
+        i64::MAX,
+    );
+    assert!(registry.register(live, None, 1024), "the registry is full");
+
+    let config = plana_rpc_server::DeferredOpsConfig {
+        max_pending: 1,
+        max_retained: 1,
+        ..Default::default()
+    };
+    let deferred = plana_rpc_server::DeferredOps::new(config);
+    let (created, handle) = deferred
+        .begin("m", plana_rpc_server::OutboundHandle::closed())
+        .expect("the first op fits");
+    handle
+        .complete(json!({"kept": true}))
+        .await
+        .expect("settled");
+    assert!(
+        deferred.status(&created.op_id).is_ok(),
+        "the result is collectable before the refused dispatch"
+    );
+
+    assert!(matches!(
+        deferred.begin_with(
+            "m",
+            plana_rpc_server::OutboundHandle::closed(),
+            plana_rpc_server::OpOwner::new(Principal::anonymous(), 1),
+            Some(registry),
+        ),
+        Err(plana_rpc_server::DeferredOpsError::OpRegistryFull { max_entries: 1 })
+    ));
+    assert!(
+        deferred.status(&created.op_id).is_ok(),
+        "a refused dispatch leaves the settled result alone"
+    );
+}
 /// A server with the principal hook plus one extra deferring method.
 fn principal_server_with(
     handler: impl Fn(

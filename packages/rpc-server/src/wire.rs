@@ -678,7 +678,11 @@ impl PendingOps {
         let now = now_ms();
         let mut table = self.table.lock().unwrap();
         table.retain(|_, entry| now < entry.accepted.expires_at_ms);
-        if evict_for_capacity(&mut table, self.max_entries.saturating_sub(1)) {
+        // A slot promised to an in-flight dispatch is not free: the record
+        // is dropped rather than taking it and letting the dispatch overshoot
+        // the bound when it consumes its reservation.
+        let reserved = self.reserved.load(Ordering::Relaxed);
+        if evict_for_capacity(&mut table, self.max_entries.saturating_sub(1 + reserved)) {
             insert_entry(
                 &mut table,
                 accepted,
@@ -713,8 +717,13 @@ impl PendingOps {
             .reserved
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
             .is_ok();
-        if !reserved && !evict_for_capacity(&mut table, self.max_entries.saturating_sub(1)) {
-            return false;
+        if !reserved {
+            // No reservation: judge on the slots that are really free, so a
+            // dispatch holding a promise is never squeezed out of the bound.
+            let promised = self.reserved.load(Ordering::Relaxed);
+            if !evict_for_capacity(&mut table, self.max_entries.saturating_sub(1 + promised)) {
+                return false;
+            }
         }
         insert_entry(&mut table, accepted, owner, max_input_bytes);
         true
@@ -742,7 +751,12 @@ impl PendingOps {
             return false;
         }
         self.reserved
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                // The bound is re-checked inside the CAS: the `load` above is
+                // a snapshot, and two concurrent reservations could otherwise
+                // both pass it.
+                (n < self.max_entries).then(|| n + 1)
+            })
             .is_ok()
     }
 

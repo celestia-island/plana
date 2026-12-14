@@ -547,15 +547,11 @@ impl DeferredOps {
                     max_pending: self.inner.config.max_pending,
                 });
             }
-            evict_for_retention(
-                &mut state,
-                &self.inner.pending,
-                self.inner.config.max_retained,
-            );
             // The op registry is bounded separately and never evicts a
             // live op, so a full registry must refuse here, before the
-            // deferred entry exists, rather than hand out an id whose
-            // channel could not be opened.
+            // deferred entry exists and before retention drops a settled
+            // result: a refused dispatch must leave the table untouched,
+            // not collect a victim on its way to being turned away.
             if let Some(registry) = &registry {
                 if !registry.reserve() {
                     return Err(DeferredOpsError::OpRegistryFull {
@@ -563,6 +559,11 @@ impl DeferredOps {
                     });
                 }
             }
+            evict_for_retention(
+                &mut state,
+                &self.inner.pending,
+                self.inner.config.max_retained,
+            );
             state.insert(
                 &self.inner.pending,
                 op_id.clone(),
