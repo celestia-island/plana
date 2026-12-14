@@ -1095,10 +1095,37 @@ impl Frame {
         })
     }
 
+    /// Whether an op-accepting reply may be shown to a legacy peer: the op
+    /// handle and its validity window must be well formed, and the frame must
+    /// not smuggle a result/error beside the handle. The id is deliberately
+    /// NOT judged here — a legacy peer may carry any id shape.
+    fn op_acceptance_is_projectable(&self) -> bool {
+        let Some(op_id) = self.op_id.as_deref() else {
+            return false;
+        };
+        if !is_uuid_v4_or_v7(op_id) {
+            return false;
+        }
+        let Some(expires_in) = self.expires_in else {
+            return false;
+        };
+        if expires_in == 0 || expires_in > MAX_EXPIRES_IN_SECS {
+            return false;
+        }
+        if self
+            .expires_at
+            .is_some_and(|at| at <= 0 || at as u64 > MAX_JS_SAFE_INTEGER)
+        {
+            return false;
+        }
+        self.result.is_none() && self.error.is_none()
+    }
+
     /// Project to a legacy response, choosing the op-acceptance form when the
-    /// frame is an op acceptance. None when no legacy shape exists.
+    /// frame is an op acceptance. None when no legacy shape exists or the
+    /// op acceptance is not one a legacy peer should act on.
     pub fn to_legacy_projection(&self) -> Option<JsonRpcResponse> {
-        if self.op_id.is_some() && self.validate().is_err() {
+        if self.op_id.is_some() && !self.op_acceptance_is_projectable() {
             return None;
         }
         self.to_legacy_op_accept()
@@ -1861,6 +1888,10 @@ mod tests {
         let reply_op = json!({"jsonrpc":"2.0","kind":"reply","id":id,"op_id":op,"expires_in":1800});
         let progress =
             json!({"jsonrpc":"2.0","kind":"op","op_id":op,"phase":"progress","seq":1,"method":"m"});
+        let input =
+            json!({"jsonrpc":"2.0","kind":"op","op_id":op,"phase":"input","seq":1,"method":"m"});
+        let ask =
+            json!({"jsonrpc":"2.0","kind":"op","op_id":op,"phase":"ask","seq":1,"method":"m"});
         let answer = json!({"jsonrpc":"2.0","kind":"op","op_id":op,"phase":"answer","seq":1,"ref":1,"method":"m"});
         let done =
             json!({"jsonrpc":"2.0","kind":"op","op_id":op,"phase":"done","seq":2,"method":"m"});
@@ -2011,6 +2042,8 @@ mod tests {
                 base(progress.clone(), "expires_at"),
                 FrameReason::ExpiresForbidden,
             ),
+            // progress, input and ask share the no-result/no-error/no-ref arm;
+            // every phase is pinned on the raw-key layer by its own rows.
             (
                 "op progress result",
                 base(progress.clone(), "result"),
@@ -2023,9 +2056,35 @@ mod tests {
             ),
             (
                 "op progress ref",
-                base(progress, "ref"),
+                base(progress.clone(), "ref"),
                 FrameReason::RefForbidden,
             ),
+            (
+                "op input result",
+                base(input.clone(), "result"),
+                FrameReason::ResultForbidden,
+            ),
+            (
+                "op input error",
+                base(input.clone(), "error"),
+                FrameReason::ErrorForbidden,
+            ),
+            (
+                "op input ref",
+                base(input.clone(), "ref"),
+                FrameReason::RefForbidden,
+            ),
+            (
+                "op ask result",
+                base(ask.clone(), "result"),
+                FrameReason::ResultForbidden,
+            ),
+            (
+                "op ask error",
+                base(ask.clone(), "error"),
+                FrameReason::ErrorForbidden,
+            ),
+            ("op ask ref", base(ask, "ref"), FrameReason::RefForbidden),
             (
                 "op answer result",
                 base(answer.clone(), "result"),
@@ -2178,8 +2237,39 @@ mod tests {
         let mut with_result = Frame::reply_op(&id, op.clone(), 1800, None);
         with_result.result = Some(json!({}));
         assert!(with_result.to_legacy_projection().is_none());
-        let zero = Frame::reply_op(&id, op, 0, None);
-        assert!(zero.to_legacy_projection().is_none());
+        let mut with_error = Frame::reply_op(&id, op.clone(), 1800, None);
+        with_error.error = Some(JsonRpcError::internal_error("x"));
+        assert!(with_error.to_legacy_projection().is_none());
+        assert!(Frame::reply_op(&id, op.clone(), 0, None)
+            .to_legacy_projection()
+            .is_none());
+        assert!(Frame::reply_op(&id, op.clone(), 1800, Some(0))
+            .to_legacy_projection()
+            .is_none());
+        let mut bad_handle = Frame::reply_op(&id, op.clone(), 1800, None);
+        bad_handle.op_id = Some("not-a-uuid".into());
+        assert!(bad_handle.to_legacy_projection().is_none());
+    }
+
+    #[test]
+    fn legacy_id_shapes_still_project_a_valid_op_acceptance() {
+        let op = Uuid::new_v4().to_string();
+        // The projection guard judges the op acceptance, never the id shape:
+        // a legacy peer may carry a numeric, string or null id.
+        let numeric = Frame::reply_op_with_id(FrameId::Number(42), &op, 1800, None);
+        let projected = numeric.to_legacy_projection().expect("numeric id projects");
+        assert_eq!(projected.id, Id::Number(42));
+        assert_eq!(projected.result.expect("result")["op_id"], json!(op));
+        let text = Frame::reply_op_with_id(
+            FrameId::String("legacy-correlation".into()),
+            &op,
+            1800,
+            None,
+        );
+        assert_eq!(
+            text.to_legacy_projection().expect("string id projects").id,
+            Id::String("legacy-correlation".into())
+        );
     }
 
     #[test]
