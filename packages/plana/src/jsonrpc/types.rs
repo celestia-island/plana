@@ -101,6 +101,11 @@ pub mod error_codes {
     /// A worker observed an `ops.cancel` request and abandoned the
     /// operation; used as the deferred outcome's own error code.
     pub const OPS_CANCELLED: i64 = -32055;
+    /// An `op` frame does not match the op channel state: a phase the sender
+    /// may not originate, a replayed `seq`, an `answer` naming no (or an
+    /// already-consumed) `ask`, or a frame for an op whose channel already
+    /// ended. See [`crate::jsonrpc::wire`] for the phase rules.
+    pub const PHASE_VIOLATION: i64 = -32056;
 }
 
 /// The JSON-RPC 2.0 error object. Also generated into the TypeScript
