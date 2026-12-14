@@ -135,7 +135,9 @@ impl PendingReplies {
 /// with work nobody will collect.
 pub(crate) fn abandon_acceptance(server: &RpcServer, acceptance: &DeferralCell) {
     if let Some(created) = acceptance.take() {
-        let _ = server.deferred.cancel(&created.op_id);
+        // Free the registry slot now; a mere cancel flag would keep the
+        // entry reserved until its window closed.
+        server.deferred.abandon(&created.op_id);
         server.pending_ops().remove(created.op_id.as_str());
     }
 }
@@ -1021,6 +1023,24 @@ mod tests {
     /// A canonical UUIDv7, the only id shape a kind frame accepts.
     fn uuid() -> String {
         "01912345-6789-7abc-8def-0123456789ab".to_string()
+    }
+
+    /// Dropping a reverse-call reply abandons its pairing: the pending
+    /// table forgets it, so a reply that arrives later is unmatched instead
+    /// of being delivered to a channel nobody reads.
+    #[tokio::test]
+    async fn dropping_a_call_reply_abandons_its_pairing() {
+        let caps = ConnectionCaps::default();
+        caps.merge(Features::REVERSE_CALL);
+        let (handle, _control, _reply, _push, metrics) = handle_for(WireMode::Strict, caps);
+        let (call_id, reply) = handle.call("client.pong", None).expect("the call is sent");
+        assert!(handle.declares(Features::REVERSE_CALL));
+        drop(reply);
+        assert!(
+            !handle.complete_reply(&reply_key(&call_id), Ok(json!({"late": true}))),
+            "a dropped pairing must not complete"
+        );
+        assert_eq!(metrics.snapshot().unmatched_replies, 0);
     }
 
     #[tokio::test]

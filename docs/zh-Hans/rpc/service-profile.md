@@ -182,8 +182,9 @@ POST 两种传输都可用；服务可以在自己的方法表里覆盖同名方
 守卫拒绝。线格式即 `plana::jsonrpc::deferred` 中的类型；
 `plana-rpc-client` 的 `RpcClient::await_op` 在收到 `ops.settled` 通知时
 由通知唤醒，否则轮询 `ops.result`，以调用方给定的截止时间为界。
-- 客户端发来的 `reply` / `Response` 帧若匹配不到服务端发起的调用，会被
-  忽略并告警。
+- 客户端发来的 `reply` / `Response` 帧会完成一个挂起的服务端发起调用（包括
+  op 受理应答，它解析为 op 句柄）；匹配不到任何挂起调用的 reply 会被忽略并
+  告警。
 
 ## 9. 认证模型
 

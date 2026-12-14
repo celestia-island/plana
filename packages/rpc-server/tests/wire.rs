@@ -612,6 +612,7 @@ async fn an_errored_handler_abandons_its_deferred_op() {
         })
         .build();
     let pending = server.pending_ops();
+    let registry = server.deferred_ops().clone();
     let url = spawn(server, "/api/ws").await;
     let mut ws = connect(&url).await;
     negotiate(&mut ws, ID1, &["kind", "op"]).await;
@@ -620,10 +621,23 @@ async fn an_errored_handler_abandons_its_deferred_op() {
     assert_eq!(answer["kind"], "reply");
     assert_eq!(answer["error"]["code"], -32603);
     assert!(answer.get("op_id").is_none(), "no handle is promised");
-    assert!(
-        pending.is_empty(),
-        "the abandoned op never enters the table"
-    );
+    assert!(pending.is_empty(), "no acceptance was ever recorded");
+    // The registry slot is what a bare cancel flag would have kept reserved
+    // until the window closed.
+    assert_eq!(registry.pending_len(), 0, "the WS slot is freed at once");
+
+    // The HTTP plane abandons the same way.
+    let http_url = url.replace("ws://", "http://");
+    let response = reqwest::Client::new()
+        .post(&http_url)
+        .json(&json!({"jsonrpc": "2.0", "id": "http-1", "method": "flaky.upstream", "params": {}}))
+        .send()
+        .await
+        .expect("http call");
+    assert_eq!(response.status().as_u16(), 200);
+    let body: Value = response.json().await.expect("json body");
+    assert_eq!(body["error"]["code"], -32603);
+    assert_eq!(registry.pending_len(), 0, "the HTTP slot is freed too");
 }
 
 /// An op-acceptance reply is a legal answer to a reverse call: the handler
