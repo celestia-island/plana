@@ -293,6 +293,10 @@ impl Negotiated {
     /// True when both ends declared `feature`. A server refuses a capability
     /// the peer never declared, so a local check needs both halves to be
     /// predictive.
+    ///
+    /// `client-events` is the exception: the server never announces it (it
+    /// gates the *inbound* direction on the peer's declaration alone), so that
+    /// rule reads [`Self::client`] directly.
     pub fn supports(&self, feature: ClientFeatures) -> bool {
         self.server.contains(feature) && self.client.contains(feature)
     }

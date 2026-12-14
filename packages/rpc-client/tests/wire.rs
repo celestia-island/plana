@@ -210,6 +210,14 @@ async fn a_legacy_client_still_works_against_a_kind_server() {
         .expect("the outcome");
     assert_eq!(outcome.status, DeferredOpStatus::Completed);
 
+    // A client that declared nothing may not push events either: the server
+    // would drop them, so the refusal is local and explicit.
+    let error = client
+        .send_event("watch.tick", json!({}))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, RpcError::Unsupported { .. }), "{error:?}");
+
     // The op channel does not exist on this connection, and says so.
     let error = client
         .op(accepted.op_id.as_str())

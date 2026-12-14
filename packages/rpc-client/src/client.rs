@@ -542,6 +542,19 @@ impl RpcClient {
         method: &str,
         params: serde_json::Value,
     ) -> Result<(), RpcError> {
+        // The server drops an event from a peer that never declared the
+        // capability (silently on a legacy connection, with a -32600 refusal on
+        // a kind one). Saying so here keeps the caller from reporting success
+        // for a frame nobody will read.
+        if let Some(negotiated) = self.negotiated() {
+            if !negotiated.client.contains(ClientFeatures::CLIENT_EVENTS) {
+                return Err(RpcError::Unsupported {
+                    method: method.to_string(),
+                    detail: "the connection did not declare the `client-events` capability"
+                        .to_string(),
+                });
+            }
+        }
         self.admit(Outbound::Event {
             method: method.to_string(),
             params: Some(params),
