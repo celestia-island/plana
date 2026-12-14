@@ -219,7 +219,8 @@ impl BroadcastHub {
     /// reconnect gets a fresh connection id, so a reconnecting client starts
     /// with no subscriptions and must subscribe again — nothing is inherited.
     /// The topic is matched byte for byte: no case folding, no whitespace or
-    /// unicode normalization (the wire layer only trims and bounds the name).
+    /// unicode normalization; the wire layer only rejects a name that is empty
+    /// after trimming or longer than MAX_TOPIC_LEN, and stores what it was given.
     /// Returns how many topics the identity holds afterwards.
     pub fn subscribe(
         &self,
