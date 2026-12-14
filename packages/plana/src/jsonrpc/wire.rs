@@ -1097,9 +1097,13 @@ impl Frame {
 
     /// Whether an op-accepting reply may be shown to a legacy peer: the op
     /// handle and its validity window must be well formed, and the frame must
-    /// not smuggle a result/error beside the handle. The id is deliberately
-    /// NOT judged here — a legacy peer may carry any id shape.
+    /// not smuggle a result/error beside the handle. The id must be a legacy
+    /// representable number or string; a null id belongs only to parse /
+    /// invalid-request error replies and would not be a valid acceptance.
     fn op_acceptance_is_projectable(&self) -> bool {
+        if !matches!(self.id, Some(FrameId::Number(_)) | Some(FrameId::String(_))) {
+            return false;
+        }
         let Some(op_id) = self.op_id.as_deref() else {
             return false;
         };
@@ -2042,8 +2046,9 @@ mod tests {
                 base(progress.clone(), "expires_at"),
                 FrameReason::ExpiresForbidden,
             ),
-            // progress, input and ask share the no-result/no-error/no-ref arm;
-            // every phase is pinned on the raw-key layer by its own rows.
+            // progress, input and ask share the no-result/no-error/no-ref arm.
+            // error/ref are pinned on the raw-key layer; result is also caught
+            // by validate_op, so its row holds under either layer.
             (
                 "op progress result",
                 base(progress.clone(), "result"),
@@ -2243,9 +2248,20 @@ mod tests {
         assert!(Frame::reply_op(&id, op.clone(), 0, None)
             .to_legacy_projection()
             .is_none());
-        assert!(Frame::reply_op(&id, op.clone(), 1800, Some(0))
+        for expires_at in [0, 9_007_199_254_740_992] {
+            assert!(
+                Frame::reply_op(&id, op.clone(), 1800, Some(expires_at))
+                    .to_legacy_projection()
+                    .is_none(),
+                "expires_at {expires_at}"
+            );
+        }
+        assert!(Frame::reply_op(&id, op.clone(), 86_401, None)
             .to_legacy_projection()
             .is_none());
+        let mut bad_handle = Frame::reply_op(&id, op.clone(), 1800, None);
+        bad_handle.id = Some(FrameId::Null);
+        assert!(bad_handle.to_legacy_projection().is_none());
         let mut bad_handle = Frame::reply_op(&id, op.clone(), 1800, None);
         bad_handle.op_id = Some("not-a-uuid".into());
         assert!(bad_handle.to_legacy_projection().is_none());
@@ -2254,8 +2270,9 @@ mod tests {
     #[test]
     fn legacy_id_shapes_still_project_a_valid_op_acceptance() {
         let op = Uuid::new_v4().to_string();
-        // The projection guard judges the op acceptance, never the id shape:
-        // a legacy peer may carry a numeric, string or null id.
+        // The projection guard judges the op acceptance, never a UUID id
+        // shape: a legacy peer may carry a numeric or string id. A null id is
+        // reserved for error replies and must not project an acceptance.
         let numeric = Frame::reply_op_with_id(FrameId::Number(42), &op, 1800, None);
         let projected = numeric.to_legacy_projection().expect("numeric id projects");
         assert_eq!(projected.id, Id::Number(42));
