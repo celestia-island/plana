@@ -545,7 +545,9 @@ impl DeferredOps {
     /// operation whose caller is gone before any answer was promised — a
     /// handler that began a deferred op and then failed — so the slot does
     /// not stay reserved until the window closes. A settled or unknown op is
-    /// left alone and answers false.
+    /// left alone and answers false. The worker is not told: its handle only
+    /// sees the op as unknown when it next settles, which is the intended
+    /// outcome for work whose caller is gone.
     pub fn abandon(&self, op: &DeferredOpRef) -> bool {
         let mut state = self.inner.state.lock().unwrap();
         let Some(entry) = state.entries.get(op) else {

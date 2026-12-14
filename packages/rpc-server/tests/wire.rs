@@ -441,18 +441,30 @@ async fn client_replies_are_ignored_without_a_pairing() {
     assert_eq!(metrics.snapshot().unmatched_replies, 2);
 }
 
+/// An HTTP client for the POST fallback.
+///
+/// The workspace reqwest ships rustls without a crypto provider, so one is
+/// installed before the first client is built. A `Once` makes every HTTP
+/// test safe to run first, alone or in any order: no test may depend on a
+/// sibling having already installed the process-wide provider.
+/// Deprecated since rustls 0.23.48 (no post-quantum); see the sibling call
+/// sites. MUT:allow-removed — that is how the pin was verified.
+fn http_client() -> reqwest::Client {
+    static PROVIDER: std::sync::Once = std::sync::Once::new();
+    #[allow(deprecated)]
+    PROVIDER.call_once(|| {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+    reqwest::Client::new()
+}
+
 #[tokio::test]
 async fn http_serves_calls_only() {
-    // The workspace reqwest ships rustls without a crypto provider.
-    // Deprecated since rustls 0.23.48 (no post-quantum); see the sibling call
-    // sites. MUT:allow-removed — that is how the pin was verified.
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let server = base_server();
     let metrics = server.wire_metrics();
     let url = spawn(server, "/api/ws").await;
     let http_url = url.replace("ws://", "http://");
-    let client = reqwest::Client::new();
+    let client = http_client();
 
     // A kind call is served with a kind reply.
     let resp = client
@@ -602,7 +614,7 @@ async fn push_lane_drops_never_block_the_reply_lane() {
 /// no caller for that op: it is cancelled in the registry and never enters
 /// the acceptance table, so a failing handler cannot fill the pending window.
 #[tokio::test]
-async fn an_errored_handler_abandons_its_deferred_op() {
+async fn an_errored_handler_abandons_its_deferred_op_on_both_planes() {
     let server = RpcServer::builder()
         .method_ctx("flaky.upstream", |ctx: RpcRequestCtx| async move {
             let (_created, _handle) = ctx.begin_deferred()?;
@@ -621,14 +633,14 @@ async fn an_errored_handler_abandons_its_deferred_op() {
     assert_eq!(answer["kind"], "reply");
     assert_eq!(answer["error"]["code"], -32603);
     assert!(answer.get("op_id").is_none(), "no handle is promised");
-    assert!(pending.is_empty(), "no acceptance was ever recorded");
     // The registry slot is what a bare cancel flag would have kept reserved
-    // until the window closed.
+    // until the window closed; the acceptance table never saw this op.
     assert_eq!(registry.pending_len(), 0, "the WS slot is freed at once");
+    assert!(pending.is_empty());
 
     // The HTTP plane abandons the same way.
     let http_url = url.replace("ws://", "http://");
-    let response = reqwest::Client::new()
+    let response = http_client()
         .post(&http_url)
         .json(&json!({"jsonrpc": "2.0", "id": "http-1", "method": "flaky.upstream", "params": {}}))
         .send()
