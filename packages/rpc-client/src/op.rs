@@ -436,9 +436,15 @@ impl OpReader {
     pub(crate) fn new(frames: broadcast::Receiver<Frame>) -> Self {
         Self {
             frames: Mutex::new(frames),
-            // A fresh channel's first server frame carries seq 1.
+            // The first frame is accepted whatever seq it carries:
+            // `op_with_method` exists to rebuild a session for a handle the
+            // caller restored from persisted state, and that handle's channel
+            // may already be past seq 1 (or past its terminal frame). Demanding
+            // seq 1 there reports a protocol violation for a healthy op and
+            // drops the terminal frame with it; every later frame is still
+            // checked against the chain this reader has seen.
             state: StdMutex::new(ReaderState {
-                expected: 1,
+                expected: 0,
                 terminal: false,
             }),
         }

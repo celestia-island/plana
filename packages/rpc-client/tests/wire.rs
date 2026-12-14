@@ -927,3 +927,138 @@ async fn client_events_support_reads_the_client_half() {
         "the client half is what this capability reads: {negotiated:?}"
     );
 }
+
+/// A session rebuilt for a handle the caller restored from persisted state
+/// joins a channel that may already be past seq 1. Its first frame must be
+/// accepted, not reported as a gap — and a terminal frame must not be swallowed
+/// by that check.
+#[tokio::test]
+async fn a_rebuilt_session_joins_a_channel_already_past_its_first_frame() {
+    let server = RpcServer::builder()
+        .config(test_config())
+        .method_ctx(HOLD, |ctx: RpcRequestCtx| async move {
+            let (created, handle) = ctx.begin_deferred()?;
+            tokio::spawn(async move {
+                let mut inputs = handle.take_inputs().expect("an op channel");
+                while let Some(input) = inputs.recv().await {
+                    if input.phase == OpPhase::Input {
+                        let _ = handle.progress(Some(json!({ "seen": input.seq })));
+                        let _ = handle.complete(json!({ "done": true })).await;
+                        return;
+                    }
+                }
+            });
+            serde_json::to_value(created)
+                .map_err(|error| JsonRpcError::internal_error(&error.to_string()))
+        })
+        .build();
+    let url = spawn(server).await;
+    let client = RpcClient::builder().url(&url).build();
+    wait_connected(&client).await;
+    let answer: Value = client.call(HOLD, json!({})).await.expect("accepted");
+    let accepted = OpAccepted::parse(&answer, HOLD).expect("an op handle");
+
+    // One session drives the op to completion, then is dropped; the second is
+    // the rebuilt one, and the channel is already at seq 3.
+    {
+        let first = client.op_with_method(accepted.op_id.as_str(), HOLD);
+        // The worker settles on the first input frame; send one before reading.
+        first
+            .send_input(json!({ "go": true }))
+            .await
+            .expect("input");
+        while let Ok(event) = first.next().await {
+            if event.is_terminal() {
+                break;
+            }
+        }
+    }
+    let rebuilt = client.op_with_method(accepted.op_id.as_str(), HOLD);
+    match tokio::time::timeout(Duration::from_secs(2), rebuilt.next()).await {
+        // Either the terminal frame is replayed from the early buffer, or the
+        // channel is quiet and the status is authoritative — never a gap on a
+        // healthy op.
+        Ok(Ok(event)) => assert!(
+            event.is_terminal(),
+            "only the terminal frame is left: {event:?}"
+        ),
+        Ok(Err(OpError::Ended)) => {}
+        Ok(Err(error)) => panic!("a rebuilt session must not report a violation: {error:?}"),
+        Err(_) => {}
+    }
+    let status = rebuilt.status().await.expect("status");
+    assert!(status.is_settled(), "the op really settled: {status:?}");
+}
+
+/// Topic routing is exact: subscribing to `chat` must never receive
+/// `chat.message` frames.
+#[tokio::test]
+async fn topic_routing_is_exact_and_not_a_prefix_match() {
+    let server = RpcServer::builder()
+        .config(test_config())
+        .event_fanout(true)
+        .build();
+    let hub = server.hub().expect("the hub is mounted");
+    let url = spawn(server).await;
+    let client = RpcClient::builder().url(&url).event_fanout(true).build();
+    wait_connected(&client).await;
+
+    let mut short = client.subscribe("chat").await.expect("subscribed");
+    let mut long = client.subscribe("chat.message").await.expect("subscribed");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    hub.publish("chat.message", json!({ "text": "hi" }));
+
+    let received = tokio::time::timeout(Duration::from_secs(2), long.recv())
+        .await
+        .expect("the exact topic hears its frame")
+        .expect("a frame");
+    assert_eq!(
+        received
+            .params
+            .as_ref()
+            .and_then(|params| params.get("text")),
+        Some(&json!("hi"))
+    );
+    let leaked = tokio::time::timeout(Duration::from_millis(200), short.recv()).await;
+    assert!(
+        leaked.is_err(),
+        "a prefix subscription must not hear it: {leaked:?}"
+    );
+}
+
+/// `await_done` survives a missed terminal frame: when the advisory frame never
+/// reaches the session, the authoritative `op.status` is what still answers.
+#[tokio::test]
+async fn await_done_falls_back_to_the_authoritative_status() {
+    let server = RpcServer::builder()
+        .config(test_config())
+        .method_ctx(RECAP, |ctx: RpcRequestCtx| async move {
+            ctx.defer(|_handle| async move { Ok(json!({ "completed": true })) })
+        })
+        .build();
+    let url = spawn(server).await;
+    let client = RpcClient::builder()
+        .url(&url)
+        .config(RpcClientConfig {
+            op_poll_initial: Duration::from_millis(20),
+            op_poll_max: Duration::from_millis(50),
+            ..RpcClientConfig::default()
+        })
+        .build();
+    wait_connected(&client).await;
+    let answer: Value = client.call(RECAP, json!({})).await.expect("accepted");
+    let accepted = OpAccepted::parse(&answer, RECAP).expect("an op handle");
+
+    // The op is already over before a session exists, so the terminal frame
+    // may be long gone: the wait must still answer, through the status path.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let session = client.op_with_method(accepted.op_id.as_str(), RECAP);
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(3),
+        session.await_done(Duration::from_secs(2)),
+    )
+    .await
+    .expect("await_done answered");
+    let outcome = outcome.expect("the status fallback collected it");
+    assert_eq!(outcome.result.unwrap()["completed"], true);
+}
