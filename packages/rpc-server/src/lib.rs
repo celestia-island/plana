@@ -9,9 +9,15 @@
 //!   frame, `id` correlated by the caller. Notifications are honored for the
 //!   heartbeat service only; client-initiated notification handlers and
 //!   batch inputs are rejected by the profile (see `docs/en/rpc/service-profile.md`).
-//! - **Control-lane writer** — responses ride a bounded data lane while
-//!   heartbeat acks ride an unbounded control lane drained with a biased
-//!   `select!`, so a saturated data lane can never stall keepalive traffic.
+//! - **Three-lane writer** — responses ride a bounded reply lane, events and op
+//!   frames ride a bounded push lane that drops and counts on overflow (it can
+//!   never block the reply path), and heartbeat acks ride an unbounded control
+//!   lane drained first by a biased `select!`.
+//! - **Wire negotiation** — a peer declares its capabilities with
+//!   `rpc.negotiate` (feature names, never a version bump); `dual` emits `kind`
+//!   frames only to peers that declared the `kind` feature, `strict` requires
+//!   `kind`, `legacy` always answers the old shape. Inbound `event` / `op`
+//!   frames are gated on the declared `client-events` / `op` features.
 //! - **Dispatch stall watchdog** — a handler that exceeds
 //!   [`RpcServerConfig::dispatch_stall_limit`] is cancelled and answered
 //!   with a structured stall error instead of holding the connection
@@ -47,10 +53,10 @@
 //!   immediately — and settle the real outcome later through [`DeferredOps`]
 //!   (`RpcRequestCtx::defer` for the whole pattern in one call). Answering a
 //!   caller with a stall error while its request was actually in flight is a
-//!   protocol failure, not backpressure. (The stall branch currently answers
-//!   `-32603` + `data.stalled=true`; `ext_error_codes::DISPATCH_STALLED`
-//!   reserves a dedicated code that the profile documents but no branch emits
-//!   yet.)
+//!   protocol failure, not backpressure. (A request that stalls **after**
+//!   deferring answers `-32051` + `data.stalled=true` + the op handle it can
+//!   still collect; a request that stalls without deferring keeps `-32603` +
+//!   `data.stalled=true`, the negative control.)
 //! - **Canonical cases**: payment / settlement requests, provider callbacks,
 //!   and LLM calls. Anything metered, billed or otherwise state-changing on
 //!   the upstream is a canonical case *even if it usually returns fast* —
@@ -74,16 +80,26 @@ pub mod config;
 pub mod connection;
 pub mod deferred;
 pub mod server;
+pub mod wire;
 
 pub use auth::{AuthContext, ConnectionAuthFn, RequestGuardFn};
 pub use close_codes::{
     HEARTBEAT_ACK_METHOD, HEARTBEAT_METHOD, IDLE_TIMEOUT, INTERNAL_ERROR, NORMAL, POLICY_VIOLATION,
     UNSUPPORTED_DATA,
 };
-pub use config::RpcServerConfig;
-pub use connection::{LaneClosed, OutboundHandle};
+pub use config::{
+    parse_wire_mode, ConfigError, RpcServerConfig, PUSH_LANE_CAPACITY_DEFAULT,
+    PUSH_LANE_CAPACITY_ENV, WIRE_MODE_ENV,
+};
+pub use connection::{CallReply, LaneClosed, OutboundHandle};
 pub use deferred::{DeferredOps, DeferredOpsConfig, DeferredOpsError, OpHandle};
-pub use server::{ext_error_codes, RpcRequestCtx, RpcServer, RpcServerBuilder, ServerHandlerFn};
+pub use server::{
+    ext_error_codes, ClientEventFn, RpcRequestCtx, RpcServer, RpcServerBuilder, ServerHandlerFn,
+};
+pub use wire::{
+    AcceptedOp, ConnectionCaps, Features, PendingOps, WireMetrics, WireMetricsSnapshot,
+    NEGOTIATE_METHOD, PROTOCOL_VERSION, SERVER_FEATURES,
+};
 
 /// Protocol constants shared by servers built on this crate.
 pub mod protocol {

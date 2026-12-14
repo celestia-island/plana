@@ -402,14 +402,24 @@ async fn handler_notifications_reach_the_client() {
     )
     .await;
 
-    // The notification is queued from inside the handler, so the response
-    // and notification ordering is data-lane FIFO: notification enqueued
-    // before the response send.
-    let first = recv_json(&mut ws).await;
-    assert_eq!(first["method"], "watch.event");
-    let second = recv_json(&mut ws).await;
-    assert_eq!(second["id"], "w1");
-    assert_eq!(second["result"]["watching"], true);
+    // The notification rides the push lane and the response rides the reply
+    // lane, so the two are independent: both must arrive, and either may be
+    // first (the reply is drained with priority, but the lanes never
+    // guarantee an interleaving).
+    let mut notification = None;
+    let mut response = None;
+    for _ in 0..2 {
+        let frame = recv_json(&mut ws).await;
+        if frame["method"] == "watch.event" {
+            notification = Some(frame);
+        } else if frame["id"] == "w1" {
+            response = Some(frame);
+        } else {
+            panic!("unexpected frame: {frame}");
+        }
+    }
+    assert_eq!(notification.expect("notification")["params"]["tick"], 1);
+    assert_eq!(response.expect("response")["result"]["watching"], true);
 }
 
 /// Audit R1-JR-3: a client that stops reading must be disconnected by the
