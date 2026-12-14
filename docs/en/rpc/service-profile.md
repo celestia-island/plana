@@ -9,10 +9,12 @@ and that third parties may reimplement. The protocol and the
 `gateway.celestia.world`) are celestia's own deployments of it.
 
 The profile is a *narrow* dialect of JSON-RPC 2.0: everything a client can
-do is a request/response call or the heartbeat notification. There are no
-client-initiated notification handlers, no batch input, no server-initiated
-streams other than handler-pushed notifications on an established
-connection.
+do is a request/response call, the heartbeat notification, and — once the
+connection declared the matching feature — a client `event` notification
+(`client-events`) or a client `op` frame (`op`). There is no batch
+input, and no server-initiated stream other than handler-pushed
+notifications on an established connection. Declaring `op` or
+`reverse-call` implies `kind`: those paths send kind frames.
 
 ## 1. Envelope
 
@@ -31,6 +33,28 @@ connection.
 - Error responses to unparseable frames carry `"id": null`
   (JSON-RPC 2.0 mandate).
 
+### 1.1 Wire frames and negotiated capabilities
+
+A peer may speak the v1 frame shapes defined in
+`plana::jsonrpc::wire`: every frame carries `kind` (`call` / `reply` /
+`event` / `op`), `call`/`reply` correlate by a UUID id, `event` carries no
+id, and `op` carries `op_id` + `phase` + `seq`. Frame validation failures
+answer `-32600` + `data.reason` (`-32700` stays the parse error); the
+reason vocabulary is the wire enum.
+
+Capabilities are negotiated per connection, never by a version bump:
+`rpc.negotiate {"protocol_version": 1, "features": [...]}` records the
+peer's feature set (`kind`, `op`, `event-fanout`, `client-events`,
+`reverse-call`) and answers the server set plus the configured dialect. In
+`dual` mode the server emits `kind` frames only to peers that declared
+`kind`; the dialect follows the connection's declaration, not the shape of
+the individual request (a peer that declared `kind` receives kind replies
+even to a legacy-shaped request whose id is a UUID). `legacy` always answers
+the pre-wire shape, and `strict` requires `kind` and refuses a legacy
+frame with `-32600` + `data.reason = "missing_kind"`. Inbound `event` and
+`op` frames require the declared `client-events` / `op` feature; the
+heartbeat is a control frame and is exempt.
+
 ## 2. Transports
 
 | Transport | Address | Notes |
@@ -38,10 +62,14 @@ connection.
 | WebSocket | `GET {path}` upgrade | primary; one logical session per connection |
 | HTTP POST | same `{path}` | fallback for degraded environments (mirrors `@celestia-island/plana-rpc-client`); single request object in, single response object out; handler notifications are dropped |
 
-HTTP status mapping on the POST fallback: `200` for every dispatched
-result (including JSON-RPC application errors), `400` for unparseable
-bodies or non-request objects, `401` when the connection auth hook denies,
-`429` when the connection cap is reached.
+HTTP status mapping on the POST fallback: `200` for every answered call
+(including JSON-RPC application errors), `400` for a body that is not a
+valid frame (including batch input), `401` when the connection auth hook
+denies, `429` when the connection cap is reached. The transport carries
+**calls only**: a well-formed `event`, `op` or `reply` frame is answered
+`200` with `-32600` + `data.reason = "transport_unsupported"`, and
+`rpc.negotiate` is refused the same way (capabilities are connection
+state).
 
 ## 3. Allowed HTTP surface (everything else is RPC)
 
@@ -76,6 +104,8 @@ for new service surfaces. The only reserved notification names are
 - The server answers `{"jsonrpc":"2.0","method":"Base.HeartbeatAck"}` on
   the **control lane** — a priority queue that overtakes any response
   backlog, so a saturated data lane cannot read as a dead connection.
+  The ack follows the peer's dialect: a `kind` event for a peer that
+  negotiated `kind`, the legacy notification otherwise.
 - Any inbound frame resets the idle timer. No inbound frame within the
   idle window (default 45s ≈ 3× cadence) ⇒ server closes with code
   `4000`.
@@ -99,11 +129,12 @@ AUTH_ERROR). This profile adds:
 | Code | Meaning |
 |---|---|
 | `-32050` | connection cap reached (HTTP 429 body) |
-| `-32051` | reserved: a dedicated code for a cancelled dispatch. The current implementation answers the stall as `-32603` + `data.stalled=true` (see §8), so clients must detect stalls by `data.stalled`, not by this code |
+| `-32051` | a dispatch that declared a deferred op and then outlived the stall limit; `data` carries `stalled`, `op_id`, `expires_in` and `expires_at` (see §8) |
 | `-32052` | deferred op id is unknown: never issued, or evicted by the server's retention cap (`-32052` can therefore arrive **before** the id's window elapses) |
 | `-32053` | deferred op id was issued and its validity window has elapsed |
 | `-32054` | deferred-op registry at capacity (pending cap reached) |
 | `-32055` | a worker honoured `ops.cancel` and abandoned the operation (deferred outcome error) |
+| `-32056` | op phase violation: an `op` frame does not match the channel state (an `answer` that names no outstanding `ask`). It is carried by a terminal `op`/`error` frame, the only frame that can correlate to an op |
 
 Application errors SHOULD carry a stable machine-readable string in
 `error.data.code` (e.g. `"quota_exhausted"`) alongside the human message.
@@ -115,9 +146,11 @@ Application errors SHOULD carry a stable machine-readable string in
 - Frame/message budgets: 1 MiB / 4 MiB by default.
 - A handler running longer than the stall limit (default 8s, below the
   client's 10s ack window) is **cancelled** and answered with a structured
-  stall error — `-32603` + `data.stalled=true` today (`-32051` in the table
-  above is reserved for a dedicated code that no branch emits yet, so detect
-  stalls by `data.stalled`). The late result never reaches the wire.
+  stall error: a request that declared a deferred op answers `-32051` with
+  `data.stalled=true` **and** the op handle it can still collect
+  (`data.op_id` / `data.expires_in`); a request that stalled without
+  deferring keeps `-32603` + `data.stalled=true`. The late result never
+  reaches the wire.
   ⇒ **Handlers must be cancellation-safe.**
 - **The stall limit is a liveness guard measured in seconds, never an
   upstream budget.** It kills a wedged or runaway dispatch; it does not
@@ -130,6 +163,12 @@ Application errors SHOULD carry a stable machine-readable string in
   money or quota is spent with nothing returned to the caller.
 - Batch input (JSON arrays) is rejected with `-32600` +
   `data.reason="batch_not_supported"` (v1).
+- Outbound traffic rides three lanes: **control** (heartbeat acks, close —
+  unbounded and drained first), **reply** (call responses — bounded, and a
+  client that stops reading past the send budget is disconnected), and
+  **push** (events, op frames, server-initiated calls — bounded, and a full
+  lane drops the frame and counts it, so a slow client can never block the
+  reply path or a worker settling an op).
 
 ### 8.1 Deferred operations
 
@@ -188,7 +227,9 @@ method map or deny it through the request guard. The wire shapes are the
 `plana::jsonrpc::deferred` types; `plana-rpc-client`'s `RpcClient::await_op`
 collects by the `ops.settled` notification when it arrives and by polling
 `ops.result` otherwise, towards a caller-supplied deadline.
-- Client-sent `Response` frames are ignored with a warning.
+- Client-sent `reply` / `Response` frames complete a pending server-initiated
+  call (including an op-acceptance answer, which resolves to the op handle);
+  a reply that matches no pending call is ignored with a warning.
 
 ## 9. Authentication model
 
@@ -215,6 +256,13 @@ UUIDv7, `-32601`/`-32602` mapping, parse error keeps the connection with
 overtake of a busy data lane), stall cancellation, idle close `4000`,
 upgrade refusal 401, guard denial `-32005` without dispatch, HTTP POST
 fallback on the same method map, and handler-pushed notifications.
+
+The wire dual-mode surface (§1.1) is covered by
+`packages/rpc-server/tests/wire.rs`: negotiated `kind` frames versus the
+legacy shape per mode, the `-32700`/`-32600` layering, ambiguous legacy
+frames, the `client-events` / `op` gates, op acceptance recording and the
+`-32056` phase refusal, HTTP call-only, the `-32051` stalled-after-deferring
+answer, and a saturated push lane dropping without delaying the reply.
 
 The deferred-operation contract (§8.1) is covered by
 `packages/rpc-server/tests/deferred.rs` (12 cases: immediate answer under a

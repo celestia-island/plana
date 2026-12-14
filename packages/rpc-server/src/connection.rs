@@ -1,17 +1,42 @@
-//! Per-connection machinery: read loop, control-lane writer, outbound
-//! notification handle.
+//! Per-connection machinery: the read loop, the three-lane writer, and the
+//! outbound handles handlers push frames through.
+//!
+//! Every connection drains three lanes in a fixed priority order:
+//!
+//! | lane | carries | bound | overflow |
+//! |---|---|---|---|
+//! | control | heartbeat acks, close frames | unbounded | — (always overtakes) |
+//! | reply | call responses | `data_lane_capacity` | send budget, then the
+//!   connection is declared wedged and torn down |
+//! | push | events, op frames, server-initiated calls | `push_lane_capacity` |
+//!   drop + count, never block |
+//!
+//! The split exists so a client that stops reading (or that subscribes to a
+//! chatty event stream) can never stall the authoritative request/response
+//! path, and so the liveness signal can never queue behind either. The
+//! authoritative path for a long task is `op.status`; the push lane is
+//! advisory by construction.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
 use tokio::sync::{mpsc, oneshot};
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
+use plana::jsonrpc::wire::{
+    Frame, FrameError, FrameId, FrameReason, OpPhase, ParsedFrame, WireKind, WireMode,
+};
 use plana::jsonrpc::{Id, JsonRpcError, JsonRpcNotification, JsonRpcResponse, JSONRPC_VERSION};
+use serde_json::{json, Value};
 
 use crate::auth::AuthContext;
 use crate::close_codes;
-use crate::{RpcRequestCtx, RpcServer};
+use crate::server::{
+    deferred_stalled_reply, op_acceptance_reply, stalled_reply, RpcRequestCtx, RpcServer,
+};
+use crate::wire::{ConnectionCaps, Counter, DeferralCell, Features, WireMetrics, NEGOTIATE_METHOD};
 
 /// One serialized frame or a close request bound for the socket.
 pub(crate) enum Wire {
@@ -19,65 +44,381 @@ pub(crate) enum Wire {
     Close(u16, &'static str),
 }
 
-/// The writer quit, so notifications can no longer be delivered.
+/// The frame could not be delivered: the lane was full (and dropped it) or the
+/// writer is gone.
 #[derive(Debug)]
 pub struct LaneClosed;
 
-/// Handler-facing handle for pushing JSON-RPC notifications to this client
-/// on the (bounded) data lane. Dropping or filling the lane surfaces as
-/// [`LaneClosed`]; the connection tears down when the writer exits.
+/// The outcome a peer delivers for one server-initiated call. Dropping it
+/// before the reply arrives abandons the pairing, so the pending table never
+/// keeps an entry nobody is waiting on.
+pub struct CallReply {
+    receiver: Option<oneshot::Receiver<Result<Value, JsonRpcError>>>,
+    abandon: PendingReplies,
+    key: String,
+}
+
+impl CallReply {
+    /// The reply outcome, or `None` when the connection ended first.
+    pub async fn resolved(mut self) -> Option<Result<Value, JsonRpcError>> {
+        // Taking the receiver leaves an empty slot; the drop guard then
+        // unregisters a pairing nobody waits on (a completed reply has already
+        // left the table, so the cancel is a no-op).
+        self.receiver.take()?.await.ok()
+    }
+}
+
+impl std::future::Future for CallReply {
+    type Output = Option<Result<Value, JsonRpcError>>;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        // A taken receiver means the reply already arrived (or the pairing
+        // was dropped): polling again answers None, the way a finished
+        // oneshot does.
+        let Some(receiver) = self.receiver.as_mut() else {
+            return std::task::Poll::Ready(None);
+        };
+        // A oneshot receiver is Unpin; polling in place leaves it registered
+        // until the reply arrives, and the drop guard still abandons it.
+        match std::pin::Pin::new(receiver).poll(cx) {
+            std::task::Poll::Ready(outcome) => {
+                let _ = self.receiver.take();
+                std::task::Poll::Ready(outcome.ok())
+            }
+            std::task::Poll::Pending => std::task::Poll::Pending,
+        }
+    }
+}
+
+impl Drop for CallReply {
+    fn drop(&mut self) {
+        self.abandon.cancel(&self.key);
+    }
+}
+
+type ReplySender = oneshot::Sender<Result<Value, JsonRpcError>>;
+
+/// Server-initiated call ids awaiting their reply frame.
+#[derive(Clone, Default)]
+struct PendingReplies(Arc<Mutex<HashMap<String, ReplySender>>>);
+
+impl PendingReplies {
+    fn register(&self, key: String) -> CallReply {
+        let (sender, receiver) = oneshot::channel();
+        self.0.lock().unwrap().insert(key.clone(), sender);
+        CallReply {
+            receiver: Some(receiver),
+            abandon: self.clone(),
+            key,
+        }
+    }
+
+    fn cancel(&self, key: &str) {
+        self.0.lock().unwrap().remove(key);
+    }
+
+    fn complete(&self, key: &str, outcome: Result<Value, JsonRpcError>) -> bool {
+        let Some(sender) = self.0.lock().unwrap().remove(key) else {
+            return false;
+        };
+        let _ = sender.send(outcome);
+        true
+    }
+}
+
+/// A handler that began a deferred op and then answered with an error has
+/// no caller for that op: abandon it in the registry (the slot is freed, not
+/// flagged) and retire it from the acceptance table, so a failing handler
+/// cannot fill the pending window with work nobody will collect.
+pub(crate) fn abandon_acceptance(server: &RpcServer, acceptance: &DeferralCell) {
+    if let Some(created) = acceptance.take() {
+        // Free the registry slot now; a mere cancel flag would keep the
+        // entry reserved until its window closed.
+        server.deferred.abandon(&created.op_id);
+        server.pending_ops().remove(created.op_id.as_str());
+    }
+}
+
+/// The correlation key of a frame id, so a numeric legacy id and a string id
+/// that happen to spell the same digits never collide.
+fn reply_key(id: &str) -> String {
+    format!("s:{id}")
+}
+
+/// Handler-facing handle for frames this connection sends outside the
+/// request/response path.
+///
+/// The reply lane is used by the dispatch path only; handlers get the push
+/// lane (events, op frames, server-initiated calls), which drops and counts
+/// instead of applying backpressure.
 #[derive(Clone)]
 pub struct OutboundHandle {
-    data: mpsc::Sender<Wire>,
+    control: mpsc::UnboundedSender<Wire>,
+    reply: mpsc::Sender<Wire>,
+    push: mpsc::Sender<Wire>,
+    caps: ConnectionCaps,
+    wire_mode: WireMode,
+    metrics: WireMetrics,
+    replies: PendingReplies,
 }
 
 impl OutboundHandle {
-    /// A handle whose notifications always fail. Used for the HTTP POST
-    /// fallback transport, which has no server-initiated direction.
+    /// A handle whose frames always fail. Used for the HTTP POST fallback
+    /// transport, which has no server-initiated direction.
     pub fn closed() -> Self {
-        let (tx, _rx) = mpsc::channel(1);
-        drop(_rx);
-        Self { data: tx }
+        let (control, _control_rx) = mpsc::unbounded_channel();
+        let (reply, _reply_rx) = mpsc::channel(1);
+        let (push, _push_rx) = mpsc::channel(1);
+        Self {
+            control,
+            reply,
+            push,
+            caps: ConnectionCaps::default(),
+            // Never sends; the dialect is irrelevant.
+            wire_mode: WireMode::Legacy,
+            metrics: WireMetrics::default(),
+            replies: PendingReplies::default(),
+        }
+    }
+
+    /// The capabilities this connection negotiated.
+    pub fn features(&self) -> Features {
+        self.caps.features()
+    }
+
+    /// True when the peer declared `feature` in the handshake.
+    pub fn declares(&self, feature: Features) -> bool {
+        self.caps.declares(feature)
+    }
+
+    pub(crate) fn caps(&self) -> &ConnectionCaps {
+        &self.caps
+    }
+
+    /// True when this connection emits `kind` frames: `strict` always does,
+    /// `dual` does only for a peer that negotiated the `kind` feature, and
+    /// `legacy` never does.
+    pub(crate) fn emit_kind(&self) -> bool {
+        match self.wire_mode {
+            WireMode::Legacy => false,
+            WireMode::Strict => true,
+            WireMode::Dual => self.caps.declares(Features::KIND),
+        }
+    }
+
+    /// Enqueue an event frame for this client (push lane).
+    ///
+    /// `Err` means the frame was dropped: the lane is full, or the writer is
+    /// gone. Never waits, so a slow client cannot stall the caller.
+    pub fn push_event(&self, method: &str, params: Value) -> Result<(), LaneClosed> {
+        let text = self.encode_event(method, params).ok_or(LaneClosed)?;
+        self.push_text(text)
+    }
+
+    fn encode_event(&self, method: &str, params: Value) -> Option<String> {
+        let text = if self.emit_kind() {
+            serde_json::to_string(&Frame::event(method, Some(params)))
+        } else {
+            serde_json::to_string(&JsonRpcNotification {
+                jsonrpc: JSONRPC_VERSION.to_string(),
+                method: method.to_string(),
+                params: Some(params),
+            })
+        };
+        text.ok()
+    }
+
+    /// Enqueue one `op` frame for this client (push lane). Op frames exist only
+    /// in the kind dialect, so this always serializes a `kind` frame.
+    pub fn push_op_frame(&self, frame: &Frame) -> Result<(), LaneClosed> {
+        let text = serde_json::to_string(frame).map_err(|_| LaneClosed)?;
+        self.push_text(text)
+    }
+
+    /// Send a server-initiated call and await the peer's reply.
+    ///
+    /// The peer must have declared the `reverse-call` feature (the server never
+    /// sends a frame a peer did not declare). The returned future resolves when
+    /// the matching `reply` frame arrives (or the peer sends an error reply);
+    /// dropping it abandons the pairing.
+    pub fn call(
+        &self,
+        method: &str,
+        params: Option<Value>,
+    ) -> Result<(String, CallReply), LaneClosed> {
+        if !self.declares(Features::REVERSE_CALL) {
+            return Err(LaneClosed);
+        }
+        let Id::String(call_id) = Id::new_uuid() else {
+            return Err(LaneClosed);
+        };
+        let text = serde_json::to_string(&Frame::call(call_id.clone(), method, params))
+            .map_err(|_| LaneClosed)?;
+        let key = reply_key(&call_id);
+        let receiver = self.replies.register(key.clone());
+        if let Err(error) = self.push_text(text) {
+            self.replies.cancel(&key);
+            return Err(error);
+        }
+        Ok((call_id, receiver))
     }
 
     /// Enqueue a notification frame for this client.
-    pub async fn notify(&self, method: &str, params: serde_json::Value) -> Result<(), LaneClosed> {
-        let text = Self::encode(method, params)?;
-        self.data
-            .send(Wire::Text(text))
-            .await
-            .map_err(|_| LaneClosed)
-    }
-
-    /// Best-effort, never-blocking variant of [`OutboundHandle::notify`]:
-    /// the frame is dropped when the data lane is saturated or the writer is
-    /// gone.
     ///
-    /// Used for advisory traffic — the deferred-operation settlement
-    /// announcement — where the authoritative path is a request/response
-    /// call and a slow client must never be able to stall a worker task.
-    pub fn try_notify(&self, method: &str, params: serde_json::Value) -> Result<(), LaneClosed> {
-        let text = Self::encode(method, params)?;
-        self.data.try_send(Wire::Text(text)).map_err(|_| LaneClosed)
+    /// Kept as an `async` method for the handler API that already awaits it;
+    /// the frame is enqueued without waiting (push lane semantics). A full
+    /// lane drops the frame, counts it and still answers `Ok` — a notification
+    /// is advisory, so a slow client must not turn a handler's call into an
+    /// error. `Err` means the connection is gone.
+    pub async fn notify(&self, method: &str, params: Value) -> Result<(), LaneClosed> {
+        let text = self.encode_event(method, params).ok_or(LaneClosed)?;
+        self.push_text_advisory(text)
     }
 
-    fn encode(method: &str, params: serde_json::Value) -> Result<String, LaneClosed> {
-        let frame = JsonRpcNotification {
-            jsonrpc: JSONRPC_VERSION.to_string(),
-            method: method.to_string(),
-            params: Some(params),
-        };
-        serde_json::to_string(&frame).map_err(|_| LaneClosed)
+    /// Best-effort alias of [`OutboundHandle::notify`], retained for the
+    /// deferred registry's advisory settlement announcement.
+    pub fn try_notify(&self, method: &str, params: Value) -> Result<(), LaneClosed> {
+        let text = self.encode_event(method, params).ok_or(LaneClosed)?;
+        self.push_text_advisory(text)
     }
+
+    fn push_text(&self, text: String) -> Result<(), LaneClosed> {
+        match self.push.try_send(Wire::Text(text)) {
+            Ok(()) => {
+                self.metrics.bump(Counter::PushFrame);
+                Ok(())
+            }
+            Err(_) => {
+                self.metrics.bump(Counter::PushDropped);
+                Err(LaneClosed)
+            }
+        }
+    }
+
+    /// Advisory variant: a saturated lane drops the frame (counted) and still
+    /// answers `Ok`; only a closed writer is an error.
+    fn push_text_advisory(&self, text: String) -> Result<(), LaneClosed> {
+        match self.push.try_send(Wire::Text(text)) {
+            Ok(()) => {
+                self.metrics.bump(Counter::PushFrame);
+                Ok(())
+            }
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                self.metrics.bump(Counter::PushDropped);
+                Ok(())
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                self.metrics.bump(Counter::PushDropped);
+                Err(LaneClosed)
+            }
+        }
+    }
+
+    /// Write one control-lane frame (heartbeat ack, close). Unbounded, so it
+    /// overtakes any backlog on the other lanes.
+    pub(crate) fn control(&self, wire: Wire) {
+        let _ = self.control.send(wire);
+    }
+
+    /// Queue one response frame on the reply lane. Returns `false` when the
+    /// frame could NOT be queued — the writer is gone, or the lane stayed full
+    /// past `budget` (a client that stopped reading). The caller treats `false`
+    /// as "this connection can no longer be served" and stops reading, which
+    /// ends the connection instead of pinning its slot forever (audit R1-JR-3).
+    pub(crate) async fn send_reply(&self, budget: Duration, reply: OutReply) -> bool {
+        let Some(text) = encode_reply(self.emit_kind(), &reply) else {
+            // Nothing to send is not a wedge.
+            return true;
+        };
+        self.metrics.bump(Counter::ReplyFrame);
+        match tokio::time::timeout(budget, self.reply.send(Wire::Text(text))).await {
+            Ok(Ok(())) => true,
+            Ok(Err(_)) => {
+                tracing::debug!("reply lane closed while responding");
+                false
+            }
+            Err(_) => {
+                tracing::warn!("reply lane stayed full past the send budget; connection is wedged");
+                false
+            }
+        }
+    }
+
+    /// Complete the pending server-initiated call `key` with `outcome`. False
+    /// when no such call is pending (an unsolicited or already-answered reply).
+    pub(crate) fn complete_reply(&self, key: &str, outcome: Result<Value, JsonRpcError>) -> bool {
+        self.replies.complete(key, outcome)
+    }
+}
+
+/// One frame the server sends in response to a call, in the dialect the
+/// connection negotiated.
+pub(crate) enum OutReply {
+    Result(FrameId, Value),
+    Error(FrameId, JsonRpcError),
+    OpAccept {
+        id: FrameId,
+        op_id: String,
+        expires_in: u64,
+        expires_at_ms: Option<i64>,
+    },
+}
+
+/// Serialize a reply, falling back to the legacy shape whenever the kind frame
+/// would not be a legal wire frame (a legacy id, a null id on a non-parse
+/// error): the validator is the single gate, so no caller has to remember the
+/// per-kind id rules.
+pub(crate) fn encode_reply(emit_kind: bool, reply: &OutReply) -> Option<String> {
+    if emit_kind {
+        let frame = match reply {
+            OutReply::Result(id, result) => Frame::reply_with_id(id.clone(), result.clone()),
+            OutReply::Error(id, error) => Frame::reply_error_with_id(id.clone(), error.clone()),
+            OutReply::OpAccept {
+                id,
+                op_id,
+                expires_in,
+                expires_at_ms,
+            } => Frame::reply_op_with_id(id.clone(), op_id.clone(), *expires_in, *expires_at_ms),
+        };
+        if frame.validate().is_ok() {
+            if let Ok(text) = serde_json::to_string(&frame) {
+                return Some(text);
+            }
+        }
+    }
+    let response = match reply {
+        OutReply::Result(id, result) => JsonRpcResponse::success(id.clone().into(), result.clone()),
+        OutReply::Error(id, error) => JsonRpcResponse::error(id.clone().into(), error.clone()),
+        OutReply::OpAccept {
+            id,
+            op_id,
+            expires_in,
+            expires_at_ms,
+        } => Frame::reply_op_with_id(id.clone(), op_id.clone(), *expires_in, *expires_at_ms)
+            .to_legacy_projection()
+            .unwrap_or_else(|| {
+                JsonRpcResponse::success(
+                    id.clone().into(),
+                    json!({
+                        "op_id": op_id,
+                        "expires_in": expires_in,
+                        "expires_at": expires_at_ms,
+                    }),
+                )
+            }),
+    };
+    serde_json::to_string(&response).ok()
 }
 
 /// Drive one accepted WebSocket connection to completion.
 ///
-/// Structure mirrors the fleet reference implementations: the read loop
-/// owns frame classification and dispatch, a dedicated writer task owns the
-/// sink and drains the unbounded control lane with a biased `select!`
-/// before the bounded data lane, and a close oneshot wakes the writer when
-/// the read loop exits so idle connections cannot leak the receiver.
+/// The read loop owns frame classification and dispatch, a dedicated writer
+/// task owns the sink and drains control → reply → push with a biased
+/// `select!`, and a close oneshot wakes the writer when the read loop exits so
+/// idle connections cannot leak the receiver.
 pub(crate) async fn run(
     socket: WebSocket,
     server: Arc<RpcServer>,
@@ -87,63 +428,65 @@ pub(crate) async fn run(
     let (sink, mut stream) = socket.split();
 
     let (control_tx, control_rx) = mpsc::unbounded_channel::<Wire>();
-    let (data_tx, data_rx) = mpsc::channel::<Wire>(server.config.data_lane_capacity);
+    let (reply_tx, reply_rx) = mpsc::channel::<Wire>(server.config.data_lane_capacity.max(1));
+    let (push_tx, push_rx) = mpsc::channel::<Wire>(server.config.push_lane_capacity.max(1));
     let (close_tx, close_rx) = oneshot::channel::<()>();
 
-    let writer = tokio::spawn(run_writer(sink, control_rx, data_rx, close_rx));
+    let writer = tokio::spawn(run_writer(sink, control_rx, reply_rx, push_rx, close_rx));
 
+    let metrics = server.wire_metrics();
     let outbound = OutboundHandle {
-        data: data_tx.clone(),
+        control: control_tx,
+        reply: reply_tx,
+        push: push_tx,
+        caps: ConnectionCaps::default(),
+        wire_mode: server.config.wire_mode,
+        metrics: metrics.clone(),
+        replies: PendingReplies::default(),
+    };
+    let connection = Connection {
+        server: &server,
+        auth: &conn_auth,
+        outbound: &outbound,
+        connection_id: server.next_connection_id(),
+        metrics,
     };
 
     while let Some(frame) = read_frame(&mut stream, server.config.idle_timeout).await {
         match frame {
-            ReadFrame::Message(msg) => {
-                match msg {
-                    Message::Text(text) => {
-                        if !handle_text(
-                            &text,
-                            &server,
-                            &conn_auth,
-                            &outbound,
-                            &data_tx,
-                            &control_tx,
-                        )
-                        .await
-                        {
-                            // Audit R1-JR-3: the data lane stayed full past
-                            // the send budget — the client stopped reading
-                            // and the connection is wedged. Abort the writer
-                            // (its select cannot observe close_rx while it
-                            // is parked inside a blocked socket write) and
-                            // end this connection: the slot is released and
-                            // the client reconnects fresh, instead of this
-                            // server answering 429 once the slots fill.
-                            tracing::warn!(
-                                "data lane wedged past the send budget; closing the connection"
-                            );
-                            writer.abort();
-                            break;
-                        }
-                    }
-                    Message::Binary(_) => {
-                        // The profile is text-only; binary frames are a
-                        // protocol violation, not a transient quirk.
-                        let _ = control_tx.send(Wire::Close(
-                            close_codes::UNSUPPORTED_DATA,
-                            "binary frames are not part of this profile",
-                        ));
+            ReadFrame::Message(msg) => match msg {
+                Message::Text(text) => {
+                    if !connection.handle_text(&text).await {
+                        // Audit R1-JR-3: the reply lane stayed full past the
+                        // send budget — the client stopped reading and the
+                        // connection is wedged. Abort the writer (its select
+                        // cannot observe close_rx while it is parked inside a
+                        // blocked socket write) and end this connection: the
+                        // slot is released and the client reconnects fresh.
+                        tracing::warn!(
+                            "reply lane wedged past the send budget; closing the connection"
+                        );
+                        writer.abort();
                         break;
                     }
-                    Message::Close(_) => break,
-                    // Ping/Pong are answered by the WebSocket layer itself;
-                    // receiving either still reset the idle window in
-                    // `read_frame`.
-                    Message::Ping(_) | Message::Pong(_) => {}
                 }
-            }
+                Message::Binary(_) => {
+                    // The profile is text-only; binary frames are a protocol
+                    // violation, not a transient quirk.
+                    connection.outbound.control(Wire::Close(
+                        close_codes::UNSUPPORTED_DATA,
+                        "binary frames are not part of this profile",
+                    ));
+                    break;
+                }
+                Message::Close(_) => break,
+                // Ping/Pong are answered by the WebSocket layer itself;
+                // receiving either still reset the idle window in
+                // `read_frame`.
+                Message::Ping(_) | Message::Pong(_) => {}
+            },
             ReadFrame::Idle => {
-                let _ = control_tx.send(Wire::Close(
+                outbound.control(Wire::Close(
                     close_codes::IDLE_TIMEOUT,
                     "no inbound frame within the idle window",
                 ));
@@ -153,7 +496,6 @@ pub(crate) async fn run(
         }
     }
 
-    drop(data_tx);
     drop(outbound);
     let _ = close_tx.send(());
 }
@@ -176,189 +518,432 @@ where
     }
 }
 
-/// Classify and dispatch one text frame. Returns `false` when the
-/// connection is wedged (the data lane refused a response past the send
-/// budget) and the read loop must stop serving it (audit R1-JR-3).
-async fn handle_text(
-    text: &str,
-    server: &Arc<RpcServer>,
-    conn_auth: &AuthContext,
-    outbound: &OutboundHandle,
-    data_tx: &mpsc::Sender<Wire>,
-    control_tx: &mpsc::UnboundedSender<Wire>,
-) -> bool {
-    let value: serde_json::Value = match serde_json::from_str(text) {
-        Ok(v) => v,
-        Err(_) => {
-            // Malformed JSON answers with id:null and keeps the connection,
-            // matching the evernight reference behaviour.
-            return respond(
-                data_tx,
-                server.config.data_lane_send_timeout,
-                JsonRpcResponse::error(Id::Null, JsonRpcError::parse_error()),
-            )
-            .await;
-        }
-    };
+/// One live connection as the read loop sees it.
+struct Connection<'a> {
+    server: &'a Arc<RpcServer>,
+    auth: &'a AuthContext,
+    outbound: &'a OutboundHandle,
+    connection_id: u64,
+    metrics: WireMetrics,
+}
 
-    if value.is_array() {
-        return respond(
-            data_tx,
-            server.config.data_lane_send_timeout,
-            JsonRpcResponse::error(
-                Id::Null,
-                JsonRpcError::invalid_request()
-                    .with_data(serde_json::json!({ "reason": "batch_not_supported" })),
-            ),
-        )
-        .await;
-    }
-
-    match serde_json::from_value::<plana::jsonrpc::JsonRpcMessage>(value) {
-        Ok(plana::jsonrpc::JsonRpcMessage::Request(req)) => {
-            dispatch_request(req, server, conn_auth, outbound, data_tx).await
-        }
-        Ok(plana::jsonrpc::JsonRpcMessage::Notification(notif)) => {
-            if server.config.heartbeat && notif.method == close_codes::HEARTBEAT_METHOD {
-                let ack = JsonRpcNotification {
-                    jsonrpc: JSONRPC_VERSION.to_string(),
-                    method: close_codes::HEARTBEAT_ACK_METHOD.to_string(),
-                    params: None,
-                };
-                if let Ok(text) = serde_json::to_string(&ack) {
-                    // Control lane: must overtake any backlog on the data lane.
-                    let _ = control_tx.send(Wire::Text(text));
-                }
-            } else {
-                tracing::debug!(method = %notif.method, "dropping client notification");
+impl Connection<'_> {
+    /// Classify and dispatch one text frame. Returns `false` when the
+    /// connection is wedged (the reply lane refused a response past the send
+    /// budget) and the read loop must stop serving it (audit R1-JR-3).
+    async fn handle_text(&self, text: &str) -> bool {
+        let mode = self.server.config.wire_mode;
+        let value: Value = match serde_json::from_str(text) {
+            Ok(value) => value,
+            Err(error) => {
+                self.metrics.bump(Counter::InvalidFrame);
+                let error =
+                    FrameError::new(FrameReason::Parse, error.to_string()).to_jsonrpc_error();
+                return self.reply(OutReply::Error(FrameId::Null, error)).await;
             }
-            true
-        }
-        Ok(plana::jsonrpc::JsonRpcMessage::Response(_)) => {
-            tracing::warn!("client sent a JSON-RPC response frame; ignored");
-            true
-        }
-        Err(_) => {
-            respond(
-                data_tx,
-                server.config.data_lane_send_timeout,
-                JsonRpcResponse::error(Id::Null, JsonRpcError::invalid_request()),
+        };
+        if value.is_array() {
+            let error = FrameError::new(
+                FrameReason::BatchNotSupported,
+                "batch input is not supported",
             )
-            .await
+            .to_jsonrpc_error();
+            return self.reply(OutReply::Error(FrameId::Null, error)).await;
         }
+        let parsed = match Frame::parse_value(value.clone(), mode) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                self.metrics.bump(Counter::InvalidFrame);
+                let id = raw_frame_id(&value).unwrap_or(FrameId::Null);
+                let error = error.to_jsonrpc_error();
+                let id = self.error_reply_id(id, &error);
+                return self.reply(OutReply::Error(id, error)).await;
+            }
+        };
+        if parsed.legacy {
+            self.metrics.bump(Counter::LegacyFrame);
+        }
+        if parsed.ambiguous {
+            // A frame that pairs contradictory JSON-RPC members would be read
+            // twice (once as a request, once as its own result): refuse it
+            // instead of silently dropping a member.
+            self.metrics.bump(Counter::AmbiguousFrame);
+            let id = parsed.frame.id.clone().unwrap_or(FrameId::Null);
+            let error = FrameError::new(
+                FrameReason::InvalidShape,
+                "legacy frame carries contradictory JSON-RPC members",
+            )
+            .to_jsonrpc_error();
+            let id = self.error_reply_id(id, &error);
+            return self.reply(OutReply::Error(id, error)).await;
+        }
+        match parsed.frame.kind {
+            WireKind::Call => self.dispatch_call(parsed).await,
+            WireKind::Reply => self.accept_reply(parsed.frame),
+            WireKind::Event => self.accept_event(parsed).await,
+            WireKind::Op => self.accept_op(parsed).await,
+        }
+    }
+
+    async fn reply(&self, reply: OutReply) -> bool {
+        self.outbound
+            .send_reply(self.server.config.data_lane_send_timeout, reply)
+            .await
+    }
+
+    /// Normalize the id of a frame-level error reply. `strict` must never
+    /// emit a legacy frame, so an id that cannot appear on a kind reply (a
+    /// legacy string / number) is replaced with the `null` the invalid-request
+    /// rules allow; every other mode echoes the id so the caller can
+    /// correlate.
+    fn error_reply_id(&self, id: FrameId, error: &JsonRpcError) -> FrameId {
+        if self.server.config.wire_mode != WireMode::Strict {
+            return id;
+        }
+        if Frame::reply_error_with_id(id.clone(), error.clone())
+            .validate()
+            .is_ok()
+        {
+            id
+        } else {
+            FrameId::Null
+        }
+    }
+
+    /// The ordinary request path: handshake interception, guard, handler,
+    /// stall watchdog, and the op-accepting reply when the handler deferred.
+    async fn dispatch_call(&self, parsed: ParsedFrame) -> bool {
+        let frame = parsed.frame;
+        let id = frame.id.clone().unwrap_or(FrameId::Null);
+        let method = frame.method.clone().unwrap_or_default();
+        let params = frame.params.unwrap_or(Value::Null);
+
+        if method == NEGOTIATE_METHOD {
+            return self.negotiate(id, params).await;
+        }
+
+        if let Some(guard) = &self.server.guard {
+            if let Err(error) = guard(self.auth.clone(), &method, &params).await {
+                return self.reply(OutReply::Error(id, error)).await;
+            }
+        }
+
+        let Some(handler) = self.server.methods.get(&method).cloned() else {
+            return self
+                .reply(OutReply::Error(id, JsonRpcError::method_not_found(&method)))
+                .await;
+        };
+
+        let acceptance = DeferralCell::default();
+        let ctx = RpcRequestCtx {
+            method: Arc::from(method.as_str()),
+            params,
+            auth: self.auth.clone(),
+            outbound: self.outbound.clone(),
+            deferred: self.server.deferred.clone(),
+            acceptance: acceptance.clone(),
+        };
+
+        match tokio::time::timeout(self.server.config.dispatch_stall_limit, handler(ctx)).await {
+            Ok(Ok(result)) => {
+                self.finish_acceptance(id, &method, result, &acceptance)
+                    .await
+            }
+            Ok(Err(error)) => {
+                abandon_acceptance(self.server, &acceptance);
+                self.reply(OutReply::Error(id, error)).await
+            }
+            Err(_) => {
+                // The handler future is dropped by the timeout; the
+                // cancelled result never reaches the wire.
+                if let Some(created) = acceptance.take() {
+                    tracing::warn!(
+                        method = %method,
+                        "dispatch stalled after deferring; the op handle is still delivered"
+                    );
+                    let reply = deferred_stalled_reply(
+                        self.server,
+                        self.connection_id,
+                        id,
+                        &method,
+                        created,
+                    );
+                    return self.reply(reply).await;
+                }
+                tracing::warn!(method = %method, "dispatch stalled; frame dropped");
+                self.reply(stalled_reply(self.server, id)).await
+            }
+        }
+    }
+
+    async fn finish_acceptance(
+        &self,
+        id: FrameId,
+        method: &str,
+        result: Value,
+        acceptance: &DeferralCell,
+    ) -> bool {
+        if let Some(created) = acceptance.take() {
+            let reply = op_acceptance_reply(self.server, self.connection_id, id, method, created);
+            return self.reply(reply).await;
+        }
+        self.reply(OutReply::Result(id, result)).await
+    }
+
+    /// `rpc.negotiate`: record the peer's feature set on this connection and
+    /// answer with the server set and the configured dialect.
+    async fn negotiate(&self, id: FrameId, params: Value) -> bool {
+        let declared = match crate::wire::parse_negotiation(&params) {
+            Ok(declared) => declared,
+            Err(error) => return self.reply(OutReply::Error(id, error)).await,
+        };
+        self.outbound.caps().merge(declared);
+        let result = crate::wire::negotiation_result(declared, self.server.config.wire_mode);
+        self.reply(OutReply::Result(id, result)).await
+    }
+
+    /// Inbound `event` (kind) and legacy notification.
+    fn ack_heartbeat(&self) -> bool {
+        if self.outbound.emit_kind() {
+            if let Ok(text) =
+                serde_json::to_string(&Frame::event(close_codes::HEARTBEAT_ACK_METHOD, None))
+            {
+                self.outbound.control(Wire::Text(text));
+            }
+        } else if let Ok(text) = serde_json::to_string(&JsonRpcNotification {
+            jsonrpc: JSONRPC_VERSION.to_string(),
+            method: close_codes::HEARTBEAT_ACK_METHOD.to_string(),
+            params: None,
+        }) {
+            self.outbound.control(Wire::Text(text));
+        }
+        true
+    }
+
+    async fn accept_event(&self, parsed: ParsedFrame) -> bool {
+        let frame = parsed.frame;
+        let legacy = parsed.legacy;
+        let method = frame.method.clone().unwrap_or_default();
+        let params = frame.params.unwrap_or(Value::Null);
+
+        // The keepalive is a control frame, not application traffic: it is
+        // accepted in either dialect without the client-events feature, because
+        // refusing a heartbeat is how a healthy connection reads as dead.
+        if method == close_codes::HEARTBEAT_METHOD {
+            if self.server.config.heartbeat {
+                return self.ack_heartbeat();
+            }
+            // The service is disabled for this deployment; a heartbeat is then
+            // as silent as any other dropped notification.
+            tracing::debug!("heartbeat service disabled; dropping heartbeat");
+            return true;
+        }
+
+        if !self.outbound.declares(Features::CLIENT_EVENTS) {
+            self.metrics.bump(Counter::RejectedClientEvent);
+            if legacy {
+                // Pre-wire clients always had their non-heartbeat
+                // notifications dropped; keep that shape instead of turning a
+                // working old client into an error loop.
+                tracing::debug!(
+                    method = %method,
+                    "dropping client notification (client-events not declared)"
+                );
+                return true;
+            }
+            let error = FrameError::new(
+                FrameReason::DirectionViolation,
+                "an event frame requires the client-events feature",
+            )
+            .to_jsonrpc_error();
+            return self.reply(OutReply::Error(FrameId::Null, error)).await;
+        }
+
+        self.metrics.bump(Counter::ClientEvent);
+        if let Some(hook) = &self.server.client_events {
+            hook(&method, &params);
+        }
+        true
+    }
+
+    /// Inbound `op` frame (client input / answer).
+    ///
+    /// The frame was already shape-validated by the wire parser; what is left
+    /// is direction and state: only `input` / `answer` are client phases, an
+    /// answer must name an outstanding ask, and the op must be one this server
+    /// issued on this connection. The redefinition slice replaces the last two
+    /// checks with the authoritative op registry (`op.status` / `op.attach`);
+    /// the wire has no correlating id for an op frame, so a *state* refusal is
+    /// answered on the op channel itself with a terminal `error` frame.
+    async fn accept_op(&self, parsed: ParsedFrame) -> bool {
+        let frame = parsed.frame;
+        let op_id = frame.op_id.clone().unwrap_or_default();
+        let method = frame.method.clone().unwrap_or_default();
+        let Some(phase) = frame.phase else {
+            // parse_value requires a phase; unreachable, but never panic on a
+            // malformed frame.
+            return true;
+        };
+
+        if !self.outbound.declares(Features::OP) {
+            self.metrics.bump(Counter::RejectedOpFrame);
+            let error = FrameError::new(
+                FrameReason::DirectionViolation,
+                "an op frame requires the op feature",
+            )
+            .to_jsonrpc_error();
+            return self.reply(OutReply::Error(FrameId::Null, error)).await;
+        }
+
+        if phase.is_server_phase() {
+            self.metrics.bump(Counter::RejectedOpFrame);
+            let error = FrameError::new(
+                FrameReason::DirectionViolation,
+                format!("phase {phase} is server-originated"),
+            )
+            .to_jsonrpc_error();
+            return self.reply(OutReply::Error(FrameId::Null, error)).await;
+        }
+
+        let accepted = self
+            .server
+            .pending_ops()
+            .get(&op_id)
+            .filter(|accepted| accepted.connection_id == self.connection_id);
+        let Some(accepted) = accepted else {
+            self.metrics.bump(Counter::RejectedOpFrame);
+            // No correlating id exists on an op frame, so the only answer
+            // would be a frame for an op this connection does not own. Drop it
+            // with the reason logged instead of inventing one.
+            tracing::debug!(
+                op_id = %op_id,
+                "dropping op frame for an op this connection does not own"
+            );
+            return true;
+        };
+
+        match phase {
+            OpPhase::Input => {
+                self.metrics.bump(Counter::OpFrame);
+                tracing::debug!(
+                    op_id = %op_id,
+                    method = %accepted.method,
+                    "client input accepted (delivery lands with the op registry)"
+                );
+                true
+            }
+            OpPhase::Answer => {
+                // This build never issues an `ask`, so no outstanding ask seq
+                // can match: an answer is a phase-state violation (-32056).
+                self.metrics.bump(Counter::PhaseViolation);
+                tracing::warn!(
+                    op_id = %op_id,
+                    method = %method,
+                    "op answer matches no outstanding ask; closing the op channel"
+                );
+                self.fail_op(&frame, method, phase_violation_error())
+            }
+            // Rejected above; never reached.
+            OpPhase::Progress | OpPhase::Ask | OpPhase::Done | OpPhase::Error => true,
+        }
+    }
+
+    /// Answer an op-channel violation with the one correlatable frame: a
+    /// terminal `error` op frame carrying the protocol error code.
+    fn fail_op(&self, frame: &Frame, method: String, error: JsonRpcError) -> bool {
+        let op_id = frame.op_id.clone().unwrap_or_default();
+        self.server.pending_ops().remove(&op_id);
+        let terminal = Frame::op(op_id, OpPhase::Error, 1, method).with_error(error);
+        if let Err(error) = self.outbound.push_op_frame(&terminal) {
+            tracing::debug!(?error, "could not push the terminal op error frame");
+        }
+        true
+    }
+
+    /// Inbound `reply` (and legacy response): complete the pairing of a
+    /// server-initiated call, or warn and drop it.
+    fn accept_reply(&self, frame: Frame) -> bool {
+        // An op-acceptance reply is a legal answer to a reverse call: the
+        // caller learns the op handle it can collect later, the same way a
+        // request/response caller does.
+        let op_acceptance = frame.op_id.as_ref().map(|op_id| {
+            let mut result = json!({ "op_id": op_id });
+            if let Some(expires_in) = frame.expires_in {
+                result["expires_in"] = json!(expires_in);
+            }
+            if let Some(expires_at) = frame.expires_at {
+                result["expires_at"] = json!(expires_at);
+            }
+            result
+        });
+        let outcome = match (frame.result, frame.error, op_acceptance) {
+            (Some(result), None, _) => Ok(result),
+            (None, Some(error), _) => Err(error),
+            (None, None, Some(acceptance)) => Ok(acceptance),
+            // parse_value refuses result and error together; unreachable
+            // through the read loop, but never complete a pairing with an
+            // answer that carries both.
+            (Some(_), Some(_), _) | (None, None, None) => {
+                self.metrics.bump(Counter::UnmatchedReply);
+                tracing::warn!("client reply carries neither result nor error; ignored");
+                return true;
+            }
+        };
+        let matched = frame
+            .id
+            .as_ref()
+            .and_then(frame_id_key)
+            .is_some_and(|key| self.outbound.complete_reply(&key, outcome));
+        if !matched {
+            self.metrics.bump(Counter::UnmatchedReply);
+            tracing::warn!(
+                "client sent a reply frame that matches no pending server call; ignored"
+            );
+        }
+        true
     }
 }
 
-async fn dispatch_request(
-    req: plana::jsonrpc::JsonRpcRequest,
-    server: &Arc<RpcServer>,
-    conn_auth: &AuthContext,
-    outbound: &OutboundHandle,
-    data_tx: &mpsc::Sender<Wire>,
-) -> bool {
-    let id = req.id.clone().unwrap_or(Id::Null);
-    let params = req.params.unwrap_or(serde_json::Value::Null);
-
-    if let Some(guard) = &server.guard {
-        if let Err(err) = guard(conn_auth.clone(), &req.method, &params).await {
-            return respond(
-                data_tx,
-                server.config.data_lane_send_timeout,
-                JsonRpcResponse::error(id, err),
-            )
-            .await;
-        }
-    }
-
-    let Some(handler) = server.methods.get(&req.method).cloned() else {
-        return respond(
-            data_tx,
-            server.config.data_lane_send_timeout,
-            JsonRpcResponse::error(id, JsonRpcError::method_not_found(&req.method)),
-        )
-        .await;
-    };
-
-    let ctx = RpcRequestCtx {
-        method: Arc::from(req.method.as_str()),
-        params,
-        auth: conn_auth.clone(),
-        outbound: outbound.clone(),
-        deferred: server.deferred.clone(),
-    };
-
-    match tokio::time::timeout(server.config.dispatch_stall_limit, handler(ctx)).await {
-        Ok(Ok(result)) => {
-            respond(
-                data_tx,
-                server.config.data_lane_send_timeout,
-                JsonRpcResponse::success(id, result),
-            )
-            .await
-        }
-        Ok(Err(err)) => {
-            respond(
-                data_tx,
-                server.config.data_lane_send_timeout,
-                JsonRpcResponse::error(id, err),
-            )
-            .await
-        }
-        Err(_) => {
-            // The handler future is dropped by the timeout; the cancelled
-            // result never reaches the wire.
-            tracing::warn!(method = %req.method, "dispatch stalled; frame dropped");
-            respond(
-                data_tx,
-                server.config.data_lane_send_timeout,
-                JsonRpcResponse::error(
-                    id,
-                    JsonRpcError::internal_error("dispatch stalled").with_data(serde_json::json!({
-                        "stalled": true,
-                        "limit_ms": server.config.dispatch_stall_limit.as_millis() as u64,
-                    })),
-                ),
-            )
-            .await
-        }
+/// The correlation key of a received frame id. Null ids cannot correlate.
+fn frame_id_key(id: &FrameId) -> Option<String> {
+    match id {
+        FrameId::String(value) => Some(reply_key(value)),
+        FrameId::Number(value) => Some(format!("n:{value}")),
+        FrameId::Null => None,
     }
 }
 
-/// Queue one response frame on the data lane. Returns `false` when the
-/// frame could NOT be queued — the writer is gone, or the lane stayed
-/// full past `budget` (a client that stopped reading). The caller treats
-/// `false` as "this connection can no longer be served" and stops
-/// reading, which ends the connection instead of pinning its slot
-/// forever (audit R1-JR-3).
-async fn respond(
-    data_tx: &mpsc::Sender<Wire>,
-    budget: std::time::Duration,
-    response: JsonRpcResponse,
-) -> bool {
-    let Ok(text) = serde_json::to_string(&response) else {
-        // Nothing to send is not a wedge.
-        return true;
-    };
-    match tokio::time::timeout(budget, data_tx.send(Wire::Text(text))).await {
-        Ok(Ok(())) => true,
-        Ok(Err(_)) => {
-            tracing::debug!("data lane closed while responding");
-            false
-        }
-        Err(_) => {
-            tracing::warn!("data lane stayed full past the send budget; connection is wedged");
-            false
-        }
+/// Best-effort id echo for a frame that failed validation: the wire parser
+/// never returns the id alongside the error, but a caller that can prove it
+/// sent a request wants its own id back.
+fn raw_frame_id(value: &Value) -> Option<FrameId> {
+    match value.get("id")? {
+        Value::Null => Some(FrameId::Null),
+        Value::String(id) => Some(FrameId::String(id.clone())),
+        Value::Number(number) => number.as_i64().map(FrameId::Number),
+        _ => None,
     }
 }
 
-/// Drain the control lane (biased) before the data lane and write frames to
-/// the socket. Exits when the read loop signals completion, either channel
-/// closes, or the socket rejects a write.
+/// The -32056 refusal for an op frame whose phase does not match the channel
+/// state. Defined next to the other service-profile extension codes; the op
+/// registry slice folds it into its authoritative status answers.
+fn phase_violation_error() -> JsonRpcError {
+    JsonRpcError::new(
+        crate::server::ext_error_codes::PHASE_VIOLATION,
+        "op phase violation: the frame does not match the op channel state",
+    )
+    .with_data(json!({ "reason": "phase_violation" }))
+}
+
+/// Drain control (biased) before reply, and reply before push, then write
+/// frames to the socket. Exits when the read loop signals completion, any
+/// channel closes, or the socket rejects a write.
 async fn run_writer<S>(
     mut sink: S,
     mut control_rx: mpsc::UnboundedReceiver<Wire>,
-    mut data_rx: mpsc::Receiver<Wire>,
+    mut reply_rx: mpsc::Receiver<Wire>,
+    mut push_rx: mpsc::Receiver<Wire>,
     mut close_rx: oneshot::Receiver<()>,
 ) where
     S: futures::Sink<Message> + Unpin,
@@ -371,9 +956,13 @@ async fn run_writer<S>(
                 Some(w) => w,
                 None => break,
             },
-            wire = data_rx.recv() => match wire {
+            wire = reply_rx.recv() => match wire {
                 Some(w) => w,
-                // All response producers are gone; nothing left to write.
+                // All reply producers are gone; nothing left to write.
+                None => break,
+            },
+            wire = push_rx.recv() => match wire {
+                Some(w) => w,
                 None => break,
             },
             _ = &mut close_rx => break,
@@ -401,50 +990,260 @@ async fn run_writer<S>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
+    use plana::jsonrpc::error_codes;
+    use plana::jsonrpc::wire::FrameReason;
+    use std::time::Instant;
 
-    /// The deferred-op settlement announcement rides `try_notify`: advisory
-    /// traffic must never let a slow (or vanished) client stall the worker
-    /// that just settled an operation, while `notify` keeps its blocking
-    /// contract for response-path traffic.
+    fn handle_for(
+        mode: WireMode,
+        caps: ConnectionCaps,
+    ) -> (
+        OutboundHandle,
+        mpsc::UnboundedReceiver<Wire>,
+        mpsc::Receiver<Wire>,
+        mpsc::Receiver<Wire>,
+        WireMetrics,
+    ) {
+        let (control, control_rx) = mpsc::unbounded_channel();
+        let (reply, reply_rx) = mpsc::channel(1);
+        let (push, push_rx) = mpsc::channel(1);
+        let metrics = WireMetrics::default();
+        let handle = OutboundHandle {
+            control,
+            reply,
+            push,
+            caps,
+            wire_mode: mode,
+            metrics: metrics.clone(),
+            replies: PendingReplies::default(),
+        };
+        (handle, control_rx, reply_rx, push_rx, metrics)
+    }
+
+    /// A canonical UUIDv7, the only id shape a kind frame accepts.
+    fn uuid() -> String {
+        "01912345-6789-7abc-8def-0123456789ab".to_string()
+    }
+
+    /// Dropping a reverse-call reply abandons its pairing: the pending
+    /// table forgets it, so a reply that arrives later is unmatched instead
+    /// of being delivered to a channel nobody reads.
     #[tokio::test]
-    async fn try_notify_drops_when_the_lane_is_full_while_notify_waits() {
-        // A live receiver that is never drained: the lane fills on the first
-        // frame and stays full.
-        let (tx, _rx) = mpsc::channel::<Wire>(1);
-        let handle = OutboundHandle { data: tx };
-
-        assert!(handle
-            .try_notify("ops.settled", serde_json::json!({}))
-            .is_ok());
-
-        // The blocking variant genuinely waits for room …
-        let waited = tokio::time::timeout(
-            Duration::from_millis(80),
-            handle.notify("ops.settled", serde_json::json!({})),
-        )
-        .await;
+    async fn dropping_a_call_reply_abandons_its_pairing() {
+        let caps = ConnectionCaps::default();
+        caps.merge(Features::REVERSE_CALL);
+        let (handle, _control, _reply, _push, metrics) = handle_for(WireMode::Strict, caps);
+        let (call_id, reply) = handle.call("client.pong", None).expect("the call is sent");
+        assert!(handle.declares(Features::REVERSE_CALL));
+        drop(reply);
         assert!(
-            waited.is_err(),
-            "the blocking notify must still wait for lane room"
+            !handle.complete_reply(&reply_key(&call_id), Ok(json!({"late": true}))),
+            "a dropped pairing must not complete"
         );
+        assert_eq!(metrics.snapshot().unmatched_replies, 0);
+    }
 
-        // … while the advisory path reports the drop immediately.
+    #[tokio::test]
+    async fn a_full_push_lane_drops_and_never_blocks_the_reply_lane() {
+        let (handle, _control, mut reply_rx, _push_rx, metrics) =
+            handle_for(WireMode::Dual, ConnectionCaps::default());
+
+        // Fill the push lane (nobody drains it here).
+        assert!(handle.push_event("event.one", json!({})).is_ok());
         let started = Instant::now();
         assert!(
-            handle
-                .try_notify("ops.settled", serde_json::json!({}))
-                .is_err(),
-            "a full lane must be reported, not silently swallowed"
+            handle.push_event("event.two", json!({})).is_err(),
+            "a full push lane must report the drop"
         );
         assert!(
             started.elapsed() < Duration::from_millis(50),
-            "try_notify must never block"
+            "the push lane must never block"
         );
+        assert_eq!(metrics.snapshot().push_dropped, 1);
+        assert_eq!(metrics.snapshot().push_frames, 1);
 
-        // A closed lane is a drop as well, never a panic.
-        assert!(OutboundHandle::closed()
-            .try_notify("ops.settled", serde_json::json!({}))
-            .is_err());
+        // The advisory notification form reports the drop only in the
+        // counters: a slow client must not turn a handler's call into an
+        // error.
+        assert!(handle.notify("event.three", json!({})).await.is_ok());
+        assert_eq!(metrics.snapshot().push_dropped, 2);
+        assert_eq!(metrics.snapshot().push_frames, 1);
+
+        // The reply lane is independent: a response queues immediately.
+        let sent = tokio::time::timeout(
+            Duration::from_millis(100),
+            handle.send_reply(
+                Duration::from_secs(1),
+                OutReply::Result(FrameId::Number(7), json!({"ok": true})),
+            ),
+        )
+        .await;
+        assert!(
+            matches!(sent, Ok(true)),
+            "reply must not wait on the push lane"
+        );
+        let Some(Wire::Text(text)) = reply_rx.recv().await else {
+            panic!("the reply frame must be queued");
+        };
+        assert!(text.contains("\"result\""));
+        assert!(
+            !text.contains("\"kind\""),
+            "a peer that negotiated nothing gets the legacy shape: {text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn writer_drains_control_then_reply_then_push() {
+        let (control_tx, control_rx) = mpsc::unbounded_channel();
+        let (reply_tx, reply_rx) = mpsc::channel::<Wire>(4);
+        let (push_tx, push_rx) = mpsc::channel::<Wire>(4);
+        let (_close_tx, close_rx) = oneshot::channel();
+        // Queue one frame per lane before the writer is first polled, so the
+        // biased select sees all three ready and its priority is what the
+        // assertions observe.
+        push_tx.send(Wire::Text("push".into())).await.unwrap();
+        reply_tx.send(Wire::Text("reply".into())).await.unwrap();
+        control_tx.send(Wire::Text("control".into())).unwrap();
+
+        let (sink_tx, mut sink_rx) = futures::channel::mpsc::unbounded::<Message>();
+        let writer = tokio::spawn(run_writer(sink_tx, control_rx, reply_rx, push_rx, close_rx));
+
+        for expected in ["control", "reply", "push"] {
+            let message = sink_rx.next().await.expect("a frame");
+            match message {
+                Message::Text(text) => assert_eq!(text.as_str(), expected),
+                other => panic!("expected a text frame, got {other:?}"),
+            }
+        }
+
+        drop(control_tx);
+        drop(reply_tx);
+        drop(push_tx);
+        writer.await.expect("writer exits cleanly");
+    }
+
+    #[test]
+    fn reply_dialect_follows_the_mode_and_the_declared_kind() {
+        let id = uuid();
+        let result = OutReply::Result(FrameId::String(id.clone()), json!({"ok": true}));
+
+        let kind = encode_reply(true, &result).expect("kind reply");
+        let parsed: Value = serde_json::from_str(&kind).unwrap();
+        assert_eq!(parsed["kind"], "reply");
+        assert_eq!(parsed["id"], id);
+        assert_eq!(parsed["result"]["ok"], true);
+
+        let legacy = encode_reply(false, &result).expect("legacy reply");
+        let parsed: Value = serde_json::from_str(&legacy).unwrap();
+        assert!(parsed.get("kind").is_none());
+        assert_eq!(parsed["result"]["ok"], true);
+
+        // A legacy id cannot make a legal kind reply: the encoder falls back
+        // instead of putting an invalid frame on the wire.
+        let numeric = OutReply::Result(FrameId::Number(42), json!({}));
+        let encoded = encode_reply(true, &numeric).expect("fallback reply");
+        let parsed: Value = serde_json::from_str(&encoded).unwrap();
+        assert!(parsed.get("kind").is_none());
+        assert_eq!(parsed["id"], 42);
+    }
+
+    #[test]
+    fn op_acceptance_encodes_both_dialects() {
+        let id = uuid();
+        let op_id = uuid();
+        let reply = OutReply::OpAccept {
+            id: FrameId::String(id.clone()),
+            op_id: op_id.clone(),
+            expires_in: 1800,
+            expires_at_ms: Some(1_800_000_000_000),
+        };
+        let parsed: Value = serde_json::from_str(&encode_reply(true, &reply).unwrap()).unwrap();
+        assert_eq!(parsed["kind"], "reply");
+        assert_eq!(parsed["op_id"], op_id);
+        assert_eq!(parsed["expires_in"], 1800);
+        assert!(parsed.get("result").is_none());
+
+        let parsed: Value = serde_json::from_str(&encode_reply(false, &reply).unwrap()).unwrap();
+        assert!(parsed.get("kind").is_none());
+        assert_eq!(parsed["result"]["op_id"], op_id);
+        assert_eq!(parsed["result"]["expires_in"], 1800);
+    }
+
+    #[test]
+    fn error_replies_keep_the_parse_code_and_reason_data() {
+        let error = FrameError::new(FrameReason::Parse, "bad json").to_jsonrpc_error();
+        let reply = OutReply::Error(FrameId::Null, error);
+        let parsed: Value = serde_json::from_str(&encode_reply(true, &reply).unwrap()).unwrap();
+        assert_eq!(parsed["kind"], "reply");
+        assert_eq!(parsed["error"]["code"], error_codes::PARSE_ERROR);
+        assert_eq!(parsed["id"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn a_client_reply_completes_a_registered_call() {
+        let caps = ConnectionCaps::default();
+        caps.merge(Features::REVERSE_CALL);
+        let (handle, _control, _reply, mut push, metrics) = handle_for(WireMode::Dual, caps);
+
+        let (call_id, receiver) = handle
+            .call("client.probe", Some(json!({"x": 1})))
+            .expect("armed");
+        let Some(Wire::Text(text)) = push.recv().await else {
+            panic!("the call frame must be queued");
+        };
+        let frame: Value = serde_json::from_str(&text).expect("call frame");
+        assert_eq!(frame["kind"], "call");
+        assert_eq!(frame["id"], call_id);
+        assert_eq!(frame["method"], "client.probe");
+        let key = reply_key(&call_id);
+        assert!(handle.complete_reply(&key, Ok(json!({"pong": true}))));
+        assert_eq!(receiver.await.expect("reply"), Ok(json!({"pong": true})));
+
+        // A second completion has nothing to deliver.
+        assert!(!handle.complete_reply(&key, Ok(json!({}))));
+        // An error reply is an outcome too.
+        let (second_id, receiver) = handle.call("client.probe", None).expect("armed");
+        let Some(Wire::Text(_)) = push.recv().await else {
+            panic!("the second call frame must be queued");
+        };
+        let key = reply_key(&second_id);
+        assert!(handle.complete_reply(&key, Err(JsonRpcError::internal_error("nope"))));
+        assert!(receiver.await.expect("reply").is_err());
+        assert_eq!(metrics.snapshot().push_frames, 2);
+    }
+
+    #[tokio::test]
+    async fn a_call_requires_the_reverse_call_feature() {
+        let (handle, _control, _reply, _push, _metrics) =
+            handle_for(WireMode::Dual, ConnectionCaps::default());
+        assert!(handle.call("client.probe", None).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_closed_handle_reports_drops_instead_of_hanging() {
+        let handle = OutboundHandle::closed();
+        let started = Instant::now();
+        assert!(handle.try_notify("ops.settled", json!({})).is_err());
+        assert!(handle.notify("ops.settled", json!({})).await.is_err());
+        assert!(started.elapsed() < Duration::from_millis(50));
+        assert_eq!(handle.features(), Features::empty());
+    }
+
+    #[tokio::test]
+    async fn kind_frames_are_emitted_only_to_peers_that_negotiated_them() {
+        let caps = ConnectionCaps::default();
+        let (dual, _control, _reply, _push, _metrics) = handle_for(WireMode::Dual, caps);
+        assert!(!dual.emit_kind());
+        let (strict, _control, _reply, _push, _metrics) =
+            handle_for(WireMode::Strict, ConnectionCaps::default());
+        assert!(strict.emit_kind());
+        let (legacy, _control, _reply, _push, _metrics) =
+            handle_for(WireMode::Legacy, ConnectionCaps::default());
+        legacy.caps().merge(Features::KIND);
+        assert!(!legacy.emit_kind(), "legacy mode never emits kind frames");
+        let (dual_kind, _control, _reply, _push, _metrics) =
+            handle_for(WireMode::Dual, ConnectionCaps::default());
+        dual_kind.caps().merge(Features::KIND);
+        assert!(dual_kind.emit_kind());
     }
 }

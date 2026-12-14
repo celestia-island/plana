@@ -538,6 +538,28 @@ impl DeferredOps {
         Err(DeferredOpsError::Expired)
     }
 
+    /// Forget a pending operation outright.
+    ///
+    /// Unlike DeferredOps::cancel, which only flags a running worker, this
+    /// removes the entry and frees its pending slot at once. It is for an
+    /// operation whose caller is gone before any answer was promised — a
+    /// handler that began a deferred op and then failed — so the slot does
+    /// not stay reserved until the window closes. A settled or unknown op is
+    /// left alone and answers false. The worker is not told: its handle only
+    /// sees the op as unknown when it next settles, which is the intended
+    /// outcome for work whose caller is gone.
+    pub fn abandon(&self, op: &DeferredOpRef) -> bool {
+        let mut state = self.inner.state.lock().unwrap();
+        let Some(entry) = state.entries.get(op) else {
+            return false;
+        };
+        if entry.settlement.is_some() {
+            return false;
+        }
+        state.remove(&self.inner.pending, op);
+        true
+    }
+
     /// Drop every entry whose window has elapsed; returns how many were
     /// dropped. Called automatically from [`DeferredOps::begin`], and exposed
     /// for supervisors that want to force the sweep.
