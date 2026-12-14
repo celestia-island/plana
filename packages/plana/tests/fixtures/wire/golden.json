@@ -1,0 +1,1127 @@
+{
+  "cases": [
+    {
+      "name": "call",
+      "mode": "strict",
+      "valid": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "method": "rescue.diagnose",
+        "params": {
+          "x": 1
+        }
+      }
+    },
+    {
+      "name": "reply_result",
+      "mode": "strict",
+      "valid": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "result": {
+          "ok": true
+        }
+      }
+    },
+    {
+      "name": "reply_error",
+      "mode": "strict",
+      "valid": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "error": {
+          "code": -32601,
+          "message": "method not found"
+        }
+      }
+    },
+    {
+      "name": "reply_op",
+      "mode": "strict",
+      "valid": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "expires_in": 1800,
+        "expires_at": 1700000000000
+      }
+    },
+    {
+      "name": "event",
+      "mode": "strict",
+      "valid": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "event",
+        "method": "Sync.AgentPatch",
+        "params": {
+          "a": 1
+        }
+      }
+    },
+    {
+      "name": "op_progress",
+      "mode": "strict",
+      "valid": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "progress",
+        "seq": 1,
+        "method": "rescue.diagnose",
+        "params": {
+          "step": 1
+        }
+      }
+    },
+    {
+      "name": "op_ask",
+      "mode": "strict",
+      "valid": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "ask",
+        "seq": 2,
+        "method": "rescue.diagnose",
+        "params": {
+          "question": "ok?"
+        }
+      }
+    },
+    {
+      "name": "op_answer",
+      "mode": "strict",
+      "valid": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "answer",
+        "seq": 1,
+        "ref": 2,
+        "method": "rescue.diagnose",
+        "params": {
+          "answer": "yes"
+        }
+      }
+    },
+    {
+      "name": "op_done",
+      "mode": "strict",
+      "valid": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "done",
+        "seq": 3,
+        "method": "rescue.diagnose",
+        "result": {
+          "ok": true
+        }
+      }
+    },
+    {
+      "name": "op_error",
+      "mode": "strict",
+      "valid": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "error",
+        "seq": 3,
+        "method": "rescue.diagnose",
+        "error": {
+          "code": -32055,
+          "message": "cancelled"
+        }
+      }
+    },
+    {
+      "name": "call_with_nested_payload_kind",
+      "mode": "strict",
+      "valid": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "method": "device.connect",
+        "params": {
+          "transport": {
+            "kind": "tcp",
+            "host": "h"
+          }
+        }
+      }
+    },
+    {
+      "name": "missing_kind_strict",
+      "mode": "strict",
+      "valid": false,
+      "reason": "missing_kind",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "method": "m"
+      }
+    },
+    {
+      "name": "unknown_kind",
+      "mode": "strict",
+      "valid": false,
+      "reason": "unknown_kind",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "task",
+        "method": "m"
+      }
+    },
+    {
+      "name": "call_missing_id",
+      "mode": "strict",
+      "valid": false,
+      "reason": "id_missing",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "method": "m"
+      }
+    },
+    {
+      "name": "call_numeric_id",
+      "mode": "strict",
+      "valid": false,
+      "reason": "id_not_uuid",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": 7,
+        "method": "m"
+      }
+    },
+    {
+      "name": "call_with_result",
+      "mode": "strict",
+      "valid": false,
+      "reason": "result_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "method": "m",
+        "result": {}
+      }
+    },
+    {
+      "name": "reply_both_result_and_error",
+      "mode": "strict",
+      "valid": false,
+      "reason": "result_and_error",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "result": {},
+        "error": {
+          "code": -32603,
+          "message": "x"
+        }
+      }
+    },
+    {
+      "name": "reply_op_with_result",
+      "mode": "strict",
+      "valid": false,
+      "reason": "result_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "expires_in": 1800,
+        "result": {}
+      }
+    },
+    {
+      "name": "event_with_id",
+      "mode": "strict",
+      "valid": false,
+      "reason": "id_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "event",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "method": "m"
+      }
+    },
+    {
+      "name": "op_answer_missing_ref",
+      "mode": "strict",
+      "valid": false,
+      "reason": "ref_required",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "answer",
+        "seq": 1,
+        "method": "m"
+      }
+    },
+    {
+      "name": "op_done_with_error",
+      "mode": "strict",
+      "valid": false,
+      "reason": "error_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "done",
+        "seq": 1,
+        "method": "m",
+        "error": {
+          "code": -32603,
+          "message": "x"
+        }
+      }
+    },
+    {
+      "name": "op_error_without_error",
+      "mode": "strict",
+      "valid": false,
+      "reason": "error_required",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "error",
+        "seq": 1,
+        "method": "m"
+      }
+    },
+    {
+      "name": "op_missing_seq",
+      "mode": "strict",
+      "valid": false,
+      "reason": "seq_missing",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "progress",
+        "method": "m"
+      }
+    },
+    {
+      "name": "reply_op_missing_expiry",
+      "mode": "strict",
+      "valid": false,
+      "reason": "expires_required",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901"
+      }
+    },
+    {
+      "name": "reply_null_id_without_error",
+      "mode": "strict",
+      "valid": false,
+      "reason": "id_not_uuid",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": null,
+        "result": {}
+      }
+    },
+    {
+      "name": "op_unknown_phase",
+      "mode": "strict",
+      "valid": false,
+      "reason": "phase_unknown",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "cancelled",
+        "seq": 1,
+        "method": "m"
+      }
+    },
+    {
+      "name": "array_shape",
+      "mode": "strict",
+      "valid": false,
+      "reason": "invalid_shape",
+      "frame": []
+    },
+    {
+      "name": "legacy_request_numeric_id",
+      "mode": "dual",
+      "valid": true,
+      "legacy": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 42,
+        "method": "tool.call",
+        "params": {
+          "tool_name": "x"
+        }
+      }
+    },
+    {
+      "name": "legacy_notification",
+      "mode": "dual",
+      "valid": true,
+      "legacy": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "Base.Heartbeat"
+      }
+    },
+    {
+      "name": "legacy_response_numeric_id",
+      "mode": "dual",
+      "valid": true,
+      "legacy": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 42,
+        "result": {
+          "ok": true
+        }
+      }
+    },
+    {
+      "name": "reply_result_null",
+      "mode": "strict",
+      "valid": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "result": null
+      }
+    },
+    {
+      "name": "reply_null_id_parse_error",
+      "mode": "strict",
+      "valid": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": null,
+        "error": {
+          "code": -32700,
+          "message": "parse error"
+        }
+      }
+    },
+    {
+      "name": "op_done_result_null",
+      "mode": "strict",
+      "valid": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "done",
+        "seq": 4,
+        "method": "m",
+        "result": null
+      }
+    },
+    {
+      "name": "call_params_null",
+      "mode": "strict",
+      "valid": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "method": "m",
+        "params": null
+      }
+    },
+    {
+      "name": "kind_frame_in_legacy_mode",
+      "mode": "legacy",
+      "valid": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "method": "m"
+      }
+    },
+    {
+      "name": "legacy_ambiguous_method_and_result",
+      "mode": "dual",
+      "valid": true,
+      "legacy": true,
+      "ambiguous": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 42,
+        "method": "m",
+        "result": {}
+      }
+    },
+    {
+      "name": "method_missing_event",
+      "mode": "strict",
+      "valid": false,
+      "reason": "method_missing",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "event"
+      }
+    },
+    {
+      "name": "method_forbidden_reply",
+      "mode": "strict",
+      "valid": false,
+      "reason": "method_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "method": "m",
+        "result": {}
+      }
+    },
+    {
+      "name": "params_forbidden_reply",
+      "mode": "strict",
+      "valid": false,
+      "reason": "params_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "params": {},
+        "result": {}
+      }
+    },
+    {
+      "name": "op_id_forbidden_call",
+      "mode": "strict",
+      "valid": false,
+      "reason": "op_id_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "method": "m"
+      }
+    },
+    {
+      "name": "op_id_missing",
+      "mode": "strict",
+      "valid": false,
+      "reason": "op_id_missing",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "phase": "progress",
+        "seq": 1,
+        "method": "m"
+      }
+    },
+    {
+      "name": "op_id_invalid",
+      "mode": "strict",
+      "valid": false,
+      "reason": "op_id_invalid",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "not-a-uuid",
+        "phase": "progress",
+        "seq": 1,
+        "method": "m"
+      }
+    },
+    {
+      "name": "phase_missing",
+      "mode": "strict",
+      "valid": false,
+      "reason": "phase_missing",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "seq": 1,
+        "method": "m"
+      }
+    },
+    {
+      "name": "phase_forbidden_event",
+      "mode": "strict",
+      "valid": false,
+      "reason": "phase_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "event",
+        "phase": "progress",
+        "method": "m"
+      }
+    },
+    {
+      "name": "seq_invalid",
+      "mode": "strict",
+      "valid": false,
+      "reason": "seq_invalid",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "progress",
+        "seq": 0,
+        "method": "m"
+      }
+    },
+    {
+      "name": "seq_forbidden_call",
+      "mode": "strict",
+      "valid": false,
+      "reason": "seq_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "seq": 1,
+        "method": "m"
+      }
+    },
+    {
+      "name": "ref_forbidden_progress",
+      "mode": "strict",
+      "valid": false,
+      "reason": "ref_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "progress",
+        "seq": 1,
+        "ref": 1,
+        "method": "m"
+      }
+    },
+    {
+      "name": "expires_forbidden_call",
+      "mode": "strict",
+      "valid": false,
+      "reason": "expires_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "expires_in": 10,
+        "method": "m"
+      }
+    },
+    {
+      "name": "result_missing",
+      "mode": "strict",
+      "valid": false,
+      "reason": "result_missing",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab"
+      }
+    },
+    {
+      "name": "jsonrpc_version",
+      "mode": "strict",
+      "valid": false,
+      "reason": "jsonrpc_version",
+      "frame": {
+        "jsonrpc": "1.0",
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "method": "m"
+      }
+    },
+    {
+      "name": "ref_invalid_answer",
+      "mode": "strict",
+      "valid": false,
+      "reason": "ref_invalid",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "answer",
+        "seq": 1,
+        "ref": 0,
+        "method": "m"
+      }
+    },
+    {
+      "name": "jsonrpc_missing",
+      "mode": "strict",
+      "valid": false,
+      "reason": "jsonrpc_version",
+      "frame": {
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "method": "m"
+      }
+    },
+    {
+      "name": "expires_required_at_only",
+      "mode": "strict",
+      "valid": false,
+      "reason": "expires_required",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "expires_at": 1700000000000
+      }
+    },
+    {
+      "name": "params_forbidden_op_error",
+      "mode": "strict",
+      "valid": false,
+      "reason": "params_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "error",
+        "seq": 1,
+        "method": "m",
+        "params": {},
+        "error": {
+          "code": -32603,
+          "message": "x"
+        }
+      }
+    },
+    {
+      "name": "method_missing_op",
+      "mode": "strict",
+      "valid": false,
+      "reason": "method_missing",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "progress",
+        "seq": 1
+      }
+    },
+    {
+      "name": "error_forbidden_call",
+      "mode": "strict",
+      "valid": false,
+      "reason": "error_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "method": "m",
+        "error": {
+          "code": -32603,
+          "message": "x"
+        }
+      }
+    },
+    {
+      "name": "id_forbidden_op",
+      "mode": "strict",
+      "valid": false,
+      "reason": "id_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "progress",
+        "seq": 1,
+        "method": "m"
+      }
+    },
+    {
+      "name": "reply_null_id_unknown_op_error",
+      "mode": "strict",
+      "valid": false,
+      "reason": "id_not_uuid",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": null,
+        "error": {
+          "code": -32052,
+          "message": "unknown op"
+        }
+      }
+    },
+    {
+      "name": "call_op_id_null",
+      "mode": "strict",
+      "valid": false,
+      "reason": "op_id_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "method": "m",
+        "op_id": null
+      }
+    },
+    {
+      "name": "reply_method_null",
+      "mode": "strict",
+      "valid": false,
+      "reason": "method_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "method": null,
+        "result": {}
+      }
+    },
+    {
+      "name": "event_op_id_null",
+      "mode": "strict",
+      "valid": false,
+      "reason": "op_id_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "event",
+        "method": "m",
+        "op_id": null
+      }
+    },
+    {
+      "name": "op_progress_error_null",
+      "mode": "strict",
+      "valid": false,
+      "reason": "error_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "progress",
+        "seq": 1,
+        "method": "m",
+        "error": null
+      }
+    },
+    {
+      "name": "reply_op_error_null",
+      "mode": "strict",
+      "valid": false,
+      "reason": "error_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "expires_in": 1800,
+        "error": null
+      }
+    },
+    {
+      "name": "reply_op_expires_zero",
+      "mode": "strict",
+      "valid": false,
+      "reason": "expires_invalid",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "expires_in": 0
+      }
+    },
+    {
+      "name": "seq_too_large",
+      "mode": "strict",
+      "valid": false,
+      "reason": "seq_invalid",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "progress",
+        "seq": 9007199254740992,
+        "method": "m"
+      }
+    },
+    {
+      "name": "uuid_urn",
+      "mode": "strict",
+      "valid": false,
+      "reason": "id_not_uuid",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": "urn:uuid:0193f0c2-1111-7abc-8def-0123456789ab",
+        "method": "m"
+      }
+    },
+    {
+      "name": "legacy_result_null",
+      "mode": "dual",
+      "valid": true,
+      "legacy": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 42,
+        "result": null
+      }
+    },
+    {
+      "name": "legacy_request_null_id",
+      "mode": "dual",
+      "valid": true,
+      "legacy": true,
+      "ambiguous": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": null,
+        "method": "m"
+      }
+    },
+    {
+      "name": "call_seq_null",
+      "mode": "strict",
+      "valid": false,
+      "reason": "seq_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "seq": null,
+        "method": "m"
+      }
+    },
+    {
+      "name": "reply_op_id_null",
+      "mode": "strict",
+      "valid": false,
+      "reason": "op_id_invalid",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "op_id": null,
+        "expires_in": 1800
+      }
+    },
+    {
+      "name": "legacy_params_null",
+      "mode": "dual",
+      "valid": true,
+      "legacy": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 42,
+        "method": "m",
+        "params": null
+      }
+    },
+    {
+      "name": "reply_null_id_invalid_request",
+      "mode": "strict",
+      "valid": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": null,
+        "error": {
+          "code": -32600,
+          "message": "invalid request"
+        }
+      }
+    },
+    {
+      "name": "call_phase_null",
+      "mode": "strict",
+      "valid": false,
+      "reason": "phase_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "phase": null,
+        "method": "m"
+      }
+    },
+    {
+      "name": "legacy_request_with_expires_is_ambiguous",
+      "mode": "dual",
+      "valid": true,
+      "legacy": true,
+      "ambiguous": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 42,
+        "method": "m",
+        "expires_in": 10
+      }
+    },
+    {
+      "name": "legacy_response_with_params_is_ambiguous",
+      "mode": "dual",
+      "valid": true,
+      "legacy": true,
+      "ambiguous": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 42,
+        "result": {},
+        "params": null
+      }
+    },
+    {
+      "name": "ref_too_large",
+      "mode": "strict",
+      "valid": false,
+      "reason": "ref_invalid",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "answer",
+        "seq": 1,
+        "ref": 9007199254740992,
+        "method": "m"
+      }
+    },
+    {
+      "name": "reply_op_expires_at_zero",
+      "mode": "strict",
+      "valid": false,
+      "reason": "expires_invalid",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "expires_in": 1800,
+        "expires_at": 0
+      }
+    },
+    {
+      "name": "legacy_wrong_jsonrpc",
+      "mode": "dual",
+      "valid": false,
+      "reason": "jsonrpc_version",
+      "frame": {
+        "jsonrpc": "1.0",
+        "id": 42,
+        "method": "m"
+      }
+    },
+    {
+      "name": "legacy_response_with_params",
+      "mode": "dual",
+      "valid": true,
+      "legacy": true,
+      "ambiguous": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 42,
+        "result": {},
+        "params": {
+          "x": 1
+        }
+      }
+    },
+    {
+      "name": "call_phase_bogus",
+      "mode": "strict",
+      "valid": false,
+      "reason": "phase_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "phase": "cancelled",
+        "method": "m"
+      }
+    },
+    {
+      "name": "reply_op_error_object",
+      "mode": "strict",
+      "valid": false,
+      "reason": "error_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "reply",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "expires_in": 1800,
+        "error": {
+          "code": -32603,
+          "message": "x"
+        }
+      }
+    },
+    {
+      "name": "op_input_valid",
+      "mode": "strict",
+      "valid": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "input",
+        "seq": 1,
+        "method": "m",
+        "params": {}
+      }
+    },
+    {
+      "name": "op_input_ref_forbidden",
+      "mode": "strict",
+      "valid": false,
+      "reason": "ref_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "input",
+        "seq": 1,
+        "ref": 1,
+        "method": "m"
+      }
+    },
+    {
+      "name": "call_missing_method",
+      "mode": "strict",
+      "valid": false,
+      "reason": "method_missing",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab"
+      }
+    }
+  ]
+}

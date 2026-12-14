@@ -113,6 +113,7 @@ pub mod error_codes {
 // dependency on a binding file outside its own directory.
 #[ts(export, export_to = "ops.ts")]
 pub struct JsonRpcError {
+    #[ts(type = "number")]
     pub code: i64,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
