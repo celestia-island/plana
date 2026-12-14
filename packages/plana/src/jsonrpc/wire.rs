@@ -319,7 +319,7 @@ where
 
 /// One wire frame. A flat struct (rather than an enum) keeps the serde and
 /// TypeScript bindings simple; Frame::validate enforces the per-kind rules.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, TS, JsonSchema)]
 #[ts(export, export_to = "wire.ts")]
 pub struct Frame {
     pub jsonrpc: String,
@@ -382,6 +382,75 @@ pub struct Frame {
     #[ts(optional)]
     #[ts(type = "number")]
     pub expires_at: Option<i64>,
+}
+
+/// The unchecked field mirror. `Frame`'s public `Deserialize` runs
+/// [`Frame::parse_value`] instead, so a direct serde round trip cannot skip
+/// the raw-key rules (`validate()` alone cannot see an explicit `null`).
+#[derive(Deserialize)]
+struct FrameRepr {
+    #[serde(default = "default_jsonrpc")]
+    jsonrpc: String,
+    kind: WireKind,
+    #[serde(default, deserialize_with = "deserialize_optional_frame_id")]
+    id: Option<FrameId>,
+    #[serde(default)]
+    op_id: Option<String>,
+    #[serde(default)]
+    phase: Option<OpPhase>,
+    #[serde(default)]
+    seq: Option<u64>,
+    #[serde(default, rename = "ref")]
+    r#ref: Option<u64>,
+    #[serde(default)]
+    method: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_present_value")]
+    params: Option<Value>,
+    #[serde(default, deserialize_with = "deserialize_present_value")]
+    result: Option<Value>,
+    #[serde(default)]
+    error: Option<crate::jsonrpc::JsonRpcError>,
+    #[serde(default)]
+    expires_in: Option<u64>,
+    #[serde(default)]
+    expires_at: Option<i64>,
+}
+
+impl From<FrameRepr> for Frame {
+    fn from(repr: FrameRepr) -> Self {
+        Self {
+            jsonrpc: repr.jsonrpc,
+            kind: repr.kind,
+            id: repr.id,
+            op_id: repr.op_id,
+            phase: repr.phase,
+            seq: repr.seq,
+            r#ref: repr.r#ref,
+            method: repr.method,
+            params: repr.params,
+            result: repr.result,
+            error: repr.error,
+            expires_in: repr.expires_in,
+            expires_at: repr.expires_at,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Frame {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = Value::deserialize(deserializer)?;
+        let parsed =
+            Frame::parse_value(value, WireMode::Strict).map_err(serde::de::Error::custom)?;
+        if parsed.legacy || parsed.ambiguous {
+            return Err(serde::de::Error::custom(
+                "Frame requires a kind frame; use ParsedFrame for legacy shapes",
+            ));
+        }
+        Ok(parsed.frame)
+    }
 }
 
 impl Frame {
@@ -877,8 +946,9 @@ impl Frame {
                 }
             }
         }
-        let frame: Frame = serde_json::from_value(value)
+        let repr: FrameRepr = serde_json::from_value(value)
             .map_err(|error| FrameError::new(FrameReason::InvalidShape, error.to_string()))?;
+        let frame: Frame = repr.into();
         frame.validate()?;
         Ok(ParsedFrame {
             frame,
@@ -1028,6 +1098,9 @@ impl Frame {
     /// Project to a legacy response, choosing the op-acceptance form when the
     /// frame is an op acceptance. None when no legacy shape exists.
     pub fn to_legacy_projection(&self) -> Option<JsonRpcResponse> {
+        if self.op_id.is_some() && self.validate().is_err() {
+            return None;
+        }
         self.to_legacy_op_accept()
             .or_else(|| self.to_legacy_response())
     }
@@ -2078,6 +2151,35 @@ mod tests {
             assert!(parsed.legacy, "{key}");
             assert!(parsed.ambiguous, "{key}");
         }
+    }
+
+    #[test]
+    fn direct_deserialize_enforces_the_raw_null_rules() {
+        // The predecessor `Deserialize` folded explicit nulls into None and
+        // then validated the folded frame, accepting forbidden-null cells.
+        for frame in [
+            json!({"jsonrpc":"2.0","kind":"call","id":uuid(),"seq":null,"method":"m"}),
+            json!({"jsonrpc":"2.0","kind":"call","id":uuid(),"ref":null,"method":"m"}),
+            json!({"jsonrpc":"2.0","kind":"reply","id":uuid(),"result":{},"params":null}),
+            json!({"jsonrpc":"2.0","kind":"event","method":"m","expires_in":null}),
+        ] {
+            assert!(
+                serde_json::from_value::<Frame>(frame.clone()).is_err(),
+                "{frame}: serde Deserialize must not accept an explicit null"
+            );
+            assert!(Frame::parse_value(frame, WireMode::Strict).is_err());
+        }
+    }
+
+    #[test]
+    fn invalid_op_acceptance_does_not_project() {
+        let id = Uuid::new_v4().to_string();
+        let op = Uuid::new_v4().to_string();
+        let mut with_result = Frame::reply_op(&id, op.clone(), 1800, None);
+        with_result.result = Some(json!({}));
+        assert!(with_result.to_legacy_projection().is_none());
+        let zero = Frame::reply_op(&id, op, 0, None);
+        assert!(zero.to_legacy_projection().is_none());
     }
 
     #[test]

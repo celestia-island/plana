@@ -1111,6 +1111,17 @@
         "ref": 1,
         "method": "m"
       }
+    },
+    {
+      "name": "call_missing_method",
+      "mode": "strict",
+      "valid": false,
+      "reason": "method_missing",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "call",
+        "id": "0193f0c2-1111-7abc-8def-0123456789ab"
+      }
     }
   ]
 }
