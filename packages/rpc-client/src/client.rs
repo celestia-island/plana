@@ -2,6 +2,7 @@
 //! timeouts, heartbeat keepalive, and exponential-backoff reconnect.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::AtomicU64;
 // Only the `Endpoint::Unix` machinery touches paths; keeping the import
 // unix-gated avoids an unused-import warning (an error under -D warnings)
 // on targets where ipc:// dials compile out to the runtime Unusable arm.
@@ -259,6 +260,19 @@ impl Outbound {
 /// Bounded on purpose: a long-lived client accepts an unbounded number of ops,
 /// and the handle → method pairing is only needed until the session for that
 /// handle is built.
+/// How many handles may remember frames for a session that does not exist yet.
+const EARLY_OP_OPS: usize = 64;
+/// How many frames per handle are kept for such a session.
+const EARLY_OP_FRAMES: usize = 16;
+
+/// One op's inbound fan-out plus the client-side sequence counter shared by
+/// every session built for that handle.
+#[derive(Clone)]
+struct OpChannel {
+    frames: broadcast::Sender<Frame>,
+    client_seq: Arc<AtomicU64>,
+}
+
 #[derive(Default)]
 struct KnownOps {
     order: VecDeque<String>,
@@ -298,9 +312,23 @@ struct Inner {
     /// Op handles accepted on this client, for [`RpcClient::op`].
     accepted: StdMutex<KnownOps>,
     /// Live op channels, by handle.
-    ops: StdMutex<HashMap<String, broadcast::Sender<Frame>>>,
+    /// Per-op inbound fan-out **and** the client-side sequence counter.
+    ///
+    /// The counter lives here, not on `OpSession`, because the sequence the
+    /// server enforces is per op: two sessions built for the same handle
+    /// (one task streaming `next`, another sending input) must continue one
+    /// sequence, or the second frame replays a seq and the server settles the
+    /// live op as failed.
+    ops: StdMutex<HashMap<String, OpChannel>>,
     /// Live topic subscriptions, by topic.
     topics: StdMutex<HashMap<String, broadcast::Sender<Event>>>,
+    /// Op frames that arrived before a session existed for their handle.
+    ///
+    /// A fast op can push `progress` and its terminal frame before the caller
+    /// has parsed the acceptance and built a session; dropping those frames
+    /// strands `next()` on a channel that will never speak again. They are
+    /// replayed into the channel the moment a session subscribes.
+    early_op_frames: StdMutex<HashMap<String, VecDeque<Frame>>>,
     /// The last op frame the server refused on this connection's sender lane.
     last_refusal: StdMutex<Option<JsonRpcError>>,
 }
@@ -322,6 +350,7 @@ impl Inner {
             accepted: StdMutex::new(KnownOps::default()),
             ops: StdMutex::new(HashMap::new()),
             topics: StdMutex::new(HashMap::new()),
+            early_op_frames: StdMutex::new(HashMap::new()),
             last_refusal: StdMutex::new(None),
         }
     }
@@ -345,10 +374,35 @@ impl Inner {
     fn op_channel(&self, op_id: &str) -> broadcast::Receiver<Frame> {
         let capacity = self.config.session_capacity.max(1);
         let mut ops = self.ops.lock().unwrap();
-        ops.retain(|_, frames| frames.receiver_count() > 0);
+        ops.retain(|_, channel| channel.frames.receiver_count() > 0);
+        let channel = ops.entry(op_id.to_string()).or_insert_with(|| OpChannel {
+            frames: broadcast::channel(capacity).0,
+            client_seq: Arc::new(AtomicU64::new(0)),
+        });
+        // Subscribe first, then replay: a broadcast sender drops what nobody
+        // is listening for, and the whole point of the buffer is that this
+        // session hears frames that arrived before it existed.
+        let receiver = channel.frames.subscribe();
+        if let Some(early) = self.early_op_frames.lock().unwrap().remove(op_id) {
+            for frame in early {
+                let _ = channel.frames.send(frame);
+            }
+        }
+        receiver
+    }
+
+    /// The next client-originated seq for `op_id`, shared by every session
+    /// built for that op.
+    fn op_client_seq(&self, op_id: &str) -> Arc<AtomicU64> {
+        let capacity = self.config.session_capacity.max(1);
+        let mut ops = self.ops.lock().unwrap();
         ops.entry(op_id.to_string())
-            .or_insert_with(|| broadcast::channel(capacity).0)
-            .subscribe()
+            .or_insert_with(|| OpChannel {
+                frames: broadcast::channel(capacity).0,
+                client_seq: Arc::new(AtomicU64::new(0)),
+            })
+            .client_seq
+            .clone()
     }
 }
 
@@ -620,11 +674,13 @@ impl RpcClient {
 
     fn op_session(&self, op_id: String, method: Option<String>) -> OpSession {
         let frames = self.inner.op_channel(&op_id);
+        let client_seq = self.inner.op_client_seq(&op_id);
         OpSession::new(
             self.clone(),
             DeferredOpRef::from_wire(op_id),
             method,
             frames,
+            client_seq,
         )
     }
 
@@ -1250,15 +1306,23 @@ async fn connected_phase(
             },
 
             _ = heartbeat.tick(), if config.heartbeat => {
-                let frame = JsonRpcNotification {
-                    jsonrpc: JSONRPC_VERSION.to_string(),
+                // The heartbeat is an outbound frame like any other: it is
+                // rendered by the dialect, not hand-built. A hand-built
+                // notification on a kind connection is a legacy frame the
+                // server counts as one (and a strict server rejects with
+                // `missing_kind`), which would keep the migration metric from
+                // ever reaching zero and bury the op-frame refusal breadcrumb.
+                let frame = Outbound::Event {
                     method: HEARTBEAT_METHOD.to_string(),
                     params: None,
                 };
-                if let Ok(text) = serde_json::to_string(&frame) {
-                    if out_tx.send(text).await.is_err() {
-                        break Outcome::Lost;
+                match frame.encode(dialect) {
+                    Ok(text) => {
+                        if out_tx.send(text).await.is_err() {
+                            break Outcome::Lost;
+                        }
                     }
+                    Err(error) => tracing::debug!(%error, "heartbeat not sent"),
                 }
             },
 
@@ -1556,9 +1620,23 @@ fn handle_op_frame(inner: &Arc<Inner>, frame: Frame) {
     match channel {
         Some(channel) => {
             // At most once, like every push-lane frame.
-            let _ = channel.send(frame);
+            let _ = channel.frames.send(frame);
         }
-        None => tracing::debug!(op_id, "op frame for an unknown session ignored"),
+        None => {
+            // A session built a moment from now must still see this frame:
+            // keep a bounded tail so a fast op does not strand its reader.
+            let mut early = inner.early_op_frames.lock().unwrap();
+            if early.len() >= EARLY_OP_OPS && !early.contains_key(&op_id) {
+                if let Some(oldest) = early.keys().next().cloned() {
+                    early.remove(&oldest);
+                }
+            }
+            let buffer = early.entry(op_id).or_default();
+            if buffer.len() >= EARLY_OP_FRAMES {
+                buffer.pop_front();
+            }
+            buffer.push_back(frame);
+        }
     }
 }
 

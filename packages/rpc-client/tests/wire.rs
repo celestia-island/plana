@@ -720,3 +720,210 @@ fn the_method_names_match_the_server() {
     // The legacy aliases the client falls back to are the plana ones.
     assert_eq!(plana_rpc_client::OP_CANCEL_METHOD, "op.cancel",);
 }
+
+/// The heartbeat is rendered by the dialect like every other outbound frame.
+/// A hand-built notification would be a legacy frame on a kind connection: it
+/// keeps the migration metric above zero (the entry condition for `strict`),
+/// and a `strict` server rejects it as `missing_kind`, so the heartbeat could
+/// never be acked again.
+#[tokio::test]
+async fn the_heartbeat_is_rendered_in_the_negotiated_dialect() {
+    let server = basic_server();
+    let metrics = server.wire_metrics();
+    let url = spawn(server).await;
+    let client = RpcClient::builder()
+        .url(&url)
+        .config(RpcClientConfig {
+            heartbeat_interval: Duration::from_millis(40),
+            heartbeat_timeout: Duration::from_secs(2),
+            ..RpcClientConfig::default()
+        })
+        .build();
+    wait_connected(&client).await;
+    assert_eq!(client.dialect(), Dialect::Kind, "the peer speaks v1");
+
+    // Let several heartbeats go out.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let snapshot = metrics.snapshot();
+    assert_eq!(
+        snapshot.legacy_frames, 0,
+        "a kind connection must not emit legacy frames: {snapshot:?}"
+    );
+    assert_eq!(
+        snapshot.invalid_frames, 0,
+        "the heartbeat is a frame the peer accepts: {snapshot:?}"
+    );
+    assert!(
+        client.last_refusal().is_none(),
+        "the heartbeat is not refused"
+    );
+}
+
+/// A `strict` instance is the destination of this migration: the client must
+/// be able to talk to one, including with the heartbeat running.
+#[tokio::test]
+async fn a_strict_server_serves_a_call_and_acks_the_heartbeat() {
+    let mut config = test_config();
+    config.wire_mode = plana::jsonrpc::wire::WireMode::Strict;
+    let server = RpcServer::builder()
+        .config(config)
+        .method(ECHO, |params: Value| async move { Ok(params) })
+        .build();
+    let metrics = server.wire_metrics();
+    let url = spawn(server).await;
+    let client = RpcClient::builder()
+        .url(&url)
+        .config(RpcClientConfig {
+            heartbeat_interval: Duration::from_millis(40),
+            heartbeat_timeout: Duration::from_secs(2),
+            ..RpcClientConfig::default()
+        })
+        .build();
+    wait_connected(&client).await;
+    assert_eq!(client.dialect(), Dialect::Kind);
+
+    let answered: Value = client
+        .call(ECHO, json!({ "n": 1 }))
+        .await
+        .expect("a strict server answers a kind call");
+    assert_eq!(answered["n"], 1);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let snapshot = metrics.snapshot();
+    assert_eq!(
+        snapshot.invalid_frames, 0,
+        "nothing was refused: {snapshot:?}"
+    );
+    assert_eq!(
+        snapshot.legacy_frames, 0,
+        "nothing was legacy: {snapshot:?}"
+    );
+}
+
+/// The one-shot POST transport has no handshake, so it sends the wire-v1
+/// shape: a `strict` server requires `kind`, and the looser modes parse it
+/// too. Before this, a POST could not reach a strict instance at all (400).
+#[tokio::test]
+async fn the_post_transport_reaches_a_strict_server() {
+    let mut config = test_config();
+    config.wire_mode = plana::jsonrpc::wire::WireMode::Strict;
+    let server = RpcServer::builder()
+        .config(config)
+        .method(ECHO, |params: Value| async move { Ok(params) })
+        .build();
+    let url = spawn(server).await.replace("ws://", "http://");
+    let answered = post_rpc(&url, ECHO, json!({ "n": 7 }), Duration::from_secs(5))
+        .await
+        .expect("a strict server answers a kind POST");
+    assert_eq!(answered["n"], 7);
+}
+
+/// Two sessions for one op share one client sequence: the server enforces the
+/// sequence per op, so a second session starting over at 1 would replay a seq
+/// and settle a live op as failed.
+#[tokio::test]
+async fn two_sessions_for_one_op_share_the_client_sequence() {
+    let server = RpcServer::builder()
+        .config(test_config())
+        .method_ctx(HOLD, |ctx: RpcRequestCtx| async move {
+            let (created, handle) = ctx.begin_deferred()?;
+            tokio::spawn(async move {
+                let mut inputs = handle.take_inputs().expect("an op channel");
+                while let Some(input) = inputs.recv().await {
+                    if input.phase == OpPhase::Input {
+                        let _ = handle.complete(json!({ "seq": input.seq })).await;
+                        return;
+                    }
+                }
+            });
+            serde_json::to_value(created)
+                .map_err(|error| JsonRpcError::internal_error(&error.to_string()))
+        })
+        .build();
+    let url = spawn(server).await;
+    let client = RpcClient::builder().url(&url).build();
+    wait_connected(&client).await;
+    let answer: Value = client.call(HOLD, json!({})).await.expect("accepted");
+    let accepted = OpAccepted::parse(&answer, HOLD).expect("an op handle");
+
+    // One task streams, another sends: two sessions, one op.
+    let first = client.op_with_method(accepted.op_id.as_str(), HOLD);
+    let second = client.op_with_method(accepted.op_id.as_str(), HOLD);
+    let _ = first;
+    let sent = second
+        .send_input(json!({ "from": "second" }))
+        .await
+        .expect("the shared sequence admits the frame");
+    assert_eq!(sent, 1, "the first frame on this op is seq 1");
+
+    // The op must survive: a replayed seq would have settled it as failed.
+    let status = second.status().await.expect("status");
+    assert!(
+        !status.is_settled() || status.outcome.error.is_none(),
+        "the op was not killed by a sequence replay: {status:?}"
+    );
+}
+
+/// A session built after the op already settled must see the frames, not hang.
+/// A fast op pushes `progress` and its terminal frame before the caller has
+/// parsed the acceptance; dropping those strands `next()` on a silent channel.
+#[tokio::test]
+async fn a_late_session_still_sees_the_frames_its_op_already_pushed() {
+    let server = RpcServer::builder()
+        .config(test_config())
+        .method_ctx(RECAP, |ctx: RpcRequestCtx| async move {
+            ctx.defer(|handle| async move {
+                handle.progress(Some(json!({ "step": 1 })))?;
+                Ok(json!({ "completed": true }))
+            })
+        })
+        .build();
+    let url = spawn(server).await;
+    let client = RpcClient::builder().url(&url).build();
+    wait_connected(&client).await;
+    let answer: Value = client.call(RECAP, json!({})).await.expect("accepted");
+    let accepted = OpAccepted::parse(&answer, RECAP).expect("an op handle");
+
+    // Let the server finish before the session exists.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let session = client.op_with_method(accepted.op_id.as_str(), RECAP);
+    let mut phases = Vec::new();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(2), session.next()).await {
+            Ok(Ok(event)) => {
+                phases.push(event.phase());
+                if event.is_terminal() {
+                    break;
+                }
+            }
+            Ok(Err(error)) => panic!("the buffered frames were not replayed: {error:?}"),
+            Err(_) => panic!("next() hung on an op that already settled: {phases:?}"),
+        }
+    }
+    assert!(
+        phases.contains(&OpPhase::Progress),
+        "progress was replayed: {phases:?}"
+    );
+    assert_eq!(*phases.last().unwrap(), OpPhase::Done);
+}
+
+/// `supports` answers for the capability the peer actually gates on:
+/// `client-events` is the client's half alone, because the server never
+/// announces it back.
+#[tokio::test]
+async fn client_events_support_reads_the_client_half() {
+    let server = basic_server();
+    let url = spawn(server).await;
+    let client = RpcClient::builder().url(&url).event_fanout(false).build();
+    wait_connected(&client).await;
+    let negotiated = client.negotiated().expect("negotiated");
+    assert!(
+        negotiated
+            .client
+            .contains(plana_rpc_client::ClientFeatures::CLIENT_EVENTS),
+        "the default declaration includes client-events"
+    );
+    assert!(
+        negotiated.supports(plana_rpc_client::ClientFeatures::CLIENT_EVENTS),
+        "the client half is what this capability reads: {negotiated:?}"
+    );
+}

@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use plana::jsonrpc::{Id, JsonRpcRequest, JsonRpcResponse, JSONRPC_VERSION};
+use plana::jsonrpc::wire::Frame;
+use plana::jsonrpc::{Id, JsonRpcResponse};
 
 use crate::dialect::{
     EVENT_SUBSCRIBE_METHOD, EVENT_UNSUBSCRIBE_METHOD, NEGOTIATE_METHOD, OP_ATTACH_METHOD,
@@ -76,12 +77,15 @@ pub async fn post_rpc_raw(
     reject_ws_only(method)?;
     let (host, port, path) = parse_http_url(url)?;
 
-    let request = JsonRpcRequest {
-        jsonrpc: JSONRPC_VERSION.to_string(),
-        id: Some(Id::new_uuid()),
-        method: method.to_string(),
-        params: Some(params),
+    // The POST transport has no handshake, so it cannot know which shape the
+    // server reads. It sends the wire-v1 shape: a `strict` server requires
+    // `kind`, and `dual`/`legacy` servers parse it too (`parse_value` admits
+    // kind frames in every mode; a legacy server simply answers in the legacy
+    // shape, which the response reader accepts).
+    let Id::String(id) = Id::new_uuid() else {
+        unreachable!("new_uuid always builds a string id")
     };
+    let request = Frame::call(id, method.to_string(), Some(params));
     let body = serde_json::to_string(&request).map_err(|e| RpcError::Transport(e.to_string()))?;
 
     let io = async {
@@ -139,8 +143,42 @@ pub async fn post_rpc_raw(
         )));
     }
 
-    serde_json::from_slice::<JsonRpcResponse>(&body)
+    let value: serde_json::Value = serde_json::from_slice(&body)
+        .map_err(|e| RpcError::Transport(format!("malformed response body: {e}")))?;
+    serde_json::from_value::<JsonRpcResponse>(normalize_reply(value))
         .map_err(|e| RpcError::Transport(format!("malformed response body: {e}")))
+}
+
+/// Fold a kind `reply` into the response shape callers already read.
+///
+/// A wire-v1 acceptance carries its handle at the frame level
+/// (`kind: "reply", op_id, expires_in`), while the legacy shape puts it in
+/// `result`. The POST transport has no session to route a frame to, so it
+/// presents both as `result`, which is what every existing caller expects.
+fn normalize_reply(value: serde_json::Value) -> serde_json::Value {
+    let is_kind_reply = value.get("kind").and_then(serde_json::Value::as_str) == Some("reply");
+    if !is_kind_reply {
+        return value;
+    }
+    let Some(op_id) = value.get("op_id").and_then(serde_json::Value::as_str) else {
+        // A plain reply: only the envelope differs from the legacy shape.
+        let mut folded = value.clone();
+        if let Some(object) = folded.as_object_mut() {
+            object.remove("kind");
+        }
+        return folded;
+    };
+    let mut result = serde_json::json!({ "op_id": op_id });
+    for field in ["expires_in", "expires_at"] {
+        if let Some(found) = value.get(field) {
+            result[field] = found.clone();
+        }
+    }
+    serde_json::json!({
+        "jsonrpc": value.get("jsonrpc").cloned().unwrap_or(serde_json::Value::Null),
+        "id": value.get("id").cloned().unwrap_or(serde_json::Value::Null),
+        "result": result,
+    })
 }
 
 fn parse_http_url(url: &str) -> Result<(String, u16, String), RpcError> {

@@ -298,6 +298,14 @@ impl Negotiated {
     /// gates the *inbound* direction on the peer's declaration alone), so that
     /// rule reads [`Self::client`] directly.
     pub fn supports(&self, feature: ClientFeatures) -> bool {
+        if feature == ClientFeatures::CLIENT_EVENTS {
+            // The server gates the inbound direction on the peer's
+            // declaration alone and never announces it back, so requiring the
+            // server half here would answer `false` for a capability the peer
+            // accepts — and a TS port reading this would refuse client events
+            // the Rust client happily sends.
+            return self.client.contains(feature);
+        }
         self.server.contains(feature) && self.client.contains(feature)
     }
 }

@@ -499,7 +499,9 @@ pub struct OpSession {
     op_id: DeferredOpRef,
     method: Option<String>,
     reader: Arc<OpReader>,
-    next_client_seq: AtomicU64,
+    /// Shared with every other session for the same op: the server enforces
+    /// one client sequence per op, not per session.
+    next_client_seq: Arc<AtomicU64>,
 }
 
 impl std::fmt::Debug for OpSession {
@@ -517,13 +519,14 @@ impl OpSession {
         op_id: DeferredOpRef,
         method: Option<String>,
         frames: broadcast::Receiver<Frame>,
+        next_client_seq: Arc<AtomicU64>,
     ) -> Self {
         Self {
             client,
             op_id,
             method,
             reader: Arc::new(OpReader::new(frames)),
-            next_client_seq: AtomicU64::new(0),
+            next_client_seq,
         }
     }
 
