@@ -533,6 +533,18 @@ impl DeferredOps {
                 &self.inner.pending,
                 self.inner.config.max_retained,
             );
+            // The op registry is bounded separately and never evicts a
+            // live op, so a full registry must refuse here, before the
+            // deferred entry exists, rather than hand out an id whose
+            // channel could not be opened.
+            if let Some(registry) = &registry {
+                if !registry.reserve() {
+                    return Err(DeferredOpsError::Capacity {
+                        pending,
+                        max_pending: self.inner.config.max_pending,
+                    });
+                }
+            }
             state.insert(
                 &self.inner.pending,
                 op_id.clone(),
@@ -557,7 +569,10 @@ impl DeferredOps {
         };
         if let Some(registry) = &registry {
             let attached = (owner.connection_id != 0).then_some(origin);
-            registry.register(
+            // Reserved above: the only way this answers false is a concurrent
+            // fill between the reservation and here, and the registry is
+            // shared under the server, so a false here is a bug, not a state.
+            let registered = registry.register(
                 AcceptedOp {
                     op_id: created.op_id.as_str().to_string(),
                     method: method.to_string(),
@@ -571,6 +586,7 @@ impl DeferredOps {
                 attached,
                 self.inner.config.max_op_input_bytes,
             );
+            debug_assert!(registered, "op registry refused after reserve");
         }
         Ok((
             created,

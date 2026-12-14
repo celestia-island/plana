@@ -855,11 +855,20 @@ impl Connection<'_> {
             return true;
         }
         if !error.ends_the_channel() {
-            // The registry's own error keeps its code and reason (-32052
-            // unknown, -32056 not attached): the sender learns why without
-            // the refusal being shaped as an op frame.
+            // An op frame carries no id, so the refusal can only be a null-id
+            // reply — and the wire allows a null id only on a parse /
+            // invalid-request answer. The refusal is therefore shaped as
+            // -32600 and carries the registry's own code and reason in
+            // `data`, so the sender learns why without the frame falling
+            // back to a legacy shape.
             let wire: JsonRpcError = error.into();
-            return self.reply(OutReply::Error(FrameId::Null, wire)).await;
+            let refusal = JsonRpcError::invalid_request().with_data(json!({
+                "reason": "op_frame_refused",
+                "code": wire.code,
+                "detail": wire.data.as_ref().and_then(|data| data.get("detail")).cloned(),
+                "registry_reason": wire.data.as_ref().and_then(|data| data.get("reason")).cloned(),
+            }));
+            return self.reply(OutReply::Error(FrameId::Null, refusal)).await;
         }
         if matches!(error, OpFrameError::PhaseViolation { .. }) {
             self.metrics.bump(Counter::PhaseViolation);

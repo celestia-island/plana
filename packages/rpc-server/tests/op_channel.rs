@@ -117,6 +117,39 @@ fn test_config() -> RpcServerConfig {
     }
 }
 
+/// A refused op frame is answered on the sender's own lane as a null-id
+/// -32600 reply (the only null-id shape the wire allows) carrying the
+/// registry's code and detail in data; never as an op frame.
+fn assert_op_frame_refusal(frame: &Value, code: i64, detail: Option<&str>) {
+    assert!(
+        frame.get("phase").is_none(),
+        "a refusal is not an op frame: {frame}"
+    );
+    // A kind peer must receive a kind reply: a legacy response would be
+    // refused by a strict client and flagged ambiguous by a dual one.
+    assert_eq!(
+        frame["kind"], "reply",
+        "the refusal is a kind reply: {frame}"
+    );
+    let parsed =
+        plana::jsonrpc::Frame::parse_str(&frame.to_string(), plana::jsonrpc::WireMode::Strict)
+            .expect("the refusal is a valid strict kind frame");
+    assert!(!parsed.ambiguous, "{frame}");
+    assert_eq!(
+        frame["error"]["code"],
+        plana::jsonrpc::error_codes::INVALID_REQUEST,
+        "{frame}"
+    );
+    assert_eq!(frame["error"]["data"]["code"], code, "{frame}");
+    match detail {
+        Some(detail) => assert_eq!(frame["error"]["data"]["detail"], detail, "{frame}"),
+        None => assert!(
+            frame["error"]["data"]["registry_reason"].is_string(),
+            "{frame}"
+        ),
+    }
+}
+
 /// The principal hook reads the `x-user` header the test auth hook stored.
 fn principal_hook(auth: &AuthContext) -> Option<Principal> {
     auth.downcast_ref::<String>().map(Principal::new)
@@ -378,28 +411,29 @@ async fn unknown_and_unattached_op_frames_do_not_touch_a_live_op() {
     negotiate(&mut stranger, ID3, &["kind", "op"]).await;
     send_json(&mut stranger, op_frame(UNKNOWN_OP, "input", 1, "hold")).await;
     let unknown = recv_matching(&mut stranger, |frame| frame.get("error").is_some()).await;
-    assert!(
-        unknown.get("phase").is_none(),
-        "a refusal is not an op frame"
-    );
-    assert_eq!(unknown["error"]["code"], error_codes::OPS_UNKNOWN);
+    assert_op_frame_refusal(&unknown, error_codes::OPS_UNKNOWN, None);
+    assert_eq!(unknown["error"]["data"]["registry_reason"], "unknown_op_id");
 
     // A same-principal connection that is not attached may not drive the op,
     // and the refusal does not end it — whatever method or phase it names.
     send_json(&mut stranger, op_frame(&op_id, "input", 1, "hold")).await;
     let unattached = recv_matching(&mut stranger, |frame| frame.get("error").is_some()).await;
-    assert!(
-        unattached.get("phase").is_none(),
-        "a refusal is not an op frame"
+    assert_op_frame_refusal(
+        &unattached,
+        error_codes::PHASE_VIOLATION,
+        Some("not_attached"),
     );
-    assert_eq!(unattached["error"]["code"], error_codes::PHASE_VIOLATION);
-    assert_eq!(unattached["error"]["data"]["detail"], "not_attached");
 
     // A stranger naming a wrong method is still only a stranger: it must not
     // be judged a phase violation, or one frame would end someone else's op.
     send_json(&mut stranger, op_frame(&op_id, "input", 2, "other.method")).await;
     let stranger_wrong_method =
         recv_matching(&mut stranger, |frame| frame.get("error").is_some()).await;
+    assert_op_frame_refusal(
+        &stranger_wrong_method,
+        error_codes::PHASE_VIOLATION,
+        Some("not_attached"),
+    );
     assert_eq!(
         stranger_wrong_method["error"]["data"]["detail"], "not_attached",
         "ownership is judged before any content rule"
@@ -447,11 +481,7 @@ async fn attach_moves_the_channel_to_a_reconnected_same_principal() {
     // own lane as a plain reply, without ending the channel.
     send_json(&mut first, op_frame(&op_id, "input", 1, "hold")).await;
     let refused = recv_matching(&mut first, |frame| frame.get("error").is_some()).await;
-    assert!(
-        refused.get("phase").is_none(),
-        "a refusal is not an op frame"
-    );
-    assert_eq!(refused["error"]["data"]["detail"], "not_attached");
+    assert_op_frame_refusal(&refused, error_codes::PHASE_VIOLATION, Some("not_attached"));
 
     // The attached connection drives it and receives the terminal frame.
     send_json(&mut second, op_frame(&op_id, "input", 1, "hold")).await;
@@ -496,11 +526,7 @@ async fn another_principal_cannot_frame_collect_or_cancel_an_op() {
     // Bob's op frame names a different principal: answered, never delivered.
     send_json(&mut bob, op_frame(&op_id, "input", 1, "hold")).await;
     let frame_refused = recv_matching(&mut bob, |frame| frame.get("error").is_some()).await;
-    assert!(
-        frame_refused.get("phase").is_none(),
-        "a refusal is not an op frame"
-    );
-    assert_eq!(frame_refused["error"]["code"], error_codes::OPS_UNKNOWN);
+    assert_op_frame_refusal(&frame_refused, error_codes::OPS_UNKNOWN, None);
 
     // Bob cannot collect or cancel Alice's op.
     let collected = call_kind(&mut bob, ID4, OPS_RESULT_METHOD, json!({"op_id": op_id})).await;
@@ -619,6 +645,91 @@ fn http_client() -> reqwest::Client {
     reqwest::Client::new()
 }
 
+/// A terminal frame closes the input queue: a worker blocked on
+/// `inputs.recv()` wakes at once with `None` instead of waiting for the op
+/// window to expire.
+#[tokio::test]
+async fn a_terminal_frame_releases_a_blocked_worker() {
+    let (woke_tx, mut woke_rx) = tokio::sync::mpsc::unbounded_channel();
+    let server = RpcServer::builder()
+        .config(test_config())
+        .method_ctx("blocking", move |ctx: RpcRequestCtx| {
+            let woke_tx = woke_tx.clone();
+            Box::pin(async move {
+                let (created, handle) = ctx.begin_deferred()?;
+                tokio::spawn(async move {
+                    let mut inputs = handle.take_inputs().expect("an op channel");
+                    // Take the one valid frame, then block on the next: a
+                    // worker waiting for more input is the one a terminal
+                    // frame has to release.
+                    let _first = inputs.recv().await;
+                    let outcome = inputs.recv().await;
+                    let _ = woke_tx.send(outcome.is_none());
+                });
+                serde_json::to_value(created)
+                    .map_err(|error| JsonRpcError::internal_error(&error.to_string()))
+            })
+        })
+        .build();
+    let url = spawn(server, "/api/ws").await;
+    let mut ws = connect(&url).await;
+    negotiate(&mut ws, ID1, &["kind", "op"]).await;
+    let answer = call_kind(&mut ws, ID2, "blocking", json!({})).await;
+    let op_id = answer["op_id"].as_str().expect("op_id").to_string();
+
+    // A valid frame is delivered; the worker now waits for the next one.
+    send_json(&mut ws, op_frame(&op_id, "input", 5, "blocking")).await;
+    // A replayed seq is a phase violation: the channel ends here and the
+    // blocked worker must wake.
+    send_json(&mut ws, op_frame(&op_id, "input", 5, "blocking")).await;
+    let terminal = recv_matching(&mut ws, |frame| frame["phase"] == "error").await;
+    assert_eq!(terminal["error"]["code"], error_codes::PHASE_VIOLATION);
+
+    let woke = tokio::time::timeout(Duration::from_secs(2), woke_rx.recv())
+        .await
+        .expect("the blocked worker is released when the channel ends");
+    assert_eq!(woke, Some(true), "recv() answered None, not a frame");
+}
+
+/// The op registry's bound is the deferred registry's NORMALIZED retention:
+/// when `max_retained` is configured below `max_pending` the deferred
+/// registry raises it, and the op registry must follow, or a live op would be
+/// evicted while its outcome is still collectable.
+#[tokio::test]
+async fn the_registry_bound_follows_the_normalized_retention() {
+    let mut config = test_config();
+    config.deferred_ops.max_pending = 4;
+    config.deferred_ops.max_retained = 2;
+    let server = RpcServer::builder()
+        .config(config)
+        .method_ctx("hold", |ctx: RpcRequestCtx| {
+            Box::pin(async move {
+                let (created, _handle) = ctx.begin_deferred()?;
+                serde_json::to_value(created)
+                    .map_err(|error| JsonRpcError::internal_error(&error.to_string()))
+            })
+        })
+        .build();
+    assert_eq!(server.pending_ops().max_entries(), 4, "normalized, not raw");
+    let url = spawn(server, "/api/ws").await;
+    let mut ws = connect(&url).await;
+    negotiate(&mut ws, ID1, &["kind", "op"]).await;
+
+    // Three live ops fit: none is evicted to make room for the next.
+    let mut ids = Vec::new();
+    for id in [ID2, ID3, ID4] {
+        let answer = call_kind(&mut ws, id, "hold", json!({})).await;
+        ids.push(answer["op_id"].as_str().expect("op_id").to_string());
+    }
+    for (index, op_id) in ids.iter().enumerate() {
+        let status = call_kind(&mut ws, ID5, "op.status", json!({"op_id": op_id})).await;
+        assert_eq!(
+            status["result"]["status"], "pending",
+            "op {index} is live: {status}"
+        );
+    }
+}
+
 /// A server with the principal hook plus one extra deferring method.
 fn principal_server_with(
     handler: impl Fn(
@@ -730,11 +841,7 @@ async fn detach_stops_pushes_but_the_op_stays_authoritative() {
     // No attached connection: an input frame is refused, not delivered.
     send_json(&mut ws, op_frame(&op_id, "input", 1, "detachable")).await;
     let refused = recv_matching(&mut ws, |frame| frame.get("error").is_some()).await;
-    assert!(
-        refused.get("phase").is_none(),
-        "a refusal is not an op frame"
-    );
-    assert_eq!(refused["error"]["data"]["detail"], "not_attached");
+    assert_op_frame_refusal(&refused, error_codes::PHASE_VIOLATION, Some("not_attached"));
 
     // The authoritative status still answers, and cancel still reaches the
     // worker even though no frame is pushed back.

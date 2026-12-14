@@ -373,9 +373,12 @@ impl RpcServerBuilder {
 
     pub fn build(self) -> RpcServer {
         let max = self.config.max_connections.max(1);
-        // Read before `config` is moved into the server below.
-        let max_op_entries = self.config.deferred_ops.max_retained;
         let deferred = DeferredOps::new(self.config.deferred_ops.clone());
+        // The op registry shares the deferred registry's retention bound as
+        // the deferred registry NORMALIZED it (max_retained is raised to at
+        // least max_pending): reading the raw value here could leave the op
+        // registry smaller than the deferred one and evict live ops.
+        let max_op_entries = deferred.config().max_retained;
         let mut methods = self.methods;
         // Built-in collection surface: every server speaks it, so no service
         // hand-rolls its own collection method (a service may still override

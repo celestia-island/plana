@@ -625,12 +625,13 @@ impl Default for PendingOps {
     }
 }
 
-/// Evict retained entries beyond `keep` so a registration always has room.
-/// Terminal entries go first (their only remaining value is an `op.status`
-/// answer), oldest expiry first; live entries are never evicted.
-fn evict_for_capacity(table: &mut HashMap<String, OpEntry>, keep: usize) {
+/// Make room for one more entry. Terminal entries go first (their only
+/// remaining value is an `op.status` answer), oldest expiry first. A live
+/// entry is never evicted: an op whose worker is still running must stay
+/// collectable. Answers whether room was made.
+fn evict_for_capacity(table: &mut HashMap<String, OpEntry>, keep: usize) -> bool {
     if table.len() <= keep {
-        return;
+        return true;
     }
     let mut terminal: Vec<(i64, String)> = table
         .iter()
@@ -639,23 +640,12 @@ fn evict_for_capacity(table: &mut HashMap<String, OpEntry>, keep: usize) {
         .collect();
     terminal.sort();
     for (_, op_id) in terminal {
-        if table.len() <= keep {
-            return;
-        }
         table.remove(&op_id);
+        if table.len() <= keep {
+            return true;
+        }
     }
-    // Every remaining entry is live: drop the one closest to its window so a
-    // new acceptance is still admitted rather than refused outright.
-    while table.len() > keep {
-        let oldest = table
-            .iter()
-            .min_by_key(|(_, entry)| entry.accepted.expires_at_ms)
-            .map(|(op_id, _)| op_id.clone());
-        let Some(oldest) = oldest else {
-            return;
-        };
-        table.remove(&oldest);
-    }
+    table.len() <= keep
 }
 
 impl PendingOps {
@@ -676,7 +666,8 @@ impl PendingOps {
     /// only need the table (instrumentation, tests); the dispatch path uses
     /// [`PendingOps::register`] through [`crate::DeferredOps::begin_with`].
     pub fn record(&self, accepted: AcceptedOp) {
-        self.register(accepted, None, crate::deferred::DEFAULT_MAX_OP_INPUT_BYTES);
+        // Instrumentation helper: a full registry silently drops the record.
+        let _ = self.register(accepted, None, crate::deferred::DEFAULT_MAX_OP_INPUT_BYTES);
     }
 
     /// Register one acceptance and open its op channel.
@@ -690,11 +681,15 @@ impl PendingOps {
         accepted: AcceptedOp,
         owner: Option<OutboundHandle>,
         max_input_bytes: usize,
-    ) {
+    ) -> bool {
         let now = now_ms();
         let mut table = self.table.lock().unwrap();
         table.retain(|_, entry| now < entry.accepted.expires_at_ms);
-        evict_for_capacity(&mut table, self.max_entries.saturating_sub(1));
+        // Only expired or terminal entries make room; a live op is never
+        // evicted, so a full registry refuses instead.
+        if !evict_for_capacity(&mut table, self.max_entries.saturating_sub(1)) {
+            return false;
+        }
         let (inputs, inputs_rx) = mpsc::channel(OP_INPUT_QUEUE_CAPACITY);
         table.insert(
             accepted.op_id.clone(),
@@ -711,6 +706,17 @@ impl PendingOps {
                 terminal: false,
             },
         );
+        true
+    }
+
+    /// Whether a registration would be admitted right now: expired and
+    /// terminal entries are swept first. A caller that must not insert into
+    /// two tables and then roll one back asks this before reserving.
+    pub fn reserve(&self) -> bool {
+        let now = now_ms();
+        let mut table = self.table.lock().unwrap();
+        table.retain(|_, entry| now < entry.accepted.expires_at_ms);
+        evict_for_capacity(&mut table, self.max_entries.saturating_sub(1))
     }
 
     /// Look a live acceptance up. An acceptance whose window closed is
@@ -876,17 +882,6 @@ impl PendingOps {
                 Err(OpFrameError::Terminal)
             }
         }
-    }
-
-    /// The seq the next server-originated frame for this op will carry,
-    /// without consuming it. Used to answer a refusal to a caller that does
-    /// not own the channel.
-    pub fn next_server_seq(&self, op_id: &str) -> Option<u64> {
-        self.table
-            .lock()
-            .unwrap()
-            .get(op_id)
-            .map(|entry| entry.next_seq)
     }
 
     /// Bind `connection_id` as the op's new owner (same principal only).
