@@ -33,6 +33,7 @@ const ID4: &str = "01912345-6789-7abc-8def-0123456789c4";
 const ID5: &str = "01912345-6789-7abc-8def-0123456789c5";
 const ID6: &str = "01912345-6789-7abc-8def-0123456789c6";
 const ID7: &str = "01912345-6789-7abc-8def-0123456789c7";
+const ID8: &str = "01912345-6789-7abc-8def-0123456789c8";
 
 async fn spawn(server: RpcServer, path: &str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -512,6 +513,28 @@ async fn the_feature_is_gated_on_the_instance_the_peer_and_the_transport() {
         "{body}"
     );
     assert_eq!(body["error"]["data"]["reason"], "transport_unsupported");
+
+    // The instance gate outranks the transport gate: an instance that never
+    // mounted the hub answers server_disabled even over HTTP, where a mounted
+    // hub answers transport_unsupported. Swapping the two checks turns this
+    // assertion red.
+    let server = RpcServer::builder().build();
+    let url = spawn(server, "/api/ws").await;
+    let http_url = url.replace("ws://", "http://");
+    let body: Value = http_client()
+        .post(&http_url)
+        .json(&json!({"jsonrpc": "2.0", "kind": "call", "id": ID8, "method": EVENT_SUBSCRIBE_METHOD, "params": {"topic": "chat.message"}}))
+        .send()
+        .await
+        .expect("http call")
+        .json()
+        .await
+        .expect("json body");
+    assert_eq!(
+        body["error"]["data"]["reason"], "feature_required",
+        "{body}"
+    );
+    assert_eq!(body["error"]["data"]["detail"], "server_disabled", "{body}");
 }
 
 /// The observation hook is a publisher, not a dead end: it gets the hub (to fan

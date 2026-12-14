@@ -198,8 +198,9 @@ impl BroadcastHub {
         Self {
             inner: Arc::new(HubInner {
                 state: Mutex::new(HubState::default()),
-                // A budget of zero would refuse every subscription; the server
-                // builder clamps the config the same way.
+                // A budget of zero would refuse every subscription, so it is
+                // raised to one here (the builder passes the configured value
+                // through unchanged: a configured 0 reads back as 1).
                 max_topics_per_connection: max_topics_per_connection.max(1),
                 metrics,
             }),
@@ -213,10 +214,13 @@ impl BroadcastHub {
 
     /// Subscribe `connection_id` (as `principal`) to `topic`.
     ///
-    /// Idempotent: a topic this identity already holds is refreshed in place
-    /// (a reconnect re-subscribing through the same identity must not consume a
-    /// second slot) and consumes no budget. Returns how many topics the identity
-    /// holds afterwards.
+    /// Idempotent: a topic this identity already holds is refreshed in place and
+    /// consumes no budget. Identity is `(connection_id, principal)`, and a
+    /// reconnect gets a fresh connection id, so a reconnecting client starts
+    /// with no subscriptions and must subscribe again — nothing is inherited.
+    /// The topic is matched byte for byte: no case folding, no whitespace or
+    /// unicode normalization (the wire layer only trims and bounds the name).
+    /// Returns how many topics the identity holds afterwards.
     pub fn subscribe(
         &self,
         topic: &str,
