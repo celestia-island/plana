@@ -1238,10 +1238,17 @@ mod tests {
     #[tokio::test]
     async fn a_closed_handle_reports_drops_instead_of_hanging() {
         let handle = OutboundHandle::closed();
-        let started = Instant::now();
-        assert!(handle.try_notify("ops.settled", json!({})).is_err());
-        assert!(handle.notify("ops.settled", json!({})).await.is_err());
-        assert!(started.elapsed() < Duration::from_millis(50));
+        // A closed handle reports the drop instead of waiting on a lane
+        // nobody drains. The point is the absence of a hang, so the bound is
+        // generous: a tight wall-clock limit turns scheduler jitter under a
+        // loaded gate into a red test without saying anything about the
+        // behaviour.
+        let reported = tokio::time::timeout(Duration::from_secs(5), async {
+            assert!(handle.try_notify("ops.settled", json!({})).is_err());
+            assert!(handle.notify("ops.settled", json!({})).await.is_err());
+        })
+        .await;
+        assert!(reported.is_ok(), "a closed handle must not hang");
         assert_eq!(handle.features(), Features::empty());
     }
 
