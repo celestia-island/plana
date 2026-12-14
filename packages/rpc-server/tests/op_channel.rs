@@ -131,10 +131,8 @@ fn assert_op_frame_refusal(frame: &Value, code: i64, detail: Option<&str>) {
         frame["kind"], "reply",
         "the refusal is a kind reply: {frame}"
     );
-    let parsed =
-        plana::jsonrpc::Frame::parse_str(&frame.to_string(), plana::jsonrpc::WireMode::Strict)
-            .expect("the refusal is a valid strict kind frame");
-    let _ = parsed;
+    plana::jsonrpc::Frame::parse_str(&frame.to_string(), plana::jsonrpc::WireMode::Strict)
+        .expect("the refusal is a valid strict kind frame");
     assert_eq!(
         frame["error"]["code"],
         plana::jsonrpc::error_codes::INVALID_REQUEST,
@@ -778,6 +776,57 @@ async fn a_full_registry_refuses_instead_of_evicting_a_live_op() {
     }
     assert_eq!(deferred.pending_len(), before, "nothing was inserted");
     assert!(registry.contains(&first.op_id), "the live op survives");
+}
+/// Reservations never exceed the bound: once every slot is either taken or
+/// promised, a further reservation is refused. A saturating arithmetic would
+/// keep handing out promises past `max_entries` once the promises alone
+/// filled it.
+#[test]
+fn reservations_never_exceed_the_bound() {
+    let ops = plana_rpc_server::PendingOps::with_max_entries(2);
+    assert!(ops.reserve(), "slot 1");
+    assert!(ops.reserve(), "slot 2");
+    assert!(!ops.reserve(), "both slots are promised; no third");
+    assert!(!ops.reserve(), "and still none");
+}
+
+/// The registry is consulted before the deferred entry exists: a refused
+/// dispatch leaves no trace in the deferred table either, which is what
+/// tells "refused up front" apart from "inserted, then rolled back".
+#[tokio::test]
+async fn a_refused_dispatch_leaves_no_deferred_entry() {
+    let registry = plana_rpc_server::PendingOps::with_max_entries(1);
+    let live = || {
+        plana_rpc_server::AcceptedOp::new(
+            plana::jsonrpc::deferred::DeferredOpRef::new_random()
+                .as_str()
+                .to_string(),
+            "m".to_string(),
+            1,
+            Principal::anonymous(),
+            1800,
+            i64::MAX,
+        )
+    };
+    assert!(registry.register(live(), None, 1024));
+    let deferred = plana_rpc_server::DeferredOps::new(Default::default());
+    let retained = deferred.retained_len();
+    let pending = deferred.pending_len();
+    assert!(matches!(
+        deferred.begin_with(
+            "m",
+            plana_rpc_server::OutboundHandle::closed(),
+            plana_rpc_server::OpOwner::new(Principal::anonymous(), 1),
+            Some(registry.clone()),
+        ),
+        Err(plana_rpc_server::DeferredOpsError::OpRegistryFull { max_entries: 1 })
+    ));
+    assert_eq!(
+        deferred.retained_len(),
+        retained,
+        "no entry was ever created"
+    );
+    assert_eq!(deferred.pending_len(), pending);
 }
 /// A server with the principal hook plus one extra deferring method.
 fn principal_server_with(

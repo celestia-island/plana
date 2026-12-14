@@ -672,8 +672,20 @@ impl PendingOps {
     /// only need the table (instrumentation, tests); the dispatch path uses
     /// [`PendingOps::register`] through [`crate::DeferredOps::begin_with`].
     pub fn record(&self, accepted: AcceptedOp) {
-        // Instrumentation helper: a full registry silently drops the record.
-        let _ = self.register(accepted, None, crate::deferred::DEFAULT_MAX_OP_INPUT_BYTES);
+        // Instrumentation helper: judged on its own merits, never at the
+        // expense of a reservation a dispatch is about to consume. A full
+        // registry silently drops the record.
+        let now = now_ms();
+        let mut table = self.table.lock().unwrap();
+        table.retain(|_, entry| now < entry.accepted.expires_at_ms);
+        if evict_for_capacity(&mut table, self.max_entries.saturating_sub(1)) {
+            insert_entry(
+                &mut table,
+                accepted,
+                None,
+                crate::deferred::DEFAULT_MAX_OP_INPUT_BYTES,
+            );
+        }
     }
 
     /// Register one acceptance and open its op channel.
@@ -704,22 +716,7 @@ impl PendingOps {
         if !reserved && !evict_for_capacity(&mut table, self.max_entries.saturating_sub(1)) {
             return false;
         }
-        let (inputs, inputs_rx) = mpsc::channel(OP_INPUT_QUEUE_CAPACITY);
-        table.insert(
-            accepted.op_id.clone(),
-            OpEntry {
-                accepted,
-                owner,
-                next_seq: 1,
-                last_client_seq: 0,
-                outstanding_asks: BTreeSet::new(),
-                input_bytes: 0,
-                max_input_bytes: max_input_bytes.max(1),
-                inputs: Some(inputs),
-                inputs_rx: Some(inputs_rx),
-                terminal: false,
-            },
-        );
+        insert_entry(&mut table, accepted, owner, max_input_bytes);
         true
     }
 
@@ -731,12 +728,22 @@ impl PendingOps {
         let mut table = self.table.lock().unwrap();
         table.retain(|_, entry| now < entry.accepted.expires_at_ms);
         let reserved = self.reserved.load(Ordering::Relaxed);
-        // Account for slots already promised to an in-flight registration.
-        evict_for_capacity(&mut table, self.max_entries.saturating_sub(1 + reserved))
-            && self
-                .reserved
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-                .is_ok()
+        // Every slot is either taken, or already promised to an in-flight
+        // registration, or this one. The promises alone may never exceed the
+        // bound, whatever the table holds: no eviction makes room for a
+        // promise, and a saturating subtraction would keep handing them out.
+        let promised = reserved.saturating_add(1);
+        if promised > self.max_entries {
+            return false;
+        }
+        if table.len().saturating_add(promised) > self.max_entries
+            && !evict_for_capacity(&mut table, self.max_entries - promised)
+        {
+            return false;
+        }
+        self.reserved
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .is_ok()
     }
 
     /// Look a live acceptance up. An acceptance whose window closed is
@@ -1156,6 +1163,31 @@ pub(crate) fn negotiation_result(declared: Features, mode: WireMode) -> Value {
 /// tell the caller the op it can collect (`-32051`).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct DeferralCell(Arc<Mutex<Option<DeferredOpCreated>>>);
+
+/// Open the op channel and insert it; capacity was judged by the caller.
+fn insert_entry(
+    table: &mut HashMap<String, OpEntry>,
+    accepted: AcceptedOp,
+    owner: Option<OutboundHandle>,
+    max_input_bytes: usize,
+) {
+    let (inputs, inputs_rx) = mpsc::channel(OP_INPUT_QUEUE_CAPACITY);
+    table.insert(
+        accepted.op_id.clone(),
+        OpEntry {
+            accepted,
+            owner,
+            next_seq: 1,
+            last_client_seq: 0,
+            outstanding_asks: BTreeSet::new(),
+            input_bytes: 0,
+            max_input_bytes: max_input_bytes.max(1),
+            inputs: Some(inputs),
+            inputs_rx: Some(inputs_rx),
+            terminal: false,
+        },
+    );
+}
 
 impl DeferralCell {
     pub(crate) fn record(&self, created: DeferredOpCreated) {
