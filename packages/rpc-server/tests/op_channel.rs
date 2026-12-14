@@ -1199,9 +1199,6 @@ async fn a_terminal_op_drops_later_client_frames() {
     assert_eq!(status["result"]["status"], "completed");
 }
 
-/// Assert no event with this method arrives within `window`. The advisory
-/// settlement announcement is the one this file watches for: it must follow the
-/// connection the op is attached to, never an old or a stranger connection.
 /// Neither a terminal op frame nor an `ops.settled` announcement arrives for
 /// `window`. Both conditions share one window on purpose: draining the stream
 /// for one of them would leave the other reading an empty socket and passing
@@ -1222,6 +1219,9 @@ async fn assert_no_op_frame_and_no_settlement(ws: &mut Ws, window: Duration) {
     }
 }
 
+/// Assert no event with this method arrives within `window`. The advisory
+/// settlement announcement is the one this file watches for: it must follow the
+/// connection the op is attached to, never an old or a stranger connection.
 async fn assert_no_event(ws: &mut Ws, method: &str, window: Duration) {
     let deadline = tokio::time::Instant::now() + window;
     loop {
@@ -1280,8 +1280,7 @@ async fn attach_moves_the_settlement_announcement_to_the_reconnected_connection(
     let settled = recv_matching(&mut second, |frame| frame["method"] == OPS_SETTLED_METHOD).await;
     assert_eq!(settled["params"]["op_id"], op_id, "{settled}");
     assert_eq!(settled["params"]["status"], "completed");
-    assert_no_event(&mut first, OPS_SETTLED_METHOD, Duration::from_millis(300)).await;
-    assert_no_op_frame(&mut first).await;
+    assert_no_op_frame_and_no_settlement(&mut first, Duration::from_millis(300)).await;
 }
 
 /// `op.detach` moves the advisory announcement to a closed lane: no terminal
