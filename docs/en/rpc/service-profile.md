@@ -9,10 +9,12 @@ and that third parties may reimplement. The protocol and the
 `gateway.celestia.world`) are celestia's own deployments of it.
 
 The profile is a *narrow* dialect of JSON-RPC 2.0: everything a client can
-do is a request/response call or the heartbeat notification. There are no
-client-initiated notification handlers, no batch input, no server-initiated
-streams other than handler-pushed notifications on an established
-connection.
+do is a request/response call, the heartbeat notification, and — once the
+connection declared the matching feature — a client `event` notification
+(`client-events`) or a client `op` frame (`op`). There is no batch
+input, and no server-initiated stream other than handler-pushed
+notifications on an established connection. Declaring `op` or
+`reverse-call` implies `kind`: those paths send kind frames.
 
 ## 1. Envelope
 
@@ -45,7 +47,9 @@ Capabilities are negotiated per connection, never by a version bump:
 peer's feature set (`kind`, `op`, `event-fanout`, `client-events`,
 `reverse-call`) and answers the server set plus the configured dialect. In
 `dual` mode the server emits `kind` frames only to peers that declared
-`kind` (a legacy request keeps the legacy answer); `legacy` always answers
+`kind`; the dialect follows the connection's declaration, not the shape of
+the individual request (a peer that declared `kind` receives kind replies
+even to a legacy-shaped request whose id is a UUID). `legacy` always answers
 the pre-wire shape, and `strict` requires `kind` and refuses a legacy
 frame with `-32600` + `data.reason = "missing_kind"`. Inbound `event` and
 `op` frames require the declared `client-events` / `op` feature; the
@@ -223,7 +227,9 @@ method map or deny it through the request guard. The wire shapes are the
 `plana::jsonrpc::deferred` types; `plana-rpc-client`'s `RpcClient::await_op`
 collects by the `ops.settled` notification when it arrives and by polling
 `ops.result` otherwise, towards a caller-supplied deadline.
-- Client-sent `Response` frames are ignored with a warning.
+- Client-sent `reply` / `Response` frames complete a pending server-initiated
+  call (including an op-acceptance answer, which resolves to the op handle);
+  a reply that matches no pending call is ignored with a warning.
 
 ## 9. Authentication model
 

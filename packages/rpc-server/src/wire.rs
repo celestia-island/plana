@@ -293,6 +293,20 @@ pub struct AcceptedOp {
     pub expires_at_ms: i64,
 }
 
+impl AcceptedOp {
+    /// True once the advertised window has closed.
+    pub fn is_expired(&self, now_ms: i64) -> bool {
+        now_ms >= self.expires_at_ms
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or(i64::MAX)
+}
+
 /// The server-side op-acceptance table.
 ///
 /// P0b1 records an acceptance and resolves it for inbound client op frames
@@ -305,27 +319,42 @@ pub struct PendingOps(Arc<Mutex<HashMap<String, AcceptedOp>>>);
 
 impl PendingOps {
     /// Record one acceptance. A repeated op id keeps the latest entry (an op id
-    /// is minted per acceptance and never reused by this build).
+    /// is minted per acceptance and never reused by this build). Recording
+    /// also retires every acceptance whose advertised window has closed, so
+    /// the table is bounded by the live window rather than by history.
     pub fn record(&self, accepted: AcceptedOp) {
-        self.0
-            .lock()
-            .unwrap()
-            .insert(accepted.op_id.clone(), accepted);
+        let mut table = self.0.lock().unwrap();
+        table.retain(|_, entry| !entry.is_expired(now_ms()));
+        table.insert(accepted.op_id.clone(), accepted);
     }
 
-    /// Look an acceptance up.
+    /// Look a live acceptance up. An acceptance whose window closed is not
+    /// returned: the op registry no longer holds its work, so its channel
+    /// must not keep accepting frames.
     pub fn get(&self, op_id: &str) -> Option<AcceptedOp> {
-        self.0.lock().unwrap().get(op_id).cloned()
+        let table = self.0.lock().unwrap();
+        table
+            .get(op_id)
+            .filter(|entry| !entry.is_expired(now_ms()))
+            .cloned()
     }
 
-    /// True when this server issued `op_id` and has not retired it.
+    /// True when this server issued `op_id` and it is still live.
     pub fn contains(&self, op_id: &str) -> bool {
-        self.0.lock().unwrap().contains_key(op_id)
+        self.get(op_id).is_some()
     }
 
     /// Retire one acceptance (terminal frame sent, or the op channel is done).
     pub fn remove(&self, op_id: &str) -> Option<AcceptedOp> {
         self.0.lock().unwrap().remove(op_id)
+    }
+
+    /// Retire every acceptance whose window has closed. Returns how many.
+    pub fn retire_expired(&self) -> usize {
+        let mut table = self.0.lock().unwrap();
+        let before = table.len();
+        table.retain(|_, entry| !entry.is_expired(now_ms()));
+        before - table.len()
     }
 
     /// Number of live acceptances.
@@ -367,6 +396,13 @@ pub(crate) fn parse_negotiation(params: &Value) -> Result<Features, JsonRpcError
             )));
         };
         declared.insert(feature);
+    }
+    // A peer that speaks `op` or `reverse-call` frames is sent kind frames
+    // by those paths (the terminal op error, the server-initiated call), so it
+    // necessarily reads `kind`. Implying it here keeps the server's promise
+    // never to send a kind frame to a peer that did not declare it.
+    if declared.contains(Features::OP) || declared.contains(Features::REVERSE_CALL) {
+        declared.insert(Features::KIND);
     }
     Ok(declared)
 }
@@ -421,6 +457,21 @@ mod tests {
         }
         assert_eq!(Features::from_name("no-such-feature"), None);
         assert_eq!(Features::from_name("Kind"), None, "names are exact");
+    }
+
+    /// Declaring `op` or `reverse-call` implies `kind`: those paths send
+    /// kind frames, so a peer that reads them reads `kind`.
+    #[test]
+    fn op_and_reverse_call_imply_kind() {
+        for declared in [vec!["op"], vec!["reverse-call"], vec!["op", "reverse-call"]] {
+            let features =
+                parse_negotiation(&json!({ "features": declared })).expect("known features");
+            assert!(features.contains(Features::KIND), "{declared:?}");
+        }
+        // A peer that declares neither still reads no kind frames.
+        let plain =
+            parse_negotiation(&json!({ "features": ["client-events"] })).expect("known features");
+        assert!(!plain.contains(Features::KIND));
     }
 
     #[test]

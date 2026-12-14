@@ -8,9 +8,7 @@
 实现。协议与 [`plana-rpc-server`] 框架均为开放实现；托管实例（如
 `gateway.celestia.world`）是 celestia 自己的部署。
 
-本档案是 JSON-RPC 2.0 的一个**窄方言**：客户端能做的一切就是请求/响应
-调用与心跳通知。没有客户端发起的通知处理器、没有批量输入、没有服务端
-主动发起的流（已建立连接上由 handler 推送的通知除外）。
+本档案是 JSON-RPC 2.0 的一个**窄方言**：客户端能做的是请求/响应调用、心跳通知，以及在连接声明了对应能力后的客户端 `event` 通知（`client-events`）或客户端 `op` 帧（`op`）。没有批量输入，没有服务端主动发起的流（已建立连接上由 handler 推送的通知除外）。声明 `op` 或 `reverse-call` 蕴含 `kind`：这两条路径会发送 kind 帧。
 
 ## 1. 信封
 
@@ -37,7 +35,8 @@
 `rpc.negotiate {"protocol_version": 1, "features": [...]}` 记录对端能力
 集（`kind`、`op`、`event-fanout`、`client-events`、`reverse-call`），并
 应答服务端能力集与当前配置的方言。`dual` 模式只向声明了 `kind` 的对端
-发 `kind` 帧（旧形状请求仍收到旧形状应答）；`legacy` 永远应答线框之前
+发 `kind` 帧；方言跟随连接的声明而非单个请求的形状（声明了 `kind` 的对端，
+即使收到的是 id 为 UUID 的旧形状请求，也会收到 kind 应答）；`legacy` 永远应答线框之前
 的形状；`strict` 要求 `kind`，并以 `-32600` + `data.reason =
 "missing_kind"` 拒绝旧形状帧。入站 `event` / `op` 帧要求对端声明
 `client-events` / `op`；心跳属控制帧，豁免该要求。

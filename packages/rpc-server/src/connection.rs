@@ -49,8 +49,55 @@ pub(crate) enum Wire {
 #[derive(Debug)]
 pub struct LaneClosed;
 
-/// The outcome a peer delivers for one server-initiated call.
-pub type CallReply = oneshot::Receiver<Result<Value, JsonRpcError>>;
+/// The outcome a peer delivers for one server-initiated call. Dropping it
+/// before the reply arrives abandons the pairing, so the pending table never
+/// keeps an entry nobody is waiting on.
+pub struct CallReply {
+    receiver: Option<oneshot::Receiver<Result<Value, JsonRpcError>>>,
+    abandon: PendingReplies,
+    key: String,
+}
+
+impl CallReply {
+    /// The reply outcome, or `None` when the connection ended first.
+    pub async fn resolved(mut self) -> Option<Result<Value, JsonRpcError>> {
+        // Taking the receiver leaves an empty slot; the drop guard then
+        // unregisters a pairing nobody waits on (a completed reply has already
+        // left the table, so the cancel is a no-op).
+        self.receiver.take()?.await.ok()
+    }
+}
+
+impl std::future::Future for CallReply {
+    type Output = Option<Result<Value, JsonRpcError>>;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        // A taken receiver means the reply already arrived (or the pairing
+        // was dropped): polling again answers None, the way a finished
+        // oneshot does.
+        let Some(receiver) = self.receiver.as_mut() else {
+            return std::task::Poll::Ready(None);
+        };
+        // A oneshot receiver is Unpin; polling in place leaves it registered
+        // until the reply arrives, and the drop guard still abandons it.
+        match std::pin::Pin::new(receiver).poll(cx) {
+            std::task::Poll::Ready(outcome) => {
+                let _ = self.receiver.take();
+                std::task::Poll::Ready(outcome.ok())
+            }
+            std::task::Poll::Pending => std::task::Poll::Pending,
+        }
+    }
+}
+
+impl Drop for CallReply {
+    fn drop(&mut self) {
+        self.abandon.cancel(&self.key);
+    }
+}
 
 type ReplySender = oneshot::Sender<Result<Value, JsonRpcError>>;
 
@@ -61,8 +108,12 @@ struct PendingReplies(Arc<Mutex<HashMap<String, ReplySender>>>);
 impl PendingReplies {
     fn register(&self, key: String) -> CallReply {
         let (sender, receiver) = oneshot::channel();
-        self.0.lock().unwrap().insert(key, sender);
-        receiver
+        self.0.lock().unwrap().insert(key.clone(), sender);
+        CallReply {
+            receiver: Some(receiver),
+            abandon: self.clone(),
+            key,
+        }
     }
 
     fn cancel(&self, key: &str) {
@@ -75,6 +126,17 @@ impl PendingReplies {
         };
         let _ = sender.send(outcome);
         true
+    }
+}
+
+/// A handler that began a deferred op and then answered with an error has
+/// no caller for that op: cancel it in the registry and retire it from the
+/// acceptance table, so a failing handler cannot fill the pending window
+/// with work nobody will collect.
+pub(crate) fn abandon_acceptance(server: &RpcServer, acceptance: &DeferralCell) {
+    if let Some(created) = acceptance.take() {
+        let _ = server.deferred.cancel(&created.op_id);
+        server.pending_ops().remove(created.op_id.as_str());
     }
 }
 
@@ -585,7 +647,10 @@ impl Connection<'_> {
                 self.finish_acceptance(id, &method, result, &acceptance)
                     .await
             }
-            Ok(Err(error)) => self.reply(OutReply::Error(id, error)).await,
+            Ok(Err(error)) => {
+                abandon_acceptance(self.server, &acceptance);
+                self.reply(OutReply::Error(id, error)).await
+            }
             Err(_) => {
                 // The handler future is dropped by the timeout; the
                 // cancelled result never reaches the wire.
@@ -796,10 +861,27 @@ impl Connection<'_> {
     /// Inbound `reply` (and legacy response): complete the pairing of a
     /// server-initiated call, or warn and drop it.
     fn accept_reply(&self, frame: Frame) -> bool {
-        let outcome = match (frame.result, frame.error) {
-            (Some(result), None) => Ok(result),
-            (None, Some(error)) => Err(error),
-            _ => {
+        // An op-acceptance reply is a legal answer to a reverse call: the
+        // caller learns the op handle it can collect later, the same way a
+        // request/response caller does.
+        let op_acceptance = frame.op_id.as_ref().map(|op_id| {
+            let mut result = json!({ "op_id": op_id });
+            if let Some(expires_in) = frame.expires_in {
+                result["expires_in"] = json!(expires_in);
+            }
+            if let Some(expires_at) = frame.expires_at {
+                result["expires_at"] = json!(expires_at);
+            }
+            result
+        });
+        let outcome = match (frame.result, frame.error, op_acceptance) {
+            (Some(result), None, _) => Ok(result),
+            (None, Some(error), _) => Err(error),
+            (None, None, Some(acceptance)) => Ok(acceptance),
+            // parse_value refuses result and error together; unreachable
+            // through the read loop, but never complete a pairing with an
+            // answer that carries both.
+            (Some(_), Some(_), _) | (None, None, None) => {
                 self.metrics.bump(Counter::UnmatchedReply);
                 tracing::warn!("client reply carries neither result nor error; ignored");
                 return true;

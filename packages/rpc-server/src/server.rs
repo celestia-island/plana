@@ -330,7 +330,9 @@ impl RpcServerBuilder {
             wire_metrics: WireMetrics::default(),
             pending_ops: PendingOps::default(),
             client_events: self.client_events,
-            conn_seq: AtomicU64::new(0),
+            // 0 is reserved for the HTTP transport, which has no connection
+            // state; a socket connection therefore never shares its id.
+            conn_seq: AtomicU64::new(1),
         }
     }
 }
@@ -601,7 +603,10 @@ async fn dispatch_http(
             Some(created) => op_acceptance_reply(server, 0, id, method, created),
             None => OutReply::Result(id, result),
         },
-        Ok(Err(err)) => OutReply::Error(id, err),
+        Ok(Err(err)) => {
+            crate::connection::abandon_acceptance(server, &acceptance);
+            OutReply::Error(id, err)
+        }
         Err(_) => match acceptance.take() {
             Some(created) => deferred_stalled_reply(server, 0, id, method, created),
             None => stalled_reply(server, id),
@@ -696,6 +701,18 @@ pub(crate) fn stalled_reply(server: &RpcServer, id: FrameId) -> OutReply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Connection ids start at 1: 0 is the HTTP transport, so the first
+    /// socket connection can never pass the same-connection owner check for
+    /// an op the HTTP plane accepted.
+    #[test]
+    fn socket_connections_never_share_the_http_connection_id() {
+        let server = RpcServer::builder().build();
+        let first = server.next_connection_id();
+        let second = server.next_connection_id();
+        assert_ne!(first, 0, "0 belongs to the HTTP transport");
+        assert_eq!(second, first + 1);
+    }
 
     #[test]
     fn acceptance_records_the_op_with_its_owner_and_window() {

@@ -14,7 +14,7 @@ use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
 use plana::jsonrpc::{error_codes, WireMode};
-use plana_rpc_server::{RpcRequestCtx, RpcServer, RpcServerConfig};
+use plana_rpc_server::{AcceptedOp, PendingOps, RpcRequestCtx, RpcServer, RpcServerConfig};
 
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -23,6 +23,10 @@ type Ws =
 const ID1: &str = "01912345-6789-7abc-8def-0123456789ab";
 const ID2: &str = "01912345-6789-7abc-8def-0123456789ac";
 const ID3: &str = "01912345-6789-7abc-8def-0123456789ad";
+
+/// Op handles are UUIDs too; these name one op and one stale op.
+const OP_ID: &str = "01912345-6789-7abc-8def-0123456789ae";
+const STALE_OP_ID: &str = "01912345-6789-7abc-8def-0123456789af";
 
 /// Bind a server on a random loopback port and return its ws/http base URL.
 async fn spawn(server: RpcServer, path: &str) -> String {
@@ -594,6 +598,138 @@ async fn push_lane_drops_never_block_the_reply_lane() {
     assert!(first["params"]["i"].as_u64().is_some());
 }
 
+/// A handler that began a deferred op and then answered with an error has
+/// no caller for that op: it is cancelled in the registry and never enters
+/// the acceptance table, so a failing handler cannot fill the pending window.
+#[tokio::test]
+async fn an_errored_handler_abandons_its_deferred_op() {
+    let server = RpcServer::builder()
+        .method_ctx("flaky.upstream", |ctx: RpcRequestCtx| async move {
+            let (_created, _handle) = ctx.begin_deferred()?;
+            Err::<Value, _>(plana::jsonrpc::JsonRpcError::internal_error(
+                "upstream refused",
+            ))
+        })
+        .build();
+    let pending = server.pending_ops();
+    let url = spawn(server, "/api/ws").await;
+    let mut ws = connect(&url).await;
+    negotiate(&mut ws, ID1, &["kind", "op"]).await;
+
+    let answer = call_kind(&mut ws, ID2, "flaky.upstream", json!({})).await;
+    assert_eq!(answer["kind"], "reply");
+    assert_eq!(answer["error"]["code"], -32603);
+    assert!(answer.get("op_id").is_none(), "no handle is promised");
+    assert!(
+        pending.is_empty(),
+        "the abandoned op never enters the table"
+    );
+}
+
+/// An op-acceptance reply is a legal answer to a reverse call: the handler
+/// learns the op handle instead of being left with a pairing that never
+/// resolves.
+#[tokio::test]
+async fn an_op_acceptance_reply_completes_a_reverse_call() {
+    let slot: Arc<Mutex<Option<Value>>> = Arc::default();
+    let arm_slot = slot.clone();
+    let check_slot = slot.clone();
+    let server = RpcServer::builder()
+        .method_ctx("reverse.arm", move |ctx: RpcRequestCtx| {
+            let slot = arm_slot.clone();
+            async move {
+                let (call_id, receiver) = ctx
+                    .outbound
+                    .call("client.slow", Some(json!({})))
+                    .map_err(|_| {
+                        plana::jsonrpc::JsonRpcError::internal_error("reverse call unavailable")
+                    })?;
+                tokio::spawn(async move {
+                    let outcome = receiver.resolved().await.and_then(Result::ok);
+                    *slot.lock().unwrap() = outcome;
+                });
+                Ok(json!({ "call_id": call_id }))
+            }
+        })
+        .method_ctx("reverse.check", move |_ctx: RpcRequestCtx| {
+            let check_slot = check_slot.clone();
+            async move { Ok(json!({ "reply": check_slot.lock().unwrap().clone() })) }
+        })
+        .build();
+    let url = spawn(server, "/api/ws").await;
+    let mut ws = connect(&url).await;
+    negotiate(&mut ws, ID1, &["kind", "reverse-call"]).await;
+
+    send_json(
+        &mut ws,
+        json!({"jsonrpc": "2.0", "kind": "call", "id": ID2, "method": "reverse.arm", "params": {}}),
+    )
+    .await;
+    let armed = recv_matching(&mut ws, |frame| {
+        frame["kind"] == "reply" && frame["id"] == ID2
+    })
+    .await;
+    let call_id = armed["result"]["call_id"]
+        .as_str()
+        .expect("the armed call carries its id")
+        .to_string();
+    let _outbound = recv_matching(&mut ws, |frame| frame["kind"] == "call").await;
+
+    send_json(
+        &mut ws,
+        json!({"jsonrpc": "2.0", "kind": "reply", "id": call_id, "op_id": OP_ID, "expires_in": 1800}),
+    )
+    .await;
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let checked = call_kind(&mut ws, ID3, "reverse.check", json!({})).await;
+        let reply = &checked["result"]["reply"];
+        if !reply.is_null() {
+            assert_eq!(reply["op_id"], OP_ID);
+            assert_eq!(reply["expires_in"], 1800);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the op-acceptance reply never completed the call"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// An acceptance whose window has closed is no longer live: the pending
+/// table forgets it and a late op frame for it is refused, so the table is
+/// bounded by the live window and never by history.
+#[tokio::test]
+async fn an_expired_acceptance_retires_itself() {
+    let pending = PendingOps::default();
+    let fresh = AcceptedOp {
+        op_id: OP_ID.to_string(),
+        method: "slow.upstream".into(),
+        connection_id: 1,
+        expires_in: 1800,
+        expires_at_ms: i64::MAX,
+    };
+    let mut stale = fresh.clone();
+    stale.op_id = STALE_OP_ID.to_string();
+    stale.expires_at_ms = 0;
+    pending.record(fresh.clone());
+    pending.record(stale.clone());
+    assert!(pending.contains(&fresh.op_id));
+    assert!(
+        !pending.contains(&stale.op_id),
+        "a closed window is not live"
+    );
+    assert!(pending.get(&stale.op_id).is_none());
+
+    // The next recording sweeps the stale entry out of the table entirely.
+    pending.record(fresh.clone());
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending.retire_expired(), 0);
+    assert!(pending.remove(&fresh.op_id).is_some());
+}
+
 /// The reverse-call hook end to end: a handler sends a server-initiated call,
 /// the peer answers with a `reply` frame, and the pairing delivers the value
 /// back to the handler side. Dispatch stays on the read loop, so the handler
@@ -615,7 +751,7 @@ async fn a_client_reply_completes_a_reverse_call() {
                     plana::jsonrpc::JsonRpcError::internal_error("reverse call unavailable")
                 })?;
                 tokio::spawn(async move {
-                    let outcome = receiver.await.ok().and_then(Result::ok);
+                    let outcome = receiver.resolved().await.and_then(Result::ok);
                     *slot.lock().unwrap() = outcome;
                 });
                 Ok(json!({ "call_id": call_id }))
