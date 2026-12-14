@@ -700,10 +700,12 @@ fn event_unsubscribe_handler(
         let hub = hub_for(&ctx)?;
         let params = parse_topic_params(&ctx.params)?;
         let removed = hub.unsubscribe(&params.topic, ctx.connection_id(), ctx.principal());
+        // The same `subscriptions` number the subscribe answer carries: how
+        // many topics this principal holds on this connection.
         Ok(json!({
             "topic": params.topic,
             "removed": removed,
-            "subscriptions": hub.subscription_count(ctx.connection_id()),
+            "subscriptions": hub.subscriptions_of(ctx.connection_id(), ctx.principal()),
         }))
     })
 }

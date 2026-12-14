@@ -232,6 +232,8 @@ impl BroadcastHub {
                 .find(|sub| sub.connection_id == connection_id && sub.principal == principal)
             {
                 existing.outbound = outbound;
+                // The identity holds this topic by construction, so the
+                // count is at least one even if the bookkeeping drifted.
                 return Ok(state.per_identity.get(&identity).copied().unwrap_or(1));
             }
         }
@@ -361,6 +363,20 @@ impl BroadcastHub {
             .flatten()
             .filter(|sub| sub.connection_id == connection_id)
             .count()
+    }
+
+    /// How many topics `connection_id` holds as `principal` — the number
+    /// [`BroadcastHub::subscribe`] reports afterwards, and the budget
+    /// [`BroadcastHub::subscribe`] charges.
+    pub fn subscriptions_of(&self, connection_id: u64, principal: &Principal) -> usize {
+        self.inner
+            .state
+            .lock()
+            .unwrap()
+            .per_identity
+            .get(&(connection_id, principal.clone()))
+            .copied()
+            .unwrap_or(0)
     }
 
     /// True when no topic has a subscriber.

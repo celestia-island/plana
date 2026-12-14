@@ -305,6 +305,12 @@ async fn subscriptions_are_scoped_by_principal_and_drops_are_counted() {
     assert!(hub.unsubscribe("chat", 7, &alice));
     assert_eq!(hub.subscribers("chat"), 1);
     assert_eq!(hub.subscription_count(7), 1);
+    assert_eq!(
+        hub.subscriptions_of(7, &bob),
+        1,
+        "bob keeps his subscription"
+    );
+    assert_eq!(hub.subscriptions_of(7, &alice), 0, "alice left hers");
     assert_eq!(hub.unsubscribe_connection(7), 1);
     assert!(
         hub.is_empty(),
