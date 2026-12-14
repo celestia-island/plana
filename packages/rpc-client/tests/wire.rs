@@ -248,6 +248,24 @@ async fn a_kind_client_downgrades_to_a_peer_without_the_handshake() {
     assert!(negotiated.client.contains(ClientFeatures::KIND));
 
     assert_eq!(client.call(ECHO, json!({"n": 4})).await.unwrap()["n"], 4);
+
+    // The fourth quadrant of the matrix: a client that declares nothing at all
+    // against the same peer. Nothing can be downgraded, and calls still work.
+    let legacy = RpcClient::builder()
+        .url(&url)
+        .config(RpcClientConfig {
+            features: ClientFeatures::empty(),
+            ..RpcClientConfig::default()
+        })
+        .build();
+    wait_connected(&legacy).await;
+    assert_eq!(legacy.dialect(), Dialect::Legacy);
+    assert!(!legacy
+        .negotiated()
+        .expect("a connection")
+        .client
+        .contains(ClientFeatures::KIND));
+    assert_eq!(legacy.call(ECHO, json!({"n": 5})).await.unwrap()["n"], 5);
 }
 
 /// A server whose worker asks one question and settles with the answer.
@@ -417,6 +435,61 @@ async fn op_frames_route_to_their_own_session_and_status_is_authoritative() {
         first_session.await_done(Duration::ZERO).await,
         Err(OpError::Deadline(_))
     ));
+}
+
+#[tokio::test]
+async fn an_op_channel_is_reattached_after_a_reconnect() {
+    let url = spawn(hold_server()).await;
+    let client = RpcClient::builder().url(&url).build();
+    wait_connected(&client).await;
+
+    let accepted = accepted(&client.call(HOLD, json!({})).await.unwrap(), HOLD);
+    let session = client.op(accepted.op_id.as_str());
+    assert!(session.attach().await.expect("attached").attached());
+
+    reconnect(&client).await;
+
+    // `input` from the new connection is refused: the channel still belongs to
+    // the connection that accepted it. An op frame carries no id, so the
+    // refusal lands on the diagnostic breadcrumb instead of a call error.
+    session
+        .send_input(json!({"go": 1}))
+        .await
+        .expect("the frame is admitted");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while client.last_refusal().is_none() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the server never refused the stranded input"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let refusal = client.last_refusal().expect("a refusal");
+    let data = refusal.data.clone().expect("refusal data");
+    assert_eq!(data["reason"], "op_frame_refused");
+    assert_eq!(data["detail"], "not_attached");
+
+    // Re-attaching rebinds the channel to this connection; input flows again.
+    assert!(session.attach().await.expect("re-attached").attached());
+    let seq = session
+        .send_input(json!({"go": 2}))
+        .await
+        .expect("input after the re-attach");
+    assert_eq!(seq, 2);
+    match session.next().await.expect("progress") {
+        OpEvent::Progress {
+            seq: progress,
+            params,
+        } => {
+            assert_eq!(progress, 1);
+            assert_eq!(params.expect("payload")["echo"], 2);
+        }
+        other => panic!("expected progress, got {other:?}"),
+    }
+
+    // Detached pushes stop, the outcome stays collectable.
+    assert!(!session.detach().await.expect("detached").attached());
+    assert!(session.status().await.expect("status").channel.is_some());
 }
 
 #[tokio::test]
