@@ -29,6 +29,9 @@ use crate::auth::{AuthContext, ConnectionAuthFn, Principal, PrincipalFn, Request
 use crate::config::RpcServerConfig;
 use crate::connection::{self, encode_reply, OutReply, OutboundHandle};
 use crate::deferred::{DeferredOps, DeferredOpsError, OpHandle};
+use crate::hub::{
+    parse_topic_params, BroadcastHub, EVENT_SUBSCRIBE_METHOD, EVENT_UNSUBSCRIBE_METHOD,
+};
 use crate::wire::{
     Counter, DeferralCell, Features, OpLookup, OpOwner, PendingOps, WireMetrics, NEGOTIATE_METHOD,
     OP_ATTACH_METHOD, OP_CANCEL_METHOD, OP_DETACH_METHOD, OP_STATUS_METHOD,
@@ -68,6 +71,11 @@ pub struct ClientEvent<'a> {
     /// The push-lane handle bound to the publishing connection, so the hook
     /// can answer or fan out on the publisher's own lane.
     pub outbound: &'a OutboundHandle,
+    /// The server's event hub, when this instance mounts one
+    /// (`.event_fanout(true)`): the hook can publish the client's event to its
+    /// subscribers ([`BroadcastHub::publish`]). `None` when fan-out is off, so
+    /// a hook that fans out has to handle the feature being disabled.
+    pub hub: Option<&'a BroadcastHub>,
 }
 
 /// Hook invoked for every accepted client `event` frame (a peer that declared
@@ -110,6 +118,8 @@ pub struct RpcRequestCtx {
     pub(crate) principal: Principal,
     /// The server-assigned connection id; 0 on the HTTP POST transport.
     pub(crate) connection_id: u64,
+    /// The server's event hub, `None` when this instance does not mount one.
+    pub(crate) hub: Option<BroadcastHub>,
 }
 
 impl RpcRequestCtx {
@@ -132,6 +142,13 @@ impl RpcRequestCtx {
     /// The server-assigned connection id (0 on the HTTP transport).
     pub fn connection_id(&self) -> u64 {
         self.connection_id
+    }
+
+    /// The server's event hub, `None` when fan-out is disabled for this
+    /// instance. A handler publishes with
+    /// [`BroadcastHub::publish`](crate::BroadcastHub::publish).
+    pub fn hub(&self) -> Option<&BroadcastHub> {
+        self.hub.as_ref()
     }
 
     /// The authoritative op registry this connection shares with the server.
@@ -249,6 +266,8 @@ pub struct RpcServerBuilder {
     guard: Option<RequestGuardFn>,
     principal_of: Option<PrincipalFn>,
     client_events: Option<ClientEventFn>,
+    /// Mount the broadcast event hub (off by default).
+    event_fanout: bool,
     methods: HashMap<String, ServerHandlerFn>,
 }
 
@@ -266,6 +285,7 @@ impl RpcServerBuilder {
             guard: None,
             principal_of: None,
             client_events: None,
+            event_fanout: false,
             methods: HashMap::new(),
         }
     }
@@ -345,6 +365,19 @@ impl RpcServerBuilder {
         self
     }
 
+    /// Mount the broadcast event hub: `event.subscribe` / `event.unsubscribe`
+    /// become usable and the handshake advertises the `event-fanout` feature.
+    ///
+    /// **Off by default**, and advertised only when on: a peer reads the
+    /// handshake to decide whether the instance can serve a subscription, so an
+    /// off instance must answer `-32600` + `data.reason = "feature_required"`
+    /// and never promise the feature. The per-connection topic budget comes from
+    /// [`RpcServerConfig::hub_max_topics_per_connection`].
+    pub fn event_fanout(mut self, enabled: bool) -> Self {
+        self.event_fanout = enabled;
+        self
+    }
+
     /// Register a simple handler that only sees the params.
     pub fn method<F, Fut>(self, name: &str, handler: F) -> Self
     where
@@ -374,6 +407,15 @@ impl RpcServerBuilder {
     pub fn build(self) -> RpcServer {
         let max = self.config.max_connections.max(1);
         let deferred = DeferredOps::new(self.config.deferred_ops.clone());
+        // One metrics handle for the server, its lanes and its hub: a fan-out
+        // drop is visible next to the lane counters it comes from.
+        let wire_metrics = WireMetrics::default();
+        let hub = self.event_fanout.then(|| {
+            BroadcastHub::with_metrics(
+                self.config.hub_max_topics_per_connection,
+                wire_metrics.clone(),
+            )
+        });
         // The op registry shares the deferred registry's retention bound as
         // the deferred registry NORMALIZED it (max_retained is raised to at
         // least max_pending): reading the raw value here could leave the op
@@ -403,6 +445,16 @@ impl RpcServerBuilder {
         methods
             .entry(OP_DETACH_METHOD.to_string())
             .or_insert_with(|| -> ServerHandlerFn { Arc::new(op_detach_handler) });
+        // The hub surface is always installed and gated inside the handler: a
+        // server with fan-out off answers `-32600` + `feature_required` (a
+        // capability refusal) instead of `-32601`, which would read as "this
+        // build has no such method" and invite a retry.
+        methods
+            .entry(EVENT_SUBSCRIBE_METHOD.to_string())
+            .or_insert_with(|| -> ServerHandlerFn { Arc::new(event_subscribe_handler) });
+        methods
+            .entry(EVENT_UNSUBSCRIBE_METHOD.to_string())
+            .or_insert_with(|| -> ServerHandlerFn { Arc::new(event_unsubscribe_handler) });
         RpcServer {
             methods: Arc::new(methods),
             auth: self.auth,
@@ -411,11 +463,12 @@ impl RpcServerBuilder {
             config: self.config,
             deferred,
             conn_permits: Arc::new(Semaphore::new(max)),
-            wire_metrics: WireMetrics::default(),
+            wire_metrics,
             // The op registry shares the deferred registry's retention bound,
             // so one number governs how many ops either table may hold.
             pending_ops: PendingOps::with_max_entries(max_op_entries),
             client_events: self.client_events,
+            hub,
             // 0 is reserved for the HTTP transport, which has no connection
             // state; a socket connection therefore never shares its id.
             conn_seq: AtomicU64::new(1),
@@ -527,10 +580,21 @@ fn op_attach_handler(
 ) -> Pin<Box<dyn Future<Output = Result<Value, JsonRpcError>> + Send>> {
     Box::pin(async move {
         if ctx.connection_id == 0 {
-            return Err(JsonRpcError::invalid_request()
-                .with_data(json!({ "reason": "transport_unsupported" })));
+            return Err(transport_unsupported_error());
         }
         let params: OpsResultParams = parse_ops_params(&ctx.params)?;
+        // Ownership is proven before anything is rebound: `rebind` moves the
+        // advisory `ops.settled` announcement and does not judge the principal
+        // itself, so a stranger's attach must be stopped by the authoritative
+        // registry check first (a read-only lookup, no state change).
+        ctx.ops
+            .lookup(params.op_id.as_str(), ctx.principal())
+            .map_err(JsonRpcError::from)?;
+        if let Err(error) = ctx.deferred.rebind(&params.op_id, ctx.outbound.clone()) {
+            if !matches!(error, DeferredOpsError::Unknown) {
+                return Err(error.into());
+            }
+        }
         let lookup = ctx
             .ops
             .attach(
@@ -540,11 +604,6 @@ fn op_attach_handler(
                 ctx.outbound.clone(),
             )
             .map_err(JsonRpcError::from)?;
-        if let Err(error) = ctx.deferred.rebind(&params.op_id, ctx.outbound.clone()) {
-            if !matches!(error, DeferredOpsError::Unknown) {
-                return Err(error.into());
-            }
-        }
         let outcome = ctx.deferred.status(&params.op_id)?;
         op_status_value(&lookup, &outcome)
     })
@@ -559,21 +618,93 @@ fn op_detach_handler(
         // The HTTP transport has no attachment of its own: a detach from it
         // could only unbind another connection's live channel.
         if ctx.connection_id == 0 {
-            return Err(JsonRpcError::invalid_request()
-                .with_data(json!({ "reason": "transport_unsupported" })));
+            return Err(transport_unsupported_error());
         }
         let params: OpsResultParams = parse_ops_params(&ctx.params)?;
-        let lookup = ctx
-            .ops
-            .detach(params.op_id.as_str(), ctx.principal())
+        // Same order as `op.attach`: prove ownership, then rebind the advisory
+        // announcement, then move the registry. A stranger's detach must not
+        // be able to silence the owner's settlement announcement.
+        ctx.ops
+            .lookup(params.op_id.as_str(), ctx.principal())
             .map_err(JsonRpcError::from)?;
         if let Err(error) = ctx.deferred.rebind(&params.op_id, OutboundHandle::closed()) {
             if !matches!(error, DeferredOpsError::Unknown) {
                 return Err(error.into());
             }
         }
+        let lookup = ctx
+            .ops
+            .detach(params.op_id.as_str(), ctx.principal())
+            .map_err(JsonRpcError::from)?;
         let outcome = ctx.deferred.status(&params.op_id)?;
         op_status_value(&lookup, &outcome)
+    })
+}
+
+/// The refusal for a method that has no meaning on the HTTP POST transport.
+///
+/// The transport carries calls only: a subscription has no connection state to
+/// live on, exactly like the op channel's attachment.
+fn transport_unsupported_error() -> JsonRpcError {
+    JsonRpcError::invalid_request().with_data(json!({ "reason": "transport_unsupported" }))
+}
+
+/// The hub gate both subscribe handlers share: the instance must mount a hub,
+/// the transport must be able to hold a subscription, and the peer must have
+/// declared the feature it is exercising.
+fn hub_for(ctx: &RpcRequestCtx) -> Result<&BroadcastHub, JsonRpcError> {
+    let Some(hub) = ctx.hub() else {
+        return Err(crate::hub::feature_required_error("server_disabled"));
+    };
+    if ctx.connection_id == 0 {
+        return Err(transport_unsupported_error());
+    }
+    if !ctx.outbound.declares(Features::EVENT_FANOUT) {
+        return Err(crate::hub::feature_required_error("client_not_declared"));
+    }
+    Ok(hub)
+}
+
+/// `event.subscribe {topic}` — join a broadcast topic on this connection.
+///
+/// Idempotent, so a client that reconnects and replays its subscriptions is not
+/// refused: the repeat answers the same count. Over the budget the answer is
+/// `-32054` + `data.reason = "hub_capacity"`.
+fn event_subscribe_handler(
+    ctx: RpcRequestCtx,
+) -> Pin<Box<dyn Future<Output = Result<Value, JsonRpcError>> + Send>> {
+    Box::pin(async move {
+        let hub = hub_for(&ctx)?;
+        let params = parse_topic_params(&ctx.params)?;
+        let subscriptions = hub.subscribe(
+            &params.topic,
+            ctx.connection_id(),
+            ctx.principal().clone(),
+            ctx.outbound.clone(),
+        )?;
+        Ok(json!({
+            "topic": params.topic,
+            "subscribed": true,
+            "subscriptions": subscriptions,
+        }))
+    })
+}
+
+/// `event.unsubscribe {topic}` — leave a topic. A repeat (or a topic never
+/// joined) answers `removed: false` instead of failing: unsubscribe is a
+/// cleanup, not a state assertion.
+fn event_unsubscribe_handler(
+    ctx: RpcRequestCtx,
+) -> Pin<Box<dyn Future<Output = Result<Value, JsonRpcError>> + Send>> {
+    Box::pin(async move {
+        let hub = hub_for(&ctx)?;
+        let params = parse_topic_params(&ctx.params)?;
+        let removed = hub.unsubscribe(&params.topic, ctx.connection_id(), ctx.principal());
+        Ok(json!({
+            "topic": params.topic,
+            "removed": removed,
+            "subscriptions": hub.subscription_count(ctx.connection_id()),
+        }))
     })
 }
 
@@ -594,6 +725,8 @@ pub struct RpcServer {
     /// The op acceptances this server handed out (see [`PendingOps`]).
     pub(crate) pending_ops: PendingOps,
     pub(crate) client_events: Option<ClientEventFn>,
+    /// The broadcast event hub, `None` unless the builder enabled it.
+    pub(crate) hub: Option<BroadcastHub>,
     conn_seq: AtomicU64,
 }
 
@@ -618,6 +751,19 @@ impl RpcServer {
     /// instrumentation.
     pub fn pending_ops(&self) -> PendingOps {
         self.pending_ops.clone()
+    }
+
+    /// The broadcast event hub, or `None` when this instance was built without
+    /// fan-out. Clone the handle to publish from a worker, a supervisor task or
+    /// a provider webhook — publishing never waits on a subscriber.
+    pub fn hub(&self) -> Option<BroadcastHub> {
+        self.hub.clone()
+    }
+
+    /// The capability set this instance advertises in the handshake
+    /// (`event-fanout` only when the hub is mounted).
+    pub fn server_features(&self) -> Features {
+        crate::wire::server_features(self.hub.is_some())
     }
 
     /// The principal a freshly authenticated connection carries.
@@ -781,7 +927,7 @@ fn unsupported_transport() -> Response {
     Json(
         serde_json::to_value(JsonRpcResponse::error(
             Id::Null,
-            JsonRpcError::invalid_request().with_data(json!({ "reason": "transport_unsupported" })),
+            transport_unsupported_error(),
         ))
         .unwrap_or_default(),
     )
@@ -823,6 +969,10 @@ async fn dispatch_http(
         ops: server.pending_ops(),
         principal,
         connection_id: 0,
+        // A handler may publish from this transport (an upstream webhook is a
+        // publisher); a *subscription* is refused by the hub handlers, because
+        // there is no connection here to fan out to.
+        hub: server.hub.clone(),
     };
 
     match tokio::time::timeout(server.config.dispatch_stall_limit, handler(ctx)).await {

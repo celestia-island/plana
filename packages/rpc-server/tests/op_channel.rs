@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use axum::http::{HeaderMap, Uri};
 use futures::{SinkExt, StreamExt};
-use plana::jsonrpc::deferred::{OPS_CANCEL_METHOD, OPS_RESULT_METHOD};
+use plana::jsonrpc::deferred::{OPS_CANCEL_METHOD, OPS_RESULT_METHOD, OPS_SETTLED_METHOD};
 use plana::jsonrpc::error_codes;
 use plana::jsonrpc::wire::OpPhase;
 use plana::jsonrpc::JsonRpcError;
@@ -1197,4 +1197,141 @@ async fn a_terminal_op_drops_later_client_frames() {
     assert_eq!(metrics.snapshot().rejected_op_frames, before + 1);
     let status = call_kind(&mut ws, ID6, "op.status", json!({"op_id": op_id})).await;
     assert_eq!(status["result"]["status"], "completed");
+}
+
+/// Assert no event with this method arrives within `window`. The advisory
+/// settlement announcement is the one this file watches for: it must follow the
+/// connection the op is attached to, never an old or a stranger connection.
+async fn assert_no_event(ws: &mut Ws, method: &str, window: Duration) {
+    let deadline = tokio::time::Instant::now() + window;
+    loop {
+        match tokio::time::timeout_at(deadline, recv_json(ws)).await {
+            Err(_) => return,
+            Ok(frame) => assert_ne!(frame["method"], method, "unexpected event: {frame}"),
+        }
+    }
+}
+
+/// A handler whose worker holds the op open until the test lets it settle, so a
+/// test can rebind or detach the channel while it is still live.
+fn hold_until_settled(
+    gate: Arc<tokio::sync::Notify>,
+) -> impl Fn(
+    RpcRequestCtx,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<Value, JsonRpcError>> + Send>,
+> + Send
+       + Sync
+       + 'static {
+    defer_handler(move |handle| {
+        let gate = gate.clone();
+        tokio::spawn(async move {
+            gate.notified().await;
+            let _ = handle.complete(json!({ "settled": true })).await;
+        });
+    })
+}
+
+/// `op.attach` rebinds the advisory `ops.settled` announcement as well as the
+/// authoritative channel: the reconnected connection is the one that hears the
+/// op settled, and the connection it took over hears nothing.
+#[tokio::test]
+async fn attach_moves_the_settlement_announcement_to_the_reconnected_connection() {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let server = principal_server_with(hold_until_settled(gate.clone()));
+    let url = spawn(server, "/api/ws").await;
+
+    let mut first = connect_as(&url, Some("alice")).await;
+    negotiate(&mut first, ID1, &["kind", "op"]).await;
+    let answer = call_kind(&mut first, ID2, "hold", json!({})).await;
+    let op_id = answer["op_id"].as_str().expect("op_id").to_string();
+
+    // The same subject reconnects and takes the channel over.
+    let mut second = connect_as(&url, Some("alice")).await;
+    negotiate(&mut second, ID3, &["kind", "op"]).await;
+    let attached = call_kind(&mut second, ID4, "op.attach", json!({"op_id": op_id})).await;
+    assert_eq!(attached["result"]["attached"], true, "{attached}");
+
+    // The worker settles after the rebind: both the terminal frame and the
+    // advisory announcement follow the attached connection.
+    gate.notify_one();
+    let done = recv_matching(&mut second, |frame| frame["kind"] == "op").await;
+    assert_eq!(done["phase"], "done", "{done}");
+    let settled = recv_matching(&mut second, |frame| frame["method"] == OPS_SETTLED_METHOD).await;
+    assert_eq!(settled["params"]["op_id"], op_id, "{settled}");
+    assert_eq!(settled["params"]["status"], "completed");
+    assert_no_event(&mut first, OPS_SETTLED_METHOD, Duration::from_millis(300)).await;
+    assert_no_op_frame(&mut first).await;
+}
+
+/// `op.detach` moves the advisory announcement to a closed lane: no terminal
+/// frame and no `ops.settled` go anywhere, while `op.status` keeps answering
+/// authoritatively for the retained outcome.
+#[tokio::test]
+async fn detach_silences_the_announcement_and_keeps_the_status_authoritative() {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let server = principal_server_with(hold_until_settled(gate.clone()));
+    let url = spawn(server, "/api/ws").await;
+
+    let mut ws = connect(&url).await;
+    negotiate(&mut ws, ID1, &["kind", "op"]).await;
+    let answer = call_kind(&mut ws, ID2, "hold", json!({})).await;
+    let op_id = answer["op_id"].as_str().expect("op_id").to_string();
+
+    let detached = call_kind(&mut ws, ID3, "op.detach", json!({"op_id": op_id})).await;
+    assert_eq!(detached["result"]["attached"], false, "{detached}");
+
+    // The worker settles with nobody attached: neither the terminal frame nor
+    // the advisory announcement is pushed.
+    gate.notify_one();
+    assert_no_op_frame(&mut ws).await;
+    assert_no_event(&mut ws, OPS_SETTLED_METHOD, Duration::from_millis(300)).await;
+
+    // The outcome is still collectable: the authoritative path never depended
+    // on the push lane.
+    let status = call_kind(&mut ws, ID4, "op.status", json!({"op_id": op_id})).await;
+    assert_eq!(status["result"]["status"], "completed", "{status}");
+    assert_eq!(status["result"]["result"]["settled"], true);
+}
+
+/// A stranger cannot move or silence the owner's announcement: ownership is
+/// proven before anything is rebound, so a refused `op.detach` leaves the
+/// channel (and its announcement target) exactly where it was.
+#[tokio::test]
+async fn a_stranger_cannot_move_the_settlement_announcement() {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let server = principal_server_with(hold_until_settled(gate.clone()));
+    let url = spawn(server, "/api/ws").await;
+
+    let mut alice = connect_as(&url, Some("alice")).await;
+    negotiate(&mut alice, ID1, &["kind", "op"]).await;
+    let answer = call_kind(&mut alice, ID2, "hold", json!({})).await;
+    let op_id = answer["op_id"].as_str().expect("op_id").to_string();
+
+    // Bob may not detach or attach an op he does not own.
+    let mut bob = connect_as(&url, Some("bob")).await;
+    negotiate(&mut bob, ID3, &["kind", "op"]).await;
+    let denied = call_kind(&mut bob, ID4, "op.detach", json!({"op_id": op_id})).await;
+    assert_eq!(
+        denied["error"]["code"],
+        error_codes::OPS_UNKNOWN,
+        "{denied}"
+    );
+    let denied = call_kind(&mut bob, ID5, "op.attach", json!({"op_id": op_id})).await;
+    assert_eq!(
+        denied["error"]["code"],
+        error_codes::OPS_UNKNOWN,
+        "{denied}"
+    );
+    let status = call_kind(&mut alice, ID6, "op.status", json!({"op_id": op_id})).await;
+    assert_eq!(
+        status["result"]["attached"], true,
+        "the owner is still attached: {status}"
+    );
+
+    // The settlement still reaches the owner, never the stranger.
+    gate.notify_one();
+    let settled = recv_matching(&mut alice, |frame| frame["method"] == OPS_SETTLED_METHOD).await;
+    assert_eq!(settled["params"]["op_id"], op_id, "{settled}");
+    assert_no_event(&mut bob, OPS_SETTLED_METHOD, Duration::from_millis(300)).await;
 }

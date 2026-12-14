@@ -159,10 +159,24 @@ const FEATURE_TABLE: [(&str, Features); 5] = [
 
 /// The capability set this build implements, advertised in every handshake.
 ///
-/// `event-fanout` (broadcast hub) and `reverse-call` (server-initiated calls)
-/// arrive with their own slices; advertising them here would promise frames
-/// this build does not emit yet.
+/// This is the set every instance speaks. `event-fanout` is added by
+/// [`server_features`] when the server actually mounts the broadcast hub — the
+/// handshake never promises a fan-out this instance cannot serve.
+/// `reverse-call` (server-initiated calls) arrives with its own slice.
 pub const SERVER_FEATURES: Features = Features::KIND.union(Features::OP);
+
+/// The capability set one configured server advertises.
+///
+/// `event_fanout` is the builder switch ([`crate::RpcServerBuilder::event_fanout`],
+/// off by default): a server without the hub must not announce a feature it
+/// would refuse to serve.
+pub fn server_features(event_fanout: bool) -> Features {
+    if event_fanout {
+        SERVER_FEATURES.union(Features::EVENT_FANOUT)
+    } else {
+        SERVER_FEATURES
+    }
+}
 
 /// The capability set one connection negotiated.
 ///
@@ -208,6 +222,7 @@ struct WireCounters {
     phase_violations: AtomicU64,
     push_frames: AtomicU64,
     push_dropped: AtomicU64,
+    subscription_dropped: AtomicU64,
     reply_frames: AtomicU64,
     unmatched_replies: AtomicU64,
 }
@@ -226,6 +241,7 @@ pub(crate) enum Counter {
     PhaseViolation,
     PushFrame,
     PushDropped,
+    SubscriptionDropped,
     ReplyFrame,
     UnmatchedReply,
 }
@@ -258,6 +274,11 @@ pub struct WireMetricsSnapshot {
     pub push_frames: u64,
     /// Push frames dropped because the lane was full or the writer was gone.
     pub push_dropped: u64,
+    /// Fanned-out event frames dropped because a subscriber's push lane was
+    /// full or its writer was gone. The event hub's own drop counter:
+    /// `push_dropped` counts every push (op frames included), this counts only
+    /// the frames a subscription asked for.
+    pub subscription_dropped: u64,
     /// Reply frames enqueued.
     pub reply_frames: u64,
     /// Client reply frames that matched no pending server call.
@@ -277,6 +298,7 @@ impl WireMetrics {
             Counter::PhaseViolation => &self.0.phase_violations,
             Counter::PushFrame => &self.0.push_frames,
             Counter::PushDropped => &self.0.push_dropped,
+            Counter::SubscriptionDropped => &self.0.subscription_dropped,
             Counter::ReplyFrame => &self.0.reply_frames,
             Counter::UnmatchedReply => &self.0.unmatched_replies,
         };
@@ -297,6 +319,7 @@ impl WireMetrics {
             phase_violations: self.0.phase_violations.load(Ordering::Relaxed),
             push_frames: self.0.push_frames.load(Ordering::Relaxed),
             push_dropped: self.0.push_dropped.load(Ordering::Relaxed),
+            subscription_dropped: self.0.subscription_dropped.load(Ordering::Relaxed),
             reply_frames: self.0.reply_frames.load(Ordering::Relaxed),
             unmatched_replies: self.0.unmatched_replies.load(Ordering::Relaxed),
         }
@@ -714,6 +737,16 @@ impl PendingOps {
     /// no attached connection (the HTTP transport, or an op begun outside a
     /// dispatch). `max_input_bytes` bounds the client payload bytes the channel
     /// accepts over its lifetime.
+    ///
+    /// Answers whether the acceptance was recorded: `true` when the entry is in
+    /// the table, `false` when the registry is full and the caller must report
+    /// the refusal (`-32054` + `data.reason = "op_registry_full"`). A slot
+    /// promised by [`PendingOps::reserve`] is always honoured — the promise was
+    /// made before the deferred entry existed, and re-checking capacity here is
+    /// exactly the race the reservation closes. Without a promise the same
+    /// admission gate as every other insert judges the slots that are really
+    /// free: expired and terminal entries are swept, a live op is never evicted,
+    /// and a full registry answers `false`.
     pub fn register(
         &self,
         accepted: AcceptedOp,
@@ -726,9 +759,10 @@ impl PendingOps {
         // A reservation made by `reserve` is honoured unconditionally: the
         // slot was promised before the deferred entry existed, and a second
         // check here is exactly the race the reservation exists to close.
-        // Without one (the instrumentation `record` path, or a caller that
-        // skipped the reservation) only expired or terminal entries make
-        // room; a live op is never evicted, so a full registry refuses.
+        // Without one (a caller that skipped the reservation, or one that
+        // registered straight from a table it owns) only expired or terminal
+        // entries make room; a live op is never evicted, so a full registry
+        // refuses.
         let reserved = self
             .reserved
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
@@ -1089,7 +1123,12 @@ impl PendingOps {
     pub fn terminal(&self, op_id: &str, outcome: &DeferredOpOutcome) -> Option<u64> {
         let (seq, frame, owner) = {
             let mut table = self.table.lock().unwrap();
-            let entry = table.get_mut(op_id)?;
+            // The same liveness gate every other registry entry point uses:
+            // an op whose window has closed is retired, and no terminal frame
+            // is pushed for it. Pushing one would contradict `op.status`
+            // (which answers -32053 for the same id) with a frame about an op
+            // the registry no longer holds.
+            let entry = live_entry(&mut table, op_id, now_ms()).ok()?;
             if entry.terminal {
                 return None;
             }
@@ -1177,10 +1216,10 @@ pub(crate) fn parse_negotiation(params: &Value) -> Result<Features, JsonRpcError
 
 /// The handshake answer: what the server supports, what the peer declared, and
 /// the dialect the server is configured for.
-pub(crate) fn negotiation_result(declared: Features, mode: WireMode) -> Value {
+pub(crate) fn negotiation_result(declared: Features, mode: WireMode, server: Features) -> Value {
     json!({
         "protocol_version": PROTOCOL_VERSION,
-        "features": SERVER_FEATURES.names(),
+        "features": server.names(),
         "client_features": declared.names(),
         "wire_mode": mode,
     })
@@ -1304,6 +1343,21 @@ mod tests {
         assert!(!SERVER_FEATURES.contains(Features::REVERSE_CALL));
     }
 
+    /// The hub is opt-in: a server that mounts no hub must not advertise
+    /// `event-fanout`, and an enabled server advertises exactly one more
+    /// feature.
+    #[test]
+    fn event_fanout_is_advertised_only_when_the_hub_is_mounted() {
+        assert_eq!(server_features(false), SERVER_FEATURES);
+        assert!(!server_features(false).contains(Features::EVENT_FANOUT));
+        assert_eq!(
+            server_features(true).names(),
+            vec![FEATURE_KIND, FEATURE_OP, FEATURE_EVENT_FANOUT],
+            "enabling the hub adds the feature and nothing else"
+        );
+        assert!(!server_features(true).contains(Features::REVERSE_CALL));
+    }
+
     #[test]
     fn features_bits_are_masked() {
         assert_eq!(Features::from_bits(0xff), Features::from_bits(0b1_1111));
@@ -1356,7 +1410,7 @@ mod tests {
 
     #[test]
     fn negotiation_result_names_the_dialect() {
-        let value = negotiation_result(Features::KIND, WireMode::Dual);
+        let value = negotiation_result(Features::KIND, WireMode::Dual, SERVER_FEATURES);
         assert_eq!(value["protocol_version"], 1);
         assert_eq!(value["wire_mode"], "dual");
         assert_eq!(value["features"], json!([FEATURE_KIND, FEATURE_OP]));
@@ -1395,9 +1449,11 @@ mod tests {
         shared.bump(Counter::LegacyFrame);
         shared.bump(Counter::LegacyFrame);
         shared.bump(Counter::PushDropped);
+        shared.bump(Counter::SubscriptionDropped);
         let snapshot = metrics.snapshot();
         assert_eq!(snapshot.legacy_frames, 2);
         assert_eq!(snapshot.push_dropped, 1);
+        assert_eq!(snapshot.subscription_dropped, 1);
         assert_eq!(snapshot.push_frames, 0);
     }
 
@@ -1608,6 +1664,83 @@ mod tests {
             )),
             Err(OpFrameError::Terminal)
         );
+    }
+
+    /// An op whose window closed is retired before anything is pushed: a
+    /// terminal frame for it would contradict the authoritative answer about an
+    /// op the registry no longer holds (the same id is `-32053` while the entry
+    /// is still there, `-32052` once it has been retired). The positive control
+    /// is the test above, where a live op does emit.
+    #[test]
+    fn an_expired_op_never_gets_a_terminal_frame() {
+        let expired = || {
+            AcceptedOp::new(
+                "op-expired",
+                "slow.upstream",
+                1,
+                Principal::anonymous(),
+                1800,
+                // A window that already closed.
+                0,
+            )
+        };
+        // Read before anything retires it: the authoritative path says expired.
+        let observed = PendingOps::default();
+        assert!(observed.register(expired(), Some(OutboundHandle::closed()), 1024));
+        assert_eq!(
+            observed.lookup("op-expired", &Principal::anonymous()),
+            Err(OpFrameError::Expired)
+        );
+
+        // The terminal path refuses instead of pushing a frame for it.
+        let ops = PendingOps::default();
+        assert!(ops.register(expired(), Some(OutboundHandle::closed()), 1024));
+        let outcome = DeferredOpOutcome {
+            op_id: plana::jsonrpc::deferred::DeferredOpRef::from_wire("op-expired"),
+            status: DeferredOpStatus::Completed,
+            method: "slow.upstream".into(),
+            expires_in: 1800,
+            cancel_requested: false,
+            result: Some(json!({"late": true})),
+            error: None,
+        };
+        assert_eq!(
+            ops.terminal("op-expired", &outcome),
+            None,
+            "no terminal frame for an op the registry has retired"
+        );
+        assert_eq!(
+            ops.lookup("op-expired", &Principal::anonymous()),
+            Err(OpFrameError::Unknown),
+            "the terminal path retired it: the id is gone, not live"
+        );
+        assert!(!ops.contains("op-expired"));
+        assert_eq!(ops.terminal("op-expired", &outcome), None);
+    }
+
+    /// `register` answers whether the acceptance was recorded: a full registry
+    /// refuses (the caller reports `-32054` + `op_registry_full`) while a slot
+    /// promised by `reserve` beforehand is honoured even at the bound.
+    #[test]
+    fn register_reports_whether_the_acceptance_was_recorded() {
+        let accepted =
+            |op_id: &str| AcceptedOp::new(op_id, "m", 1, Principal::anonymous(), 1800, i64::MAX);
+        let ops = PendingOps::with_max_entries(1);
+        assert!(ops.register(accepted("first"), Some(OutboundHandle::closed()), 1024));
+        assert!(
+            !ops.register(accepted("second"), None, 1024),
+            "a full registry refuses instead of evicting a live op"
+        );
+        assert_eq!(ops.len(), 1);
+
+        let promised = PendingOps::with_max_entries(1);
+        assert!(promised.reserve(), "the slot is free at reservation time");
+        assert!(
+            promised.register(accepted("promised"), None, 1024),
+            "a reservation is a promise: the registration is admitted"
+        );
+        assert_eq!(promised.len(), 1);
+        assert!(!promised.register(accepted("overflow"), None, 1024));
     }
 
     #[test]

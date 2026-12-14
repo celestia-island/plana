@@ -31,6 +31,12 @@
 //!   `ops.result` / `ops.cancel` remain as the legacy aliases.
 //! - **Connection admission** — a semaphore caps concurrent connections;
 //!   upgrades beyond the cap are refused before the WebSocket handshake.
+//! - **Broadcast event hub** (`.event_fanout(true)`, off by default) —
+//!   `event.subscribe` / `event.unsubscribe` join named topics, and
+//!   [`BroadcastHub::publish`] fans a frame out to every subscriber on its push
+//!   lane: a full lane drops and counts, so a publisher is never blocked. The
+//!   handshake advertises `event-fanout` only when the hub is mounted, and a
+//!   connection's subscriptions are released when it closes.
 //! - **Per-connection auth + per-request guard** — the auth hook runs once
 //!   at upgrade time (HTTP 401 on failure), the guard runs before every
 //!   dispatch (JSON-RPC `-32005`-style error on failure).
@@ -82,6 +88,7 @@ pub mod close_codes;
 pub mod config;
 pub mod connection;
 pub mod deferred;
+pub mod hub;
 pub mod server;
 pub mod wire;
 
@@ -97,6 +104,10 @@ pub use config::{
 pub use connection::{CallReply, LaneClosed, OutboundHandle};
 pub use deferred::{
     DeferredOps, DeferredOpsConfig, DeferredOpsError, OpHandle, OpInput, DEFAULT_MAX_OP_INPUT_BYTES,
+};
+pub use hub::{
+    BroadcastHub, EventTopicParams, HubError, PublishReport, DEFAULT_MAX_TOPICS_PER_CONNECTION,
+    EVENT_SUBSCRIBE_METHOD, EVENT_UNSUBSCRIBE_METHOD, MAX_TOPIC_LEN,
 };
 pub use server::{
     ext_error_codes, ClientEvent, ClientEventFn, RpcRequestCtx, RpcServer, RpcServerBuilder,
