@@ -12,14 +12,47 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use plana::jsonrpc::{Id, JsonRpcRequest, JsonRpcResponse, JSONRPC_VERSION};
 
+use crate::dialect::{
+    EVENT_SUBSCRIBE_METHOD, EVENT_UNSUBSCRIBE_METHOD, NEGOTIATE_METHOD, OP_ATTACH_METHOD,
+    OP_DETACH_METHOD,
+};
 use crate::RpcError;
+
+/// The methods that only exist on a WebSocket connection.
+///
+/// Each of them needs connection state the POST transport does not have: a
+/// subscription's fan-out lane, an op channel's attachment, or the handshake
+/// slot a negotiate records into. The server refuses them too (`-32600`
+/// `transport_unsupported`, or `method not found` for the handshake); refusing
+/// here makes the boundary explicit and spends no round trip on a request that
+/// cannot succeed.
+const WS_ONLY_METHODS: [&str; 5] = [
+    EVENT_SUBSCRIBE_METHOD,
+    EVENT_UNSUBSCRIBE_METHOD,
+    OP_ATTACH_METHOD,
+    OP_DETACH_METHOD,
+    NEGOTIATE_METHOD,
+];
+
+/// Refuse a WebSocket-only method on the one-shot POST transport.
+fn reject_ws_only(method: &str) -> Result<(), RpcError> {
+    if WS_ONLY_METHODS.contains(&method) {
+        return Err(RpcError::Unsupported {
+            method: method.to_string(),
+            detail: "it needs a WebSocket connection; the HTTP transport carries plain calls only"
+                .to_string(),
+        });
+    }
+    Ok(())
+}
 
 /// POST one JSON-RPC request and return its `result`.
 ///
 /// Application-level failures (a JSON-RPC `error` object) map to
 /// [`RpcError::Rpc`]; transport-level problems map to
-/// [`RpcError::Transport`]. Only plaintext `http://` URLs are supported in
-/// this release.
+/// [`RpcError::Transport`]. A WebSocket-only method ([`WS_ONLY_METHODS`]) is
+/// refused locally with [`RpcError::Unsupported`]. Only plaintext `http://`
+/// URLs are supported in this release.
 pub async fn post_rpc(
     url: &str,
     method: &str,
@@ -40,6 +73,7 @@ pub async fn post_rpc_raw(
     params: serde_json::Value,
     timeout: Duration,
 ) -> Result<JsonRpcResponse, RpcError> {
+    reject_ws_only(method)?;
     let (host, port, path) = parse_http_url(url)?;
 
     let request = JsonRpcRequest {
