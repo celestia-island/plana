@@ -941,8 +941,6 @@ impl Frame {
         if params_null {
             frame.params = Some(Value::Null);
         }
-        // A legacy RESPONSE has no params slot; carrying one means the
-        // projection would silently drop it.
         // A legacy RESPONSE has no params slot at all; any spelling (null or
         // an object) would be dropped by the projection.
         let ambiguous = ambiguous || (frame.kind == WireKind::Reply && params_present);
@@ -1188,7 +1186,7 @@ const MAX_JS_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 /// tighter than the registry's published maximum, or the server would reject
 /// its own op-acceptance replies.
 const MAX_EXPIRES_IN_SECS: u64 = 86_400;
-const _: () = assert!(MAX_EXPIRES_IN_SECS >= 1800);
+const _: () = assert!(MAX_EXPIRES_IN_SECS >= super::deferred::MAX_CLIENT_TTL_SECS);
 
 impl From<Id> for FrameId {
     fn from(id: Id) -> Self {
@@ -2079,6 +2077,36 @@ mod tests {
                 .unwrap_or_else(|error| panic!("{key}: {error}"));
             assert!(parsed.legacy, "{key}");
             assert!(parsed.ambiguous, "{key}");
+        }
+    }
+
+    #[test]
+    fn input_and_ask_forbid_result_error_and_ref() {
+        let op = Uuid::new_v4().to_string();
+        for phase in [OpPhase::Input, OpPhase::Ask] {
+            let mut with_result = Frame::op(op.clone(), phase, 1, "m");
+            with_result.result = Some(json!({}));
+            assert_eq!(
+                with_result.validate().unwrap_err().reason,
+                FrameReason::ResultForbidden,
+                "{phase:?} result"
+            );
+
+            let mut with_error = Frame::op(op.clone(), phase, 1, "m");
+            with_error.error = Some(JsonRpcError::internal_error("x"));
+            assert_eq!(
+                with_error.validate().unwrap_err().reason,
+                FrameReason::ErrorForbidden,
+                "{phase:?} error"
+            );
+
+            let mut with_ref = Frame::op(op.clone(), phase, 1, "m");
+            with_ref.r#ref = Some(1);
+            assert_eq!(
+                with_ref.validate().unwrap_err().reason,
+                FrameReason::RefForbidden,
+                "{phase:?} ref"
+            );
         }
     }
 

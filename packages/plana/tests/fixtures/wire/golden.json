@@ -1082,6 +1082,35 @@
           "message": "x"
         }
       }
+    },
+    {
+      "name": "op_input_valid",
+      "mode": "strict",
+      "valid": true,
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "input",
+        "seq": 1,
+        "method": "m",
+        "params": {}
+      }
+    },
+    {
+      "name": "op_input_ref_forbidden",
+      "mode": "strict",
+      "valid": false,
+      "reason": "ref_forbidden",
+      "frame": {
+        "jsonrpc": "2.0",
+        "kind": "op",
+        "op_id": "b4e1c2d3-4567-4abc-8def-012345678901",
+        "phase": "input",
+        "seq": 1,
+        "ref": 1,
+        "method": "m"
+      }
     }
   ]
 }

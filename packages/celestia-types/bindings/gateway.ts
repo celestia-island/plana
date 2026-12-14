@@ -213,7 +213,7 @@ op_id: string,
  * (the 10–30 minute band; the collect call still works after a
  * reconnect inside the window).
  */
-expires_in: bigint, };
+expires_in: number, };
 
 /**
  * `rescue.open_session` params. The ticket is the one-shot opaque
@@ -231,7 +231,7 @@ export type RescueSessionOpened = {
 /**
  * Seconds until the bound session expires.
  */
-expires_in: bigint, quota: QuotaState, };
+expires_in: number, quota: QuotaState, };
 
 /**
  * `enrollment.signing_cert.mint` params (parity with `SigningCertRequest`).

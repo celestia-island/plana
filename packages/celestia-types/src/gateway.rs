@@ -51,6 +51,7 @@ pub struct RescueOpenSessionParams {
 #[ts(export, export_to = "gateway.ts")]
 pub struct RescueSessionOpened {
     /// Seconds until the bound session expires.
+    #[ts(type = "number")]
     pub expires_in: u64,
     pub quota: QuotaState,
 }
@@ -129,6 +130,7 @@ pub struct RescueDiagnoseStarted {
     /// Remaining validity of `op_id` in seconds, measured from creation
     /// (the 10–30 minute band; the collect call still works after a
     /// reconnect inside the window).
+    #[ts(type = "number")]
     pub expires_in: u64,
 }
 
