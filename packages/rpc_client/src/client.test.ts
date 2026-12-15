@@ -118,9 +118,12 @@ async function wsCallExpectError(envelope: {
   const { client, ws } = await wsClient();
   try {
     const pending = client.call("demo.method", { a: 1 });
-    // Let the send loop flush, then answer with the request's own id.
+    // Let the send loop flush, then answer with the request's own id. The first
+    // frame on a connection is the `rpc.negotiate` handshake, so the call is the
+    // LAST frame on the wire (this fake never answers the handshake: the client
+    // falls back to the legacy dialect, which is what a pre-wire server serves).
     await new Promise((r) => setTimeout(r, 0));
-    const req = JSON.parse(ws.sent[0]) as { id: string };
+    const req = JSON.parse(ws.sent[ws.sent.length - 1]) as { id: string };
     ws.deliver({
       jsonrpc: "2.0",
       id: req.id,
