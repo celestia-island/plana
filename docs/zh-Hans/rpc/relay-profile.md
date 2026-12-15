@@ -22,12 +22,14 @@
 
 ## 2. 两个通道
 
-**边缘通道**（任意相邻两方）：恰有两个传输函数——
-`bridge_call(method, params, id?, relay?)`（请求-响应）与唯一的通知
-通道 `bridge_event {method, params}`。帧为规范 JSON-RPC 2.0
-（`plana::jsonrpc`），边缘与上游形状一致，一帧从头到尾可检查。通道刻意
-与传输无关：Tauri invoke/事件、egui 通道、stdio、进程内直连都只是同
-一契约的适配器（Rust 核心 `EdgeTransport`，JS 侧同名接口）。
+**边缘通道**（任意相邻两方）：三个传输函数——
+`bridge_call`（请求-响应，`call` → `reply`）、`bridge_send`（单向帧：
+`event` 与所有 `op` 帧）与入站通道 `bridge_event`。每条消息都是一个完整
+wire 帧（`plana::jsonrpc::Frame`）加中继扩展成员：两条通道的区别只在
+是否欠一个应答，帧本身带什么从不改变，故 `op` 帧的
+`op_id` / `phase` / `seq` 跨跳保真。通道刻意与传输无关：Tauri invoke/事件、
+egui 通道、stdio、进程内直连都只是同一契约的适配器（Rust 核心
+`EdgeTransport`：`call`、`send`、`listen`；JS 侧同名接口）。
 
 **上游通道**（中继 → 服务端）：服务档案原文——WS 为主 + HTTP 回退、
 心跳、关闭码。中继扩展不新增任何服务端语法。

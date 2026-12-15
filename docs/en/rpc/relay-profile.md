@@ -28,15 +28,17 @@ A chain A₀ → A₁ → … → Aₙ (n ≥ 2). Roles are positional:
 
 ## 2. The two channels
 
-**Edge channel** (any adjacent pair): exactly two transport functions —
-`bridge_call(method, params, id?, relay?)` for request/response and one
-notification lane `bridge_event {method, params}`. Frames are canonical
-JSON-RPC 2.0 (`plana::jsonrpc`), identical in shape on edge and upstream
-hops, so a frame stays inspectable end to end. The channel is
-deliberately transport-agnostic: Tauri invoke/events, egui channels,
-stdio and in-process connections are interchangeable adapters over one
-contract (`EdgeTransport` in the Rust core, same-named interface in the
-JS twin).
+**Edge channel** (any adjacent pair): three transport functions —
+`bridge_call` for the request/response pair (`call` → `reply`),
+`bridge_send` for the one-way frames (`event`, and every `op` frame),
+and the inbound lane `bridge_event`. Every message is a whole wire frame
+(`plana::jsonrpc::Frame`) plus the relay extension member: the two
+channels differ in whether an answer is owed, never in what a frame
+carries, so an `op` frame keeps its `op_id` / `phase` / `seq` across a
+hop. The channel is deliberately transport-agnostic: Tauri invoke/events,
+egui channels, stdio and in-process connections are interchangeable
+adapters over one contract (`EdgeTransport` in the Rust core: `call`,
+`send`, `listen`; same-named interface in the JS twin).
 
 **Upstream channel** (relay → server): the service profile verbatim —
 WebSocket-primary + HTTP fallback, heartbeat, close codes. The relay

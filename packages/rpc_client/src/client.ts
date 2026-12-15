@@ -1867,7 +1867,7 @@ function sleep(ms: number): Promise<void> {
  * plain-http deployment must still get the canonical shape, so the fallback builds
  * one from `Math.random` instead of throwing at the first call.
  */
-function newCallId(): string {
+export function newCallId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
   }
