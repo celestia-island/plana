@@ -9,7 +9,8 @@
 # Tag namespaces for the two families (2026-10-24 audit UP-06):
 #   cargo-v<version>     crates.io wave; <version> = packages/plana version
 #                        (publish.yml compares the tag against that manifest)
-#   plana-npm-v<version> npm family wave
+#   npm-v<version>      npm family wave (npm-release.yml; the plana-npm-v* prefix
+#                        was retired by versioning-audit B1, 2026-11-04)
 # A release tag is only created on the squash-merged master commit — publish.yml
 # rejects tags that are not ancestors of master.
 

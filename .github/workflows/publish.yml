@@ -7,10 +7,10 @@ name: Publish crates.io
 # versioning-audit B1 2026-11-04) — the two families advance independently. The
 # `<version>` in the tag is the umbrella crate `packages/plana` version (the
 # crate that tracks the crates release wave). The other publishable crates keep
-# their own independent lines (plana-rpc-client 0.2.x, plana-celestia-types
-# 0.1.x, plana-rpc-server 0.1.x, plana-tauri 0.1.x) and each decides for itself
-# whether it still has to ship, by asking crates.io about its own manifest
-# version.
+# their own independent lines (plana-rpc-client, plana-celestia-types,
+# plana-rpc-server, plana-tauri — read the current line in each manifest, not
+# here) and each decides for itself whether it still has to ship, by asking
+# crates.io about its own manifest version.
 #
 # Two rules this replaces (2026-10-24 audit UP-06):
 #
@@ -192,14 +192,6 @@ jobs:
           # pulled the old plana-config 0.9.0, failing on
           # plana_config::deployment (ledger L14369). plana-config is
           # published further down this list.
-          publish_crate plana-rpc-server packages/rpc-server/Cargo.toml
-          publish_crate plana-rpc-client packages/rpc-client/Cargo.toml
-          # --no-verify: the default bridge feature pulls the GTK/WebKit
-          # system stack for the tarball verification build, which no
-          # ubuntu runner carries by default; consumers build it in their
-          # own environments. Everything battery-only is CI-verified
-          # without the feature.
-          publish_crate plana-tauri packages/tauri/Cargo.toml --no-verify
           # T1 A-class wave (2026-10-27): the four generic platform crates,
           # closure-clean since #491/#492 (no unpublished family dependencies).
           # Names are service-agnostic per the naming ruling; order respects
@@ -217,6 +209,20 @@ jobs:
           publish_crate plana-llm-provider packages/llm_provider/Cargo.toml
           publish_crate plana-core packages/core/Cargo.toml
           publish_crate plana packages/plana/Cargo.toml
+          # wire release wave (#655–#663): rpc-server and rpc-client both take
+          # `plana = { workspace = true }` = ^0.11, so crates.io must hold the
+          # umbrella before either verifies; tauri additionally takes
+          # plana-rpc-client ^0.3 and so sorts after it. The previous wave
+          # left all three at the top of this list and survived only because
+          # their versions had not moved and is_published skipped them.
+          publish_crate plana-rpc-server packages/rpc-server/Cargo.toml
+          publish_crate plana-rpc-client packages/rpc-client/Cargo.toml
+          # --no-verify: the default bridge feature pulls the GTK/WebKit
+          # system stack for the tarball verification build, which no
+          # ubuntu runner carries by default; consumers build it in their
+          # own environments. Everything battery-only is CI-verified
+          # without the feature.
+          publish_crate plana-tauri packages/tauri/Cargo.toml --no-verify
           publish_crate plana-celestia-types packages/celestia-types/Cargo.toml
           publish_crate plana-infra-utils packages/infra_utils/Cargo.toml
           publish_crate plana-build-info packages/build_info/Cargo.toml
