@@ -246,7 +246,7 @@ function requireFanout(client: RpcClient, method: string): void {
     "unsupported",
     method,
     method +
-      ": the event hub needs the kind dialect and the event-fanout feature (" +
+      ": the event hub needs the event-fanout feature on both ends (" +
       (declared
         ? "the server did not announce event-fanout: the hub is disabled on this instance"
         : "this client did not declare event-fanout: build it with eventFanout: true") +

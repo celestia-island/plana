@@ -11,6 +11,8 @@ export type { RpcErrorKind } from "./error.js";
 
 // ── wire v1: negotiated dialect ──────────────────────────────
 export {
+  ALL_FEATURES,
+  ALL_WIRE_MODES,
   ClientFeatures,
   EVENT_SUBSCRIBE_METHOD,
   EVENT_UNSUBSCRIBE_METHOD,
