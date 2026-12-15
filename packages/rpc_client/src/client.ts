@@ -1476,7 +1476,12 @@ export class RpcClient {
         }
       });
       void offOpen;
-      const offMessage = ws.onMessage((raw) => finish(parseReplyEnvelope(raw) !== null));
+      const offMessage = ws.onMessage((raw) => {
+        // Only a reply envelope proves the transport works: a peer that pushes a
+        // heartbeat or a session event first is healthy, so a non-reply frame is
+        // ignored rather than read as a failure.
+        if (parseReplyEnvelope(raw) !== null) finish(true);
+      });
       void offMessage;
       const offError = ws.onError(() => finish(false));
       void offError;

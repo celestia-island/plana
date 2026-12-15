@@ -117,15 +117,15 @@ export class EventSubscription implements AsyncIterable<PushedEvent> {
   /** The next event for this topic, or a rejection when the local buffer dropped
    * events (`lagged`) or the subscription is closed. */
   async next(): Promise<PushedEvent> {
+    // The whole read is serialized, not just the wait: a reader that queued
+    // behind another re-checks the buffer when its turn comes, so a batch that
+    // landed in the same tick is not skipped and the order does not invert.
+    const next = await this.#serializedRead();
     if (this.#dropped > 0) {
       const skipped = this.#dropped;
       this.#dropped = 0;
       throw new EventError("lagged", "the local event buffer dropped " + skipped + " events", skipped);
     }
-    if (this.#closed) throw new EventError("closed", "the event subscription is closed");
-    const queued = this.#queue.shift();
-    if (queued) return queued;
-    const next = await this.#awaitEvent();
     if (next !== null) return next;
     throw new EventError("closed", "the event subscription is closed");
   }
@@ -176,9 +176,18 @@ export class EventSubscription implements AsyncIterable<PushedEvent> {
   }
 
   #awaitEvent(): Promise<PushedEvent | null> {
-    // Same serialization as the op reader: two concurrent readers would
-    // overwrite one waiter slot and strand the first caller.
-    const chained = this.#readChain.then(() => this.#awaitEventOnce());
+    return this.#awaitEventOnce();
+  }
+
+  /** Serialize whole reads, like the op reader: a reader that queued behind
+   * another must re-check the buffer when its turn comes. */
+  #serializedRead(): Promise<PushedEvent | null> {
+    const chained = this.#readChain.then(() => {
+      const queued = this.#queue.shift();
+      if (queued !== undefined) return queued;
+      if (this.#closed) return null;
+      return this.#awaitEventOnce();
+    });
     this.#readChain = chained.then(
       () => undefined,
       () => undefined,

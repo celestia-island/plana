@@ -416,6 +416,18 @@ export class OpReader {
    * `OpSession.status`.
    */
   async next(timeoutMs?: number): Promise<OpEvent | null> {
+    // The whole read is serialized, not just the wait: a reader that queued
+    // behind another must re-check the buffer when its turn comes, or a batch
+    // that landed in the same tick is skipped and the order inverts.
+    const chained = this.#readChain.then(() => this.#nextOnce(timeoutMs));
+    this.#readChain = chained.then(
+      () => undefined,
+      () => undefined,
+    );
+    return chained;
+  }
+
+  async #nextOnce(timeoutMs?: number): Promise<OpEvent | null> {
     if (this.done) throw endedError();
     if (this.#dropped > 0) {
       const skipped = this.#dropped;
@@ -436,17 +448,9 @@ export class OpReader {
     return this.#accept(frame);
   }
 
+  /** Wait for the next frame; callers are already serialized by `next`. */
   #awaitFrame(timeoutMs?: number): Promise<WireOpFrame | null> {
-    // One logical consumer per channel, enforced here: a mutex in Rust, a
-    // promise chain here. Without it a second concurrent `next()` (or the one
-    // `awaitDone` issues internally) overwrote the first waiter's resolver and
-    // left that caller pending forever.
-    const chained = this.#readChain.then(() => this.#awaitFrameOnce(timeoutMs));
-    this.#readChain = chained.then(
-      () => undefined,
-      () => undefined,
-    );
-    return chained;
+    return this.#awaitFrameOnce(timeoutMs);
   }
 
   #awaitFrameOnce(timeoutMs?: number): Promise<WireOpFrame | null> {
@@ -672,9 +676,17 @@ export class OpSession {
     for (;;) {
       const remaining = end - Date.now();
       if (remaining <= 0) throw atDeadline();
-      if (!firstPass && this.#channelUsable) {
+      if (!firstPass && this.#channelUsable && !this.#reader.done) {
         try {
-          const event = await this.#reader.next(Math.min(remaining, delay));
+          const wait = Math.min(remaining, delay);
+          // Race the read against its own timer: a caller already parked in
+          // `next()` holds the read chain, and waiting behind it would block
+          // this deadline indefinitely. The abandoned read still consumes one
+          // frame when it lands (at-most-once, status is authoritative).
+          const event = await Promise.race([
+            this.#reader.next(wait),
+            sleepFor(wait).then(() => null),
+          ]);
           if (event !== null && isTerminal(event)) return (await this.status()).outcome;
         } catch (error) {
           // The channel cannot answer (a gap, a dropped frame, a terminal frame
@@ -701,7 +713,7 @@ export class OpSession {
       // speed: one legacy awaitDone measured 38k `ops.result` calls in 400ms.
       // The authoritative read stays the source of truth; only the cadence
       // changes.
-      if (!this.#channelUsable) {
+      if (!this.#channelUsable || this.#reader.done) {
         const pause = Math.min(delay, Math.max(0, end - Date.now()));
         if (pause > 0) await sleepFor(pause);
       }

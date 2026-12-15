@@ -180,9 +180,25 @@ fn golden_vocabulary_matches_the_crate() {
 
     let mut phases = vocabulary.op_phases.clone();
     phases.sort();
-    let expected_phases = ["answer", "ask", "done", "error", "input", "progress"]
-        .iter()
-        .map(|phase| phase.to_string())
-        .collect::<Vec<_>>();
+    // Derived from the enum, not re-typed: renaming a phase's wire spelling must
+    // turn this red rather than leaving the fixture and the literal stale together.
+    let mut expected_phases = [
+        plana::jsonrpc::wire::OpPhase::Input,
+        plana::jsonrpc::wire::OpPhase::Answer,
+        plana::jsonrpc::wire::OpPhase::Progress,
+        plana::jsonrpc::wire::OpPhase::Ask,
+        plana::jsonrpc::wire::OpPhase::Done,
+        plana::jsonrpc::wire::OpPhase::Error,
+    ]
+    .into_iter()
+    .map(|phase| {
+        serde_json::to_value(phase)
+            .expect("serializes")
+            .as_str()
+            .expect("a string")
+            .to_string()
+    })
+    .collect::<Vec<_>>();
+    expected_phases.sort();
     assert_eq!(phases, expected_phases);
 }

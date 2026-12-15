@@ -65,6 +65,9 @@ export type Dialect = "kind" | "legacy";
 export type ClientFeature = "kind" | "op" | "event-fanout" | "client-events" | "reverse-call";
 
 /** Every feature the handshake can carry, in the order `names` renders them. */
+/** Every wire mode the handshake can report. */
+export const ALL_WIRE_MODES = ["legacy", "dual", "strict"] as const;
+
 export const ALL_FEATURES: readonly ClientFeature[] = [
   "kind",
   "op",

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   ALL_FEATURES,
+  ALL_WIRE_MODES,
   ClientFeatures,
   PROTOCOL_VERSION,
   callFrame,
@@ -295,7 +296,7 @@ describe("the shared capability vocabulary", () => {
 
   it("agrees with the fixture on the wire modes and the op phases", () => {
     const vocabulary = fixture.vocabulary;
-    expect([...vocabulary.wireModes].sort()).toEqual(["dual", "legacy", "strict"]);
+    expect([...vocabulary.wireModes].sort()).toEqual([...ALL_WIRE_MODES].sort());
     expect([...vocabulary.opPhases].sort()).toEqual([
       "answer",
       "ask",

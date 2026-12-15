@@ -431,23 +431,28 @@ describe("the op channel", () => {
     await acceptOp(client, peer, "slow.task");
     peer.onCall = (frame, channel) => {
       if (frame.method !== "op.status") return;
-      channel.deliver({
-        jsonrpc: "2.0",
-        kind: "reply",
-        id: frame.id,
-        result: {
-          op_id: OP_ID,
-          status: "completed",
-          method: "slow.task",
-          expires_in: 100,
-          cancel_requested: false,
-          result: { ok: true },
-          attached: true,
-          pending_asks: [],
-          next_seq: 1,
-          input_bytes: 0,
-        },
-      });
+      // The answer is deliberately slower than the overflowed timer would be:
+      // an unclamped 30-day setTimeout fires on the next tick and would win the
+      // race, which is exactly the bug this pins.
+      setTimeout(() => {
+        channel.deliver({
+          jsonrpc: "2.0",
+          kind: "reply",
+          id: frame.id,
+          result: {
+            op_id: OP_ID,
+            status: "completed",
+            method: "slow.task",
+            expires_in: 100,
+            cancel_requested: false,
+            result: { ok: true },
+            attached: true,
+            pending_asks: [],
+            next_seq: 1,
+            input_bytes: 0,
+          },
+        });
+      }, 50);
     };
     const month = 30 * 24 * 60 * 60 * 1000;
     await expect(client.op(OP_ID).awaitDone(month)).resolves.toMatchObject({
@@ -495,14 +500,16 @@ describe("the op channel", () => {
     expect(polls).toBeLessThanOrEqual(8);
   });
 
-  it("answers a concurrent next and awaitDone without stranding either", async () => {
-    // One logical consumer per channel: the second reader waits its turn instead
-    // of overwriting the first waiter and leaving it pending forever.
+
+  it("meets the awaitDone deadline even while a caller is parked in next", async () => {
+    // A caller already waiting on `next()` holds the read chain. awaitDone must
+    // not queue behind that unbounded wait: its deadline still has to fire.
     const { peer, client } = await connectPeer({ clientOptions: { opPollInitialMs: 25 } });
     await acceptOp(client, peer, "slow.task");
     const session = client.op(OP_ID);
-    const streaming = session.next();
-    const waiting = session.awaitDone(2_000);
+    const parked = session.next();
+    parked.catch(() => undefined);
+    await flush();
     peer.onCall = (frame, channel) => {
       if (frame.method !== "op.status") return;
       channel.deliver({
@@ -511,11 +518,10 @@ describe("the op channel", () => {
         id: frame.id,
         result: {
           op_id: OP_ID,
-          status: "completed",
+          status: "pending",
           method: "slow.task",
           expires_in: 100,
           cancel_requested: false,
-          result: { ok: true },
           attached: true,
           pending_asks: [],
           next_seq: 1,
@@ -523,6 +529,46 @@ describe("the op channel", () => {
         },
       });
     };
+    const started = Date.now();
+    await expect(session.awaitDone(300)).rejects.toMatchObject({ kind: "deadline" });
+    const waited = Date.now() - started;
+    expect(waited).toBeLessThan(2_000);
+  });
+
+
+  it("gives two concurrent event readers their events in order", async () => {
+    // Same serialization as the op reader: both readers are parked at once and
+    // the events land together, so neither may be skipped or reordered.
+    const { peer, client } = await connectPeer({ clientOptions: { eventFanout: true } });
+    client.on("notification", () => undefined);
+    const pending = client.subscribe("chat.a");
+    await flush();
+    const answering = peer.calls.find((frame) => frame.method === "event.subscribe");
+    expect(answering).toBeDefined();
+    peer.channel.deliver({
+      jsonrpc: "2.0",
+      kind: "reply",
+      id: answering!.id,
+      result: { topic: "chat.a", subscribed: true, subscriptions: 1 },
+    });
+    const subscription = await pending;
+    const first = subscription.next();
+    const second = subscription.next();
+    await flush();
+    peer.channel.deliver({ jsonrpc: "2.0", kind: "event", method: "chat.a", params: { text: "one" } });
+    peer.channel.deliver({ jsonrpc: "2.0", kind: "event", method: "chat.a", params: { text: "two" } });
+    await expect(first).resolves.toMatchObject({ params: { text: "one" } });
+    await expect(second).resolves.toMatchObject({ params: { text: "two" } });
+  });
+  it("hands two concurrent readers the two frames that arrived together", async () => {
+    // Both readers are waiting at once and the two frames land in one tick: a
+    // reader that only serialized its *wait* (not its read) would skip the
+    // queued frame and strand the other caller.
+    const { peer, client } = await connectPeer({ clientOptions: { opPollInitialMs: 25 } });
+    await acceptOp(client, peer, "slow.task");
+    const session = client.op(OP_ID);
+    const first = session.next();
+    const second = session.next();
     await flush();
     peer.channel.deliver({
       jsonrpc: "2.0",
@@ -533,8 +579,17 @@ describe("the op channel", () => {
       method: "slow.task",
       params: { step: 1 },
     });
-    await expect(streaming).resolves.toMatchObject({ phase: "progress", seq: 1 });
-    await expect(waiting).resolves.toMatchObject({ status: "completed" });
+    peer.channel.deliver({
+      jsonrpc: "2.0",
+      kind: "op",
+      op_id: OP_ID,
+      phase: "done",
+      seq: 2,
+      method: "slow.task",
+      result: { ok: true },
+    });
+    await expect(first).resolves.toMatchObject({ phase: "progress", seq: 1 });
+    await expect(second).resolves.toMatchObject({ phase: "done", seq: 2 });
   });
   it("honours the awaitDone deadline without losing the operation", async () => {
     const { peer, client } = await connectPeer({ clientOptions: { opPollInitialMs: 25 } });
