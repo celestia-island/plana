@@ -146,15 +146,15 @@ out).
   crates.io and the matching module of
   `@celestia-island/plana-rpc-client` on npm — both ride the packages'
   existing release pipelines.
-- Tauri adapter + standard battery (the `bridge_call` command, the
-  `bridge_event` notification lane, ready-mounted handlers incl. window
-  controls): `plana-tauri` (crates.io; `bridge` feature default, droppable
-  for battery-only hosts). The transport contract is the three operations
-  of §2, and a host spells them for its framework: the JS twin's Tauri
-  adapter drives `call` through a `bridge_call` invoke and `send` through a
-  `bridge_send` invoke, while the Tauri crate itself ships the `bridge_call`
-  command and the `bridge_event` notification lane — a host that runs the JS
-  adapter mounts the invoke pair.
+- Tauri adapter + standard battery (the `bridge_call` and `bridge_send`
+  commands, the `bridge_event` notification lane, ready-mounted handlers
+  incl. window controls): `plana-tauri` (crates.io; `bridge` feature
+  default, droppable for battery-only hosts). The transport contract is the
+  three operations of §2, and a host spells them for its framework: the JS
+  twin's Tauri adapter drives `call` through a `bridge_call` invoke and
+  `send` through a `bridge_send` invoke, and the Tauri crate ships both
+  commands plus the `bridge_event` lane — a host that runs the JS adapter
+  mounts the invoke pair.
 - Framework adapters beyond Tauri (egui, stdio) live with their hosts;
   they implement `EdgeTransport` and, where applicable, the same
   battery hooks.

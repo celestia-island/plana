@@ -115,13 +115,13 @@ reqwest 客户端（rustls TLS、重定向仅跟随 https、有界连接/读超�
 - 协议核心（框架无关）：crates.io 的 `plana-rpc-client::relay` 与
   npm `@celestia-island/plana-rpc-client` 的对应模块——随两包既有发
   布管线走。
-- Tauri 适配 + 标准电池（`bridge_call` 命令、`bridge_event` 通知车道、
-  含窗口控制在内的预挂载处理器）：`plana-tauri`（crates.io；默认
-  `bridge` feature，纯电池宿主可关）。传输契约就是 §2 的三个操作，宿主按
-  自家框架给它们拼写：JS 孪生实现的 Tauri 适配器用 `bridge_call` invoke
-  走 `call`、用 `bridge_send` invoke 走 `send`，而 Tauri crate 自身提供
-  `bridge_call` 命令与 `bridge_event` 通知车道——跑 JS 适配器的宿主挂的是
-  这一对 invoke。
+- Tauri 适配 + 标准电池（`bridge_call` 与 `bridge_send` 两条命令、
+  `bridge_event` 通知车道、含窗口控制在内的预挂载处理器）：`plana-tauri`
+  （crates.io；默认 `bridge` feature，纯电池宿主可关）。传输契约就是
+  §2 的三个操作，宿主按自家框架给它们拼写：JS 孪生实现的 Tauri 适配器用
+  `bridge_call` invoke 走 `call`、用 `bridge_send` invoke 走 `send`，而
+  Tauri crate 自身同时提供这两条命令与 `bridge_event` 通知车道——跑 JS
+  适配器的宿主挂的是这一对 invoke。
 - Tauri 之外的框架适配器（egui、stdio）随各自宿主实现 `EdgeTransport`
   与电池钩子。
 
