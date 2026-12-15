@@ -44,7 +44,7 @@ pub enum BridgeError {
     /// A frame arrived on the wrong lane of the edge channel: an
     /// `event` / `op` frame on the request/response lane, or a
     /// `call` / `reply` frame on the one-way lane.
-    #[error("a {kind} frame arrived on the {lane} lane but belongs on the other one")]
+    #[error("a frame of kind {kind} arrived on the {lane} lane but belongs on the other one")]
     WrongLane { kind: String, lane: &'static str },
     /// The far end answered a call with something other than its reply.
     #[error("edge call answer is not a correlated reply: {detail}")]

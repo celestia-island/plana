@@ -210,8 +210,18 @@ impl MemoryEmitter {
     }
 
     /// Register one subscriber; the returned closure unsubscribes it.
+    ///
+    /// Registering the same handler twice keeps one registration, matching the
+    /// TypeScript mirror (a `Set`): one frame, one delivery. A second
+    /// registration is therefore not a second subscription, and the first
+    /// unsubscribe removes it.
     pub fn subscribe(&self, handler: EdgeListener) -> Box<dyn FnOnce() + Send> {
-        self.handlers.lock().unwrap().push(Arc::clone(&handler));
+        {
+            let mut handlers = self.handlers.lock().unwrap();
+            if !handlers.iter().any(|held| Arc::ptr_eq(held, &handler)) {
+                handlers.push(Arc::clone(&handler));
+            }
+        }
         let handlers = Arc::clone(&self.handlers);
         Box::new(move || {
             handlers
@@ -408,7 +418,7 @@ mod tests {
         };
         assert_eq!(
             received.to_string(),
-            "a call frame arrived on the one-way lane but belongs on the other one"
+            "a frame of kind call arrived on the one-way lane but belongs on the other one"
         );
         let received = BridgeError::WrongLane {
             kind: "event".to_string(),
@@ -416,7 +426,45 @@ mod tests {
         };
         assert_eq!(
             received.to_string(),
-            "a event frame arrived on the request/response lane but belongs on the other one"
+            "a frame of kind event arrived on the request/response lane but belongs on the other one"
+        );
+    }
+
+    /// Registering the same handler twice is one subscription, not two: the
+    /// mirror in TypeScript is a `Set`, and one frame must reach a handler once.
+    #[tokio::test]
+    async fn registering_the_same_handler_twice_still_delivers_once() {
+        let emitter = MemoryEmitter::new();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let record = {
+            let seen = Arc::clone(&seen);
+            Arc::new(move |frame: EdgeFrame| {
+                let method = frame.frame.method.clone().unwrap_or_default();
+                seen.lock().unwrap().push(method);
+            }) as EdgeListener
+        };
+        let first = emitter.subscribe(Arc::clone(&record));
+        let _second = emitter.subscribe(Arc::clone(&record));
+        assert_eq!(emitter.subscribers(), 1, "one handler is one subscription");
+
+        emitter.emit(EdgeFrame::new(Frame::event("Sync.AgentPatch", None)));
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            &["Sync.AgentPatch".to_string()],
+            "one frame reaches the handler once"
+        );
+
+        first();
+        assert_eq!(
+            emitter.subscribers(),
+            0,
+            "one unsubscribe clears that handler"
+        );
+        emitter.emit(EdgeFrame::new(Frame::event("Sync.AgentPatch", None)));
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            1,
+            "and nothing arrives afterwards"
         );
     }
 
