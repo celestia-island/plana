@@ -302,6 +302,7 @@ mod tests {
     use super::*;
     use crate::relay::hops::DEFAULT_MAX_HOPS;
     use crate::relay::router::{ForwardingTable, Route};
+    use plana::jsonrpc::wire::FrameReason;
     use plana::jsonrpc::{error_codes, FrameId, JsonRpcError, OpPhase};
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -332,6 +333,8 @@ mod tests {
             Frame::event("Sync.AgentPatch", Some(json!({ "a": 1 }))),
             Frame::op(OP_ID, OpPhase::Progress, 1, "rescue.diagnose")
                 .with_params(json!({ "step": 1 })),
+            Frame::op(OP_ID, OpPhase::Input, 3, "rescue.diagnose")
+                .with_params(json!({ "go": true })),
             Frame::op(OP_ID, OpPhase::Ask, 2, "rescue.diagnose")
                 .with_params(json!({ "question": "ok?" })),
             Frame::op(OP_ID, OpPhase::Answer, 1, "rescue.diagnose")
@@ -393,6 +396,15 @@ mod tests {
     /// plus the op phases and reply shapes that carry `ref`, `result`,
     /// `error` and `expires_*`. A transport that carries only
     /// `(method, params)` fails on the first op frame.
+    /// The edge parses with the wire rules, so a frame that names no kind is
+    /// refused here rather than travelling on as if it were a call.
+    #[test]
+    fn a_frame_without_a_kind_is_refused_at_the_edge() {
+        let legacy = json!({ "jsonrpc": "2.0", "id": CALL_ID, "method": "enrollment.mint" });
+        let error = EdgeFrame::from_value(legacy).expect_err("no kind is not a frame");
+        assert_eq!(error.reason, FrameReason::MissingKind);
+    }
+
     #[tokio::test]
     async fn every_kind_crosses_the_edge_verbatim() {
         let far = Arc::new(RecordingFarEnd::default());

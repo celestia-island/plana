@@ -1,4 +1,5 @@
 export { RpcClient } from "./client.js";
+export { newCallId } from "./client.js";
 export { RpcError } from "./error.js";
 export type {
   RpcClientOpts,
