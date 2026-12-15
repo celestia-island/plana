@@ -1,11 +1,12 @@
 [package]
 name = "plana-tauri"
 # crates.io line of its own (last published 0.1.20): the crate shipped
-# 0.1.20 against plana-rpc-client 0.1.x and now requires ^0.2.0, so the
-# next release is 0.1.21. It used to inherit [workspace.package] (0.1.51),
-# which would have jumped the crates.io line 31 versions on the next
-# `cargo-v*` tag. Registered in .versions.toml [exempt.cargo].
-version = "0.1.21"
+# 0.1.21 (2026-10-24) against plana-rpc-client 0.1.x; the wire release wave moves it
+# onto plana-rpc-client ^0.3 and umbrella ^0.11, so this release is 0.2.0.
+# It used to inherit [workspace.package] (0.1.51), which would have jumped
+# the crates.io line 31 versions on the next `cargo-v*` tag. Registered in
+# .versions.toml [exempt.cargo].
+version = "0.2.0"
 edition.workspace = true
 rust-version.workspace = true
 license-file.workspace = true
@@ -20,7 +21,7 @@ categories = ["gui", "network-programming"]
 # wire module, so the frame and its error type are named on this dependency
 # directly rather than reached through a hop that could move.
 plana = { workspace = true }
-plana-rpc-client = { version = "^0.2.0", path = "../rpc-client" }
+plana-rpc-client = { version = "^0.3", path = "../rpc-client" }
 futures = { workspace = true }
 serde_json = { workspace = true }
 tauri = { version = "^2", optional = true }
