@@ -209,35 +209,18 @@ async fn deliver_one_way(state: &RelayState, frame: Value) -> Result<Value, Valu
     Ok(Value::Null)
 }
 
-/// Settle the lane with the contract itself: a `MemoryTransport` whose far
-/// end records nothing answers `send` with exactly the refusal
+/// Settle the lane with the contract itself: a `MemoryTransport` over the
+/// default one-way far end answers `send` with exactly the refusal
 /// `EdgeTransport::send` prescribes, so the wording and the code come from
-/// one place. Nothing is delivered here — the far end is never reached.
+/// one place. Nothing is delivered here: a refused frame never reaches the
+/// far end, and an admitted one is only checked — delivery comes after the
+/// hop guard.
 async fn refuse_other_lane(frame: &EdgeFrame) -> Result<(), Value> {
-    let channel = MemoryTransport::new(Arc::new(NoFarEnd));
+    let channel = MemoryTransport::new(Arc::new(RelayEdge));
     channel
         .send(frame.clone())
         .await
         .map_err(|error| error_payload(&error))
-}
-
-/// A far end that is never reached: `refuse_other_lane` stops at the lane
-/// verdict, and a one-way frame is `Ok` before the far end is consulted.
-struct NoFarEnd;
-
-impl EdgeFarEnd for NoFarEnd {
-    fn call(&self, frame: EdgeFrame) -> futures::future::BoxFuture<'_, Result<Frame, BridgeError>> {
-        Box::pin(async move {
-            Err(BridgeError::WrongLane {
-                kind: frame.frame.kind.to_string(),
-                lane: ONE_WAY_LANE,
-            })
-        })
-    }
-
-    fn send(&self, _frame: EdgeFrame) -> futures::future::BoxFuture<'_, Result<(), BridgeError>> {
-        Box::pin(async { Ok(()) })
-    }
 }
 
 /// The hop guard, which the channel cannot decide for us.
@@ -613,9 +596,15 @@ mod tests {
 
         let error = admit_hop(&guard, &host, Some("enrollment.mint"), &context)
             .expect_err("the hop limit refuses it");
+        // Read the limit from the guard rather than writing `4` down: a changed
+        // default is a legitimate host tightening, and this wording pin must
+        // follow it instead of going red for the wrong reason.
         assert_eq!(
             error,
-            "relay hop limit reached (4 >= 4); refusing to forward — possible loop"
+            format!(
+                "relay hop limit reached ({} >= {}); refusing to forward — possible loop",
+                guard.max_hops, guard.max_hops
+            )
         );
 
         // A method the table does not forward is never guarded, however many
@@ -690,7 +679,7 @@ mod tests {
         let state = RelayState::new(host, Arc::new(NoSink));
         let call = json!({
             "jsonrpc": "2.0", "kind": "call", "id": CALL_ID,
-            "method": "rescue.diagnose", "relay": { "hops": 4, "via": [] },
+            "method": "rescue.diagnose", "relay": { "hops": state.guard.max_hops, "via": [] },
         });
 
         let error = send_frame(&state, call).expect_err("a call is not one-way traffic");
@@ -714,5 +703,29 @@ mod tests {
             detail: "answered with an event".to_string(),
         });
         assert_eq!(error["code"], json!(-32600));
+    }
+
+    /// ⑬ The other half of the contrast: a legal one-way frame past the hop
+    /// limit is `-32603` — "a loop, look at the network" — never the lane
+    /// code. With pin ⑪ this fixes both answers a `bridge_send` caller can get.
+    #[test]
+    fn a_looped_one_way_frame_is_the_hop_limit_error() {
+        let mut host = RelayHost::new();
+        host.forwarding_table_mut()
+            .allow("rescue", "gateway")
+            .expect("a routable namespace");
+        let state = RelayState::new(host, Arc::new(NoSink));
+        let op = json!({
+            "jsonrpc": "2.0", "kind": "op", "op_id": OP_ID, "phase": "progress", "seq": 1,
+            "method": "rescue.diagnose", "relay": { "hops": state.guard.max_hops, "via": [] },
+        });
+
+        let error = send_frame(&state, op).expect_err("the hop limit refuses it");
+        assert_eq!(error["code"], json!(-32603), "a loop is not a lane mistake");
+        assert!(
+            message(&error).contains("hop limit"),
+            "and it is the loop that is named: {}",
+            message(&error)
+        );
     }
 }
