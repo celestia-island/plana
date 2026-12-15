@@ -560,8 +560,9 @@ carry **74 cases** over the same surface.
   dialect (client declared `kind` ∧ server announced `kind` ∧ mode ≠
   `legacy`), and treats the server's **echo** as the authority on what the
   connection recorded — a server that omits the echo costs a dialect
-  downgrade, never an unreadable frame. Op sessions read the channel with `op.status` while it is usable and fall back to `ops.result` when it is not;
-  fall back to `op.status`; subscriptions replay through `resubscribe`; the
+  downgrade, never an unreadable frame. Op sessions read the channel with
+  `op.status` while it is usable and fall back to `ops.result` when it is not;
+  subscriptions replay through `resubscribe`; the
   POST path sends the wire-v1 call shape and refuses WebSocket-only methods
   locally.
 - **Rust client** — `plana-rpc-client` (this workspace): persistent WS
