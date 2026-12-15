@@ -10,12 +10,16 @@ edition.workspace = true
 rust-version.workspace = true
 license-file.workspace = true
 authors.workspace = true
-description = "Tauri adapter and standard command battery for the PLANA relay extension: the two fixed bridge functions (bridge_call + event lane) and ready-mounted relay.* system handlers — proxy, entrypoint, connections, forwarding edits, and host window controls — so any Tauri app adopts the relay profile by adding one dependency."
+description = "Tauri adapter and standard command battery for the PLANA relay extension: the three fixed bridge functions (bridge_call, bridge_send, bridge_event) and ready-mounted relay.* system handlers — proxy, entrypoint, connections, forwarding edits, and host window controls — so any Tauri app adopts the relay profile by adding one dependency."
 repository.workspace = true
 keywords = ["json-rpc", "relay", "tauri", "proxy"]
 categories = ["gui", "network-programming"]
 
 [dependencies]
+# plana is re-exported by plana-rpc-client but the wire frame is the
+# adapter's own argument type, so it is named here rather than reached
+# through a hop that could move.
+plana = { workspace = true }
 plana-rpc-client = { version = "^0.2.0", path = "../rpc-client" }
 futures = { workspace = true }
 serde_json = { workspace = true }

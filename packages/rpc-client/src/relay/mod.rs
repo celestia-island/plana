@@ -19,6 +19,7 @@ pub mod router;
 
 pub use edge::{
     EdgeFarEnd, EdgeFrame, EdgeListener, EdgeTransport, MemoryEmitter, MemoryTransport,
+    ONE_WAY_LANE, REQUEST_LANE,
 };
 pub use hops::HopGuard;
 pub use host::{BridgeError, BridgeOutcome, LocalHandler, RelayHost, RpcSink};

@@ -7034,6 +7034,7 @@ name = "plana-tauri"
 version = "0.1.21"
 dependencies = [
  "futures",
+ "plana",
  "plana-rpc-client",
  "serde_json",
  "tauri",
