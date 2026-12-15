@@ -129,6 +129,10 @@ pub mod protocol {
 
     /// The authoritative op methods of the service profile.
     pub use crate::wire::{OP_ATTACH_METHOD, OP_CANCEL_METHOD, OP_DETACH_METHOD, OP_STATUS_METHOD};
+    pub use plana::jsonrpc::deferred::{
+        DeferredOpCreated, DeferredOpOutcome, DeferredOpRef, DeferredOpSettledParams,
+        DeferredOpStatus,
+    };
     /// Deferred-operation methods served by this crate, re-exported so a
     /// client-side consumer can name them without depending on the wire
     /// crate directly.
@@ -136,4 +140,30 @@ pub mod protocol {
         DEFAULT_CLIENT_TTL_SECS, MAX_CLIENT_TTL_SECS, MIN_CLIENT_TTL_SECS, OPS_CANCEL_METHOD,
         OPS_RESULT_METHOD, OPS_SETTLED_METHOD,
     };
+    /// The wire types the methods above take and return, and the error type
+    /// every handler answers with — re-exported so a consumer names the SAME
+    /// Rust type this crate was built against instead of deserialising across
+    /// a second copy of the wire crate (entelecheia's `bridge<T>` ask).
+    pub use plana::jsonrpc::{error_codes, JsonRpcError};
+}
+
+/// A consumer must be able to name the types this crate's handlers take and
+/// return through the re-export alone — the SAME Rust type, not a second copy
+/// of the wire crate's type that happens to serialise identically. entelecheia
+/// carried a `bridge<T>` deserialisation for exactly this gap.
+#[test]
+fn protocol_re_exports_are_the_handler_types() {
+    fn assert_same_error(_: &ServerHandlerFn) {}
+    let handler: ServerHandlerFn = std::sync::Arc::new(|_ctx| {
+        Box::pin(async {
+            // The re-exported error IS the handler's error type.
+            let error: protocol::JsonRpcError =
+                protocol::JsonRpcError::new(protocol::error_codes::INTERNAL_ERROR, "x");
+            Err(error)
+        })
+    });
+    assert_same_error(&handler);
+
+    let op: protocol::DeferredOpRef = protocol::DeferredOpRef::new_random();
+    assert!(!op.to_string().is_empty());
 }
