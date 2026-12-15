@@ -192,10 +192,15 @@ pub async fn bridge_send(state: State<'_, RelayState>, frame: Value) -> Result<V
 /// not a second copy of them.
 async fn deliver_one_way(state: &RelayState, frame: Value) -> Result<Value, Value> {
     let edge = EdgeFrame::from_value(frame).map_err(|error| frame_error_payload(&error))?;
-    admit_one_way(&edge, state)?;
-    // The lane check is the contract's, not a copy of it: `send` refuses a
-    // request/response frame itself, and it names the lane the frame arrived
-    // on. A hand-written check here is what drifted from that wording before.
+    // The lane verdict is the contract's, never a copy of it: a hand-written
+    // check here is what drifted from the contract's wording before. The
+    // lane is settled BEFORE the hop guard so that one programming mistake —
+    // handing a `call` to the one-way function — always answers with the
+    // same code, whatever hops the frame carries: `-32600` says "wrong
+    // lane, fix the caller", `-32603` says "loop, look at the network", and
+    // the caller must not be sent to look at the network for its own bug.
+    refuse_other_lane(&edge).await?;
+    admit_hop_only(&edge, state)?;
     state
         .edge_channel()
         .send(edge)
@@ -204,10 +209,39 @@ async fn deliver_one_way(state: &RelayState, frame: Value) -> Result<Value, Valu
     Ok(Value::Null)
 }
 
-/// Admission for the one-way lane that the channel cannot decide: only the
-/// hop guard. Whether the frame belongs on this lane is `EdgeTransport::send`'s
-/// call, so a refusal can never disagree with the contract.
-fn admit_one_way(frame: &EdgeFrame, state: &RelayState) -> Result<(), Value> {
+/// Settle the lane with the contract itself: a `MemoryTransport` whose far
+/// end records nothing answers `send` with exactly the refusal
+/// `EdgeTransport::send` prescribes, so the wording and the code come from
+/// one place. Nothing is delivered here — the far end is never reached.
+async fn refuse_other_lane(frame: &EdgeFrame) -> Result<(), Value> {
+    let channel = MemoryTransport::new(Arc::new(NoFarEnd));
+    channel
+        .send(frame.clone())
+        .await
+        .map_err(|error| error_payload(&error))
+}
+
+/// A far end that is never reached: `refuse_other_lane` stops at the lane
+/// verdict, and a one-way frame is `Ok` before the far end is consulted.
+struct NoFarEnd;
+
+impl EdgeFarEnd for NoFarEnd {
+    fn call(&self, frame: EdgeFrame) -> futures::future::BoxFuture<'_, Result<Frame, BridgeError>> {
+        Box::pin(async move {
+            Err(BridgeError::WrongLane {
+                kind: frame.frame.kind.to_string(),
+                lane: ONE_WAY_LANE,
+            })
+        })
+    }
+
+    fn send(&self, _frame: EdgeFrame) -> futures::future::BoxFuture<'_, Result<(), BridgeError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// The hop guard, which the channel cannot decide for us.
+fn admit_hop_only(frame: &EdgeFrame, state: &RelayState) -> Result<(), Value> {
     let host = state.host.read().expect("relay host poisoned").clone();
     admit_hop(
         &state.guard,
@@ -642,5 +676,43 @@ mod tests {
 
         let no_connection = error_payload(&BridgeError::NoConnection("gateway".to_string()));
         assert_eq!(no_connection["code"], json!(-32601));
+    }
+    /// ⑪ The lane verdict comes before the hop guard: handing a `call` to the
+    /// one-way function is ONE mistake and must get ONE answer, whatever hops
+    /// the frame carries. Before this pin a looped `call` answered `-32603` —
+    /// "look at the network" — for what is the caller's own bug.
+    #[test]
+    fn a_wrong_lane_frame_is_answered_as_such_even_at_the_hop_limit() {
+        let mut host = RelayHost::new();
+        host.forwarding_table_mut()
+            .allow("rescue", "gateway")
+            .expect("a routable namespace");
+        let state = RelayState::new(host, Arc::new(NoSink));
+        let call = json!({
+            "jsonrpc": "2.0", "kind": "call", "id": CALL_ID,
+            "method": "rescue.diagnose", "relay": { "hops": 4, "via": [] },
+        });
+
+        let error = send_frame(&state, call).expect_err("a call is not one-way traffic");
+        assert_eq!(
+            error["code"],
+            json!(-32600),
+            "the lane mistake outranks the hop limit"
+        );
+        assert!(
+            message(&error).contains(ONE_WAY_LANE),
+            "and it is the lane that is named: {}",
+            message(&error)
+        );
+    }
+
+    /// ⑫ An uncorrelated answer is the invalid-frame family too: every arm of
+    /// the mapping is pinned, so a future edit cannot renumber one silently.
+    #[test]
+    fn an_uncorrelated_answer_is_the_invalid_frame_family() {
+        let error = error_payload(&BridgeError::Uncorrelated {
+            detail: "answered with an event".to_string(),
+        });
+        assert_eq!(error["code"], json!(-32600));
     }
 }
