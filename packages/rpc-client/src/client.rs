@@ -260,6 +260,9 @@ impl Outbound {
 /// Bounded on purpose: a long-lived client accepts an unbounded number of ops,
 /// and the handle → method pairing is only needed until the session for that
 /// handle is built.
+/// How many ops keep a client sequence counter.
+const KNOWN_OP_SEQ_CAP: usize = 256;
+
 /// How many handles may remember frames for a session that does not exist yet.
 const EARLY_OP_OPS: usize = 64;
 /// How many frames per handle are kept for such a session.
@@ -270,7 +273,6 @@ const EARLY_OP_FRAMES: usize = 16;
 #[derive(Clone)]
 struct OpChannel {
     frames: broadcast::Sender<Frame>,
-    client_seq: Arc<AtomicU64>,
 }
 
 #[derive(Default)]
@@ -329,6 +331,15 @@ struct Inner {
     /// strands `next()` on a channel that will never speak again. They are
     /// replayed into the channel the moment a session subscribes.
     early_op_frames: StdMutex<HashMap<String, VecDeque<Frame>>>,
+    /// Client sequence counters, by op, kept apart from the frame channel.
+    ///
+    /// The channel entry is pruned when nobody listens; the sequence must not
+    /// be: dropping every session and rebuilding one (the documented
+    /// `op_with_method` path for a restored handle) would otherwise restart at
+    /// seq 1, and the server settles a live op as failed on a replayed seq.
+    op_client_seqs: StdMutex<HashMap<String, Arc<AtomicU64>>>,
+    /// Insertion order for [`Self::op_client_seqs`], so the table is bounded.
+    op_client_seq_order: StdMutex<VecDeque<String>>,
     /// The last op frame the server refused on this connection's sender lane.
     last_refusal: StdMutex<Option<JsonRpcError>>,
 }
@@ -351,6 +362,8 @@ impl Inner {
             ops: StdMutex::new(HashMap::new()),
             topics: StdMutex::new(HashMap::new()),
             early_op_frames: StdMutex::new(HashMap::new()),
+            op_client_seqs: StdMutex::new(HashMap::new()),
+            op_client_seq_order: StdMutex::new(VecDeque::new()),
             last_refusal: StdMutex::new(None),
         }
     }
@@ -377,7 +390,6 @@ impl Inner {
         ops.retain(|_, channel| channel.frames.receiver_count() > 0);
         let channel = ops.entry(op_id.to_string()).or_insert_with(|| OpChannel {
             frames: broadcast::channel(capacity).0,
-            client_seq: Arc::new(AtomicU64::new(0)),
         });
         // Subscribe first, then replay: a broadcast sender drops what nobody
         // is listening for, and the whole point of the buffer is that this
@@ -394,15 +406,20 @@ impl Inner {
     /// The next client-originated seq for `op_id`, shared by every session
     /// built for that op.
     fn op_client_seq(&self, op_id: &str) -> Arc<AtomicU64> {
-        let capacity = self.config.session_capacity.max(1);
-        let mut ops = self.ops.lock().unwrap();
-        ops.entry(op_id.to_string())
-            .or_insert_with(|| OpChannel {
-                frames: broadcast::channel(capacity).0,
-                client_seq: Arc::new(AtomicU64::new(0)),
-            })
-            .client_seq
-            .clone()
+        let mut seqs = self.op_client_seqs.lock().unwrap();
+        if let Some(existing) = seqs.get(op_id) {
+            return existing.clone();
+        }
+        let fresh = Arc::new(AtomicU64::new(0));
+        seqs.insert(op_id.to_string(), fresh.clone());
+        let mut order = self.op_client_seq_order.lock().unwrap();
+        order.push_back(op_id.to_string());
+        while order.len() > KNOWN_OP_SEQ_CAP {
+            if let Some(oldest) = order.pop_front() {
+                seqs.remove(&oldest);
+            }
+        }
+        fresh
     }
 }
 
@@ -1618,26 +1635,37 @@ fn handle_op_frame(inner: &Arc<Inner>, frame: Frame) {
     };
     let channel = inner.ops.lock().unwrap().get(&op_id).cloned();
     match channel {
+        // An entry with no receiver is the same situation as no entry at all:
+        // a `send` into a sender nobody listens to drops the frame silently, so
+        // a session rebuilt after its predecessor was dropped would see a hole
+        // where the frames were.
+        Some(channel) if channel.frames.receiver_count() == 0 => record_early(inner, op_id, frame),
         Some(channel) => {
             // At most once, like every push-lane frame.
             let _ = channel.frames.send(frame);
         }
-        None => {
-            // A session built a moment from now must still see this frame:
-            // keep a bounded tail so a fast op does not strand its reader.
-            let mut early = inner.early_op_frames.lock().unwrap();
-            if early.len() >= EARLY_OP_OPS && !early.contains_key(&op_id) {
-                if let Some(oldest) = early.keys().next().cloned() {
-                    early.remove(&oldest);
-                }
-            }
-            let buffer = early.entry(op_id).or_default();
-            if buffer.len() >= EARLY_OP_FRAMES {
-                buffer.pop_front();
-            }
-            buffer.push_back(frame);
+        None => record_early(inner, op_id, frame),
+    }
+}
+
+/// Remember a frame until a session for its handle subscribes.
+fn record_early(inner: &Arc<Inner>, op_id: String, frame: Frame) {
+    // A session built a moment from now must still see this frame: keep a
+    // bounded tail so a fast op does not strand its reader.
+    let mut early = inner.early_op_frames.lock().unwrap();
+    if early.len() >= EARLY_OP_OPS && !early.contains_key(&op_id) {
+        // Bounded, not FIFO: any handle may go when the table is full, and the
+        // oldest is not tracked because the cost of evicting a live handle is
+        // one lost advisory frame, not a stuck reader.
+        if let Some(victim) = early.keys().next().cloned() {
+            early.remove(&victim);
         }
     }
+    let buffer = early.entry(op_id).or_default();
+    if buffer.len() >= EARLY_OP_FRAMES {
+        buffer.pop_front();
+    }
+    buffer.push_back(frame);
 }
 
 fn reject_all_pending(inner: &Arc<Inner>) {

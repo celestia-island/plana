@@ -828,10 +828,14 @@ async fn two_sessions_for_one_op_share_the_client_sequence() {
             let (created, handle) = ctx.begin_deferred()?;
             tokio::spawn(async move {
                 let mut inputs = handle.take_inputs().expect("an op channel");
+                let mut seen = 0u64;
                 while let Some(input) = inputs.recv().await {
                     if input.phase == OpPhase::Input {
-                        let _ = handle.complete(json!({ "seq": input.seq })).await;
-                        return;
+                        seen += 1;
+                        if seen == 2 {
+                            let _ = handle.complete(json!({ "inputs": seen })).await;
+                            return;
+                        }
                     }
                 }
             });
@@ -845,65 +849,33 @@ async fn two_sessions_for_one_op_share_the_client_sequence() {
     let answer: Value = client.call(HOLD, json!({})).await.expect("accepted");
     let accepted = OpAccepted::parse(&answer, HOLD).expect("an op handle");
 
-    // One task streams, another sends: two sessions, one op.
+    // Both sessions stay alive: one task streams, another sends. They must
+    // continue one sequence, because the server enforces it per op.
     let first = client.op_with_method(accepted.op_id.as_str(), HOLD);
     let second = client.op_with_method(accepted.op_id.as_str(), HOLD);
-    let _ = first;
-    let sent = second
+    let one = first
+        .send_input(json!({ "from": "first" }))
+        .await
+        .expect("first frame");
+    let two = second
         .send_input(json!({ "from": "second" }))
         .await
-        .expect("the shared sequence admits the frame");
-    assert_eq!(sent, 1, "the first frame on this op is seq 1");
+        .expect("second frame continues the sequence");
+    assert_eq!((one, two), (1, 2), "one sequence per op, not per session");
 
-    // The op must survive: a replayed seq would have settled it as failed.
-    let status = second.status().await.expect("status");
+    // A replay would have settled the op as failed with -32056.
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(3),
+        second.await_done(Duration::from_secs(2)),
+    )
+    .await
+    .expect("the op settled")
+    .expect("collected");
     assert!(
-        !status.is_settled() || status.outcome.error.is_none(),
-        "the op was not killed by a sequence replay: {status:?}"
+        outcome.error.is_none(),
+        "the op was not killed by a replay: {outcome:?}"
     );
-}
-
-/// A session built after the op already settled must see the frames, not hang.
-/// A fast op pushes `progress` and its terminal frame before the caller has
-/// parsed the acceptance; dropping those strands `next()` on a silent channel.
-#[tokio::test]
-async fn a_late_session_still_sees_the_frames_its_op_already_pushed() {
-    let server = RpcServer::builder()
-        .config(test_config())
-        .method_ctx(RECAP, |ctx: RpcRequestCtx| async move {
-            ctx.defer(|handle| async move {
-                handle.progress(Some(json!({ "step": 1 })))?;
-                Ok(json!({ "completed": true }))
-            })
-        })
-        .build();
-    let url = spawn(server).await;
-    let client = RpcClient::builder().url(&url).build();
-    wait_connected(&client).await;
-    let answer: Value = client.call(RECAP, json!({})).await.expect("accepted");
-    let accepted = OpAccepted::parse(&answer, RECAP).expect("an op handle");
-
-    // Let the server finish before the session exists.
-    tokio::time::sleep(Duration::from_millis(250)).await;
-    let session = client.op_with_method(accepted.op_id.as_str(), RECAP);
-    let mut phases = Vec::new();
-    loop {
-        match tokio::time::timeout(Duration::from_secs(2), session.next()).await {
-            Ok(Ok(event)) => {
-                phases.push(event.phase());
-                if event.is_terminal() {
-                    break;
-                }
-            }
-            Ok(Err(error)) => panic!("the buffered frames were not replayed: {error:?}"),
-            Err(_) => panic!("next() hung on an op that already settled: {phases:?}"),
-        }
-    }
-    assert!(
-        phases.contains(&OpPhase::Progress),
-        "progress was replayed: {phases:?}"
-    );
-    assert_eq!(*phases.last().unwrap(), OpPhase::Done);
+    assert_eq!(outcome.result.unwrap()["inputs"], 2);
 }
 
 /// `supports` answers for the capability the peer actually gates on:
@@ -933,61 +905,49 @@ async fn client_events_support_reads_the_client_half() {
 /// accepted, not reported as a gap — and a terminal frame must not be swallowed
 /// by that check.
 #[tokio::test]
-async fn a_rebuilt_session_joins_a_channel_already_past_its_first_frame() {
+async fn a_rebuilt_session_accepts_a_first_frame_past_seq_one() {
+    // The worker pushes a burst, so the handle's early buffer overflows and the
+    // replay a rebuilt session sees starts at a seq well above 1. That first
+    // frame must be accepted: the server's chain is the authority, not this
+    // reader's assumption.
     let server = RpcServer::builder()
         .config(test_config())
-        .method_ctx(HOLD, |ctx: RpcRequestCtx| async move {
-            let (created, handle) = ctx.begin_deferred()?;
-            tokio::spawn(async move {
-                let mut inputs = handle.take_inputs().expect("an op channel");
-                while let Some(input) = inputs.recv().await {
-                    if input.phase == OpPhase::Input {
-                        let _ = handle.progress(Some(json!({ "seen": input.seq })));
-                        let _ = handle.complete(json!({ "done": true })).await;
-                        return;
-                    }
+        .method_ctx(RECAP, |ctx: RpcRequestCtx| async move {
+            ctx.defer(|handle| async move {
+                for step in 0..24 {
+                    handle.progress(Some(json!({ "step": step })))?;
                 }
-            });
-            serde_json::to_value(created)
-                .map_err(|error| JsonRpcError::internal_error(&error.to_string()))
+                Ok(json!({ "completed": true }))
+            })
         })
         .build();
     let url = spawn(server).await;
     let client = RpcClient::builder().url(&url).build();
     wait_connected(&client).await;
-    let answer: Value = client.call(HOLD, json!({})).await.expect("accepted");
-    let accepted = OpAccepted::parse(&answer, HOLD).expect("an op handle");
+    let answer: Value = client.call(RECAP, json!({})).await.expect("accepted");
+    let accepted = OpAccepted::parse(&answer, RECAP).expect("an op handle");
 
-    // One session drives the op to completion, then is dropped; the second is
-    // the rebuilt one, and the channel is already at seq 3.
-    {
-        let first = client.op_with_method(accepted.op_id.as_str(), HOLD);
-        // The worker settles on the first input frame; send one before reading.
-        first
-            .send_input(json!({ "go": true }))
-            .await
-            .expect("input");
-        while let Ok(event) = first.next().await {
-            if event.is_terminal() {
-                break;
-            }
+    // Nobody subscribes while the burst goes out.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let rebuilt = client.op_with_method(accepted.op_id.as_str(), RECAP);
+    let first = tokio::time::timeout(Duration::from_secs(2), rebuilt.next())
+        .await
+        .expect("the buffer replayed something");
+    let event = match first {
+        Ok(event) => event,
+        Err(OpError::Ended) => {
+            // The terminal frame alone survived; the status is authoritative.
+            let status = rebuilt.status().await.expect("status");
+            assert!(status.is_settled(), "the op settled: {status:?}");
+            return;
         }
-    }
-    let rebuilt = client.op_with_method(accepted.op_id.as_str(), HOLD);
-    match tokio::time::timeout(Duration::from_secs(2), rebuilt.next()).await {
-        // Either the terminal frame is replayed from the early buffer, or the
-        // channel is quiet and the status is authoritative — never a gap on a
-        // healthy op.
-        Ok(Ok(event)) => assert!(
-            event.is_terminal(),
-            "only the terminal frame is left: {event:?}"
-        ),
-        Ok(Err(OpError::Ended)) => {}
-        Ok(Err(error)) => panic!("a rebuilt session must not report a violation: {error:?}"),
-        Err(_) => {}
-    }
-    let status = rebuilt.status().await.expect("status");
-    assert!(status.is_settled(), "the op really settled: {status:?}");
+        Err(error) => panic!("a rebuilt session must accept its first frame: {error:?}"),
+    };
+    assert!(
+        event.seq() > 1,
+        "the burst overflowed the buffer, so the replay starts past seq 1: {}",
+        event.seq()
+    );
 }
 
 /// Topic routing is exact: subscribing to `chat` must never receive
@@ -1049,16 +1009,83 @@ async fn await_done_falls_back_to_the_authoritative_status() {
     let answer: Value = client.call(RECAP, json!({})).await.expect("accepted");
     let accepted = OpAccepted::parse(&answer, RECAP).expect("an op handle");
 
-    // The op is already over before a session exists, so the terminal frame
-    // may be long gone: the wait must still answer, through the status path.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let session = client.op_with_method(accepted.op_id.as_str(), RECAP);
+    // Hold a session while the op settles, then drop it without reading: the
+    // terminal frame went to a receiver that is gone, and a broadcast sender
+    // never replays for a later subscriber. Nothing is left to replay, so the
+    // wait can only answer through the authoritative status.
+    let doomed = client.op_with_method(accepted.op_id.as_str(), RECAP);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(doomed);
+
+    let rebuilt = client.op_with_method(accepted.op_id.as_str(), RECAP);
     let outcome = tokio::time::timeout(
-        Duration::from_secs(3),
-        session.await_done(Duration::from_secs(2)),
+        Duration::from_secs(4),
+        rebuilt.await_done(Duration::from_secs(2)),
     )
     .await
-    .expect("await_done answered");
-    let outcome = outcome.expect("the status fallback collected it");
+    .expect("await_done answered")
+    .expect("the status fallback collected it");
     assert_eq!(outcome.result.unwrap()["completed"], true);
+}
+
+/// Dropping every session must not reset the op's client sequence: the
+/// documented `op_with_method` path rebuilds a session for a live handle, and a
+/// replayed seq makes the server settle that op as failed.
+#[tokio::test]
+async fn rebuilding_a_session_continues_the_client_sequence() {
+    let server = RpcServer::builder()
+        .config(test_config())
+        .method_ctx(HOLD, |ctx: RpcRequestCtx| async move {
+            let (created, handle) = ctx.begin_deferred()?;
+            tokio::spawn(async move {
+                let mut inputs = handle.take_inputs().expect("an op channel");
+                let mut seen = 0u64;
+                while let Some(input) = inputs.recv().await {
+                    if input.phase == OpPhase::Input {
+                        seen += 1;
+                        if seen == 2 {
+                            let _ = handle.complete(json!({ "inputs": seen })).await;
+                            return;
+                        }
+                    }
+                }
+            });
+            serde_json::to_value(created)
+                .map_err(|error| JsonRpcError::internal_error(&error.to_string()))
+        })
+        .build();
+    let url = spawn(server).await;
+    let client = RpcClient::builder().url(&url).build();
+    wait_connected(&client).await;
+    let answer: Value = client.call(HOLD, json!({})).await.expect("accepted");
+    let accepted = OpAccepted::parse(&answer, HOLD).expect("an op handle");
+
+    let one = {
+        let first = client.op_with_method(accepted.op_id.as_str(), HOLD);
+        let seq = first
+            .send_input(json!({ "n": 1 }))
+            .await
+            .expect("first frame");
+        seq
+    };
+    // Every session is gone; the op is still live.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let rebuilt = client.op_with_method(accepted.op_id.as_str(), HOLD);
+    let two = rebuilt
+        .send_input(json!({ "n": 2 }))
+        .await
+        .expect("the rebuilt session continues the sequence");
+    assert_eq!((one, two), (1, 2), "the counter outlives the sessions");
+
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(3),
+        rebuilt.await_done(Duration::from_secs(2)),
+    )
+    .await
+    .expect("the op settled")
+    .expect("collected");
+    assert!(
+        outcome.error.is_none(),
+        "a rebuilt session must not kill the op with a replay: {outcome:?}"
+    );
 }
