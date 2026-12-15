@@ -370,6 +370,8 @@ export class OpReader {
   #dropped = 0;
   #queue: WireOpFrame[] = [];
   #waiter: ((frame: WireOpFrame | null) => void) | null = null;
+  /** Serializes readers: one `next()` in flight at a time. */
+  #readChain: Promise<void> = Promise.resolve();
 
   constructor(private readonly capacity = 256) {}
 
@@ -435,6 +437,19 @@ export class OpReader {
   }
 
   #awaitFrame(timeoutMs?: number): Promise<WireOpFrame | null> {
+    // One logical consumer per channel, enforced here: a mutex in Rust, a
+    // promise chain here. Without it a second concurrent `next()` (or the one
+    // `awaitDone` issues internally) overwrote the first waiter's resolver and
+    // left that caller pending forever.
+    const chained = this.#readChain.then(() => this.#awaitFrameOnce(timeoutMs));
+    this.#readChain = chained.then(
+      () => undefined,
+      () => undefined,
+    );
+    return chained;
+  }
+
+  #awaitFrameOnce(timeoutMs?: number): Promise<WireOpFrame | null> {
     return new Promise((resolve) => {
       let timer: ReturnType<typeof setTimeout> | null = null;
       const done = (frame: WireOpFrame | null): void => {
@@ -480,9 +495,17 @@ function opParams(opId: string): Record<string, unknown> {
 /** Timed out inside `awaitDone` while waiting for one status read. */
 class DeadlineHit extends Error {}
 
+/** The largest delay `setTimeout` honours (a signed 32-bit millisecond count). */
+const MAX_TIMER_MS = 2_147_483_647;
+
 function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new DeadlineHit()), Math.max(0, ms));
+    // setTimeout takes a signed 32-bit delay: anything larger fires on the next
+    // tick, which turned a 30-day deadline into an immediate failure. Clamp to
+    // the largest delay the runtime honours (the wait is still bounded by the
+    // caller's own re-checks).
+    const delay = Math.min(Math.max(0, ms), MAX_TIMER_MS);
+    const timer = setTimeout(() => reject(new DeadlineHit()), delay);
     work.then(
       (value) => {
         clearTimeout(timer);
@@ -494,6 +517,10 @@ function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
       },
     );
   });
+}
+
+function sleepFor(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function isChannelNoise(error: unknown): boolean {
@@ -667,6 +694,16 @@ export class OpSession {
         if (!isTransportTrouble(error)) {
           throw error instanceof OpError ? error : OpError.fromRpc(error);
         }
+      }
+      // Pacing: when the channel can be waited on, the wait above *is* the
+      // sleep. When it cannot (a legacy connection, or a reader that already
+      // saw its terminal frame) the loop would otherwise spin at round-trip
+      // speed: one legacy awaitDone measured 38k `ops.result` calls in 400ms.
+      // The authoritative read stays the source of truth; only the cadence
+      // changes.
+      if (!this.#channelUsable) {
+        const pause = Math.min(delay, Math.max(0, end - Date.now()));
+        if (pause > 0) await sleepFor(pause);
       }
       delay = Math.min(delay * cadence.factor, cadence.max);
     }

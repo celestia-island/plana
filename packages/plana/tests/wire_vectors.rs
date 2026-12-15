@@ -122,3 +122,67 @@ fn legacy_vectors_keep_their_identity() {
         }
     }
 }
+
+/// The capability vocabulary is shared, not re-typed per language: the fixture
+/// names every feature the handshake can carry, so a rename on either side turns
+/// this red instead of drifting silently.
+#[derive(Debug, Deserialize)]
+struct Vocabulary {
+    #[serde(rename = "protocolVersion")]
+    protocol_version: u32,
+    features: Vec<String>,
+    #[serde(rename = "wireModes")]
+    wire_modes: Vec<String>,
+    #[serde(rename = "opPhases")]
+    op_phases: Vec<String>,
+}
+
+#[test]
+fn golden_vocabulary_matches_the_crate() {
+    let raw = include_str!("fixtures/wire/golden.json");
+    let value: Value = serde_json::from_str(raw).expect("golden fixtures parse");
+    let vocabulary: Vocabulary = serde_json::from_value(
+        value
+            .get("vocabulary")
+            .cloned()
+            .expect("the fixture names the vocabulary"),
+    )
+    .expect("the vocabulary parses");
+
+    assert_eq!(
+        vocabulary.protocol_version,
+        plana::jsonrpc::wire::WIRE_VERSION
+    );
+    let mut features = vocabulary.features.clone();
+    features.sort();
+    let mut expected = vec![
+        plana::jsonrpc::wire::FEATURE_KIND.to_string(),
+        plana::jsonrpc::wire::FEATURE_OP.to_string(),
+        plana::jsonrpc::wire::FEATURE_CLIENT_EVENTS.to_string(),
+        plana::jsonrpc::wire::FEATURE_EVENT_FANOUT.to_string(),
+        plana::jsonrpc::wire::FEATURE_REVERSE_CALL.to_string(),
+    ];
+    expected.sort();
+    assert_eq!(features, expected);
+
+    let mut modes = vocabulary.wire_modes.clone();
+    modes.sort();
+    let mut expected_modes = vec![
+        serde_json::to_value(plana::jsonrpc::wire::WireMode::Legacy).expect("serializes"),
+        serde_json::to_value(plana::jsonrpc::wire::WireMode::Dual).expect("serializes"),
+        serde_json::to_value(plana::jsonrpc::wire::WireMode::Strict).expect("serializes"),
+    ]
+    .into_iter()
+    .map(|mode| mode.as_str().expect("a string").to_string())
+    .collect::<Vec<_>>();
+    expected_modes.sort();
+    assert_eq!(modes, expected_modes);
+
+    let mut phases = vocabulary.op_phases.clone();
+    phases.sort();
+    let expected_phases = ["answer", "ask", "done", "error", "input", "progress"]
+        .iter()
+        .map(|phase| phase.to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(phases, expected_phases);
+}

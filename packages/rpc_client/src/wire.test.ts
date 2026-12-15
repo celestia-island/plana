@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
+  ALL_FEATURES,
   ClientFeatures,
   PROTOCOL_VERSION,
   callFrame,
@@ -268,5 +269,40 @@ describe("shared golden vectors", () => {
     expect(accepted).toMatchObject({ opId: "b4e1c2d3-4567-4abc-8def-012345678901", expiresIn: 1800 });
     expect(accepted?.expiresAt).toBe(1_700_000_000_000);
     expect(MAX_SEQ).toBe(Number.MAX_SAFE_INTEGER);
+  });
+});
+
+describe("the shared capability vocabulary", () => {
+  // The handshake names features and wire modes that both languages must agree
+  // on. They live in the golden fixture for exactly that reason: a rename on
+  // either side turns one of these red instead of drifting.
+  const fixture = JSON.parse(
+    readFileSync(new URL("../../plana/tests/fixtures/wire/golden.json", import.meta.url), "utf8"),
+  ) as {
+    vocabulary: {
+      protocolVersion: number;
+      features: string[];
+      wireModes: string[];
+      opPhases: string[];
+    };
+  };
+
+  it("agrees with the fixture on the protocol version and the feature names", () => {
+    const vocabulary = fixture.vocabulary;
+    expect(vocabulary.protocolVersion).toBe(PROTOCOL_VERSION);
+    expect([...vocabulary.features].sort()).toEqual([...ALL_FEATURES].sort());
+  });
+
+  it("agrees with the fixture on the wire modes and the op phases", () => {
+    const vocabulary = fixture.vocabulary;
+    expect([...vocabulary.wireModes].sort()).toEqual(["dual", "legacy", "strict"]);
+    expect([...vocabulary.opPhases].sort()).toEqual([
+      "answer",
+      "ask",
+      "done",
+      "error",
+      "input",
+      "progress",
+    ]);
   });
 });

@@ -64,8 +64,8 @@ export type Dialect = "kind" | "legacy";
  */
 export type ClientFeature = "kind" | "op" | "event-fanout" | "client-events" | "reverse-call";
 
-/** Vocabulary order — also the order `names` renders. */
-const FEATURE_ORDER: readonly ClientFeature[] = [
+/** Every feature the handshake can carry, in the order `names` renders them. */
+export const ALL_FEATURES: readonly ClientFeature[] = [
   "kind",
   "op",
   "event-fanout",
@@ -110,7 +110,7 @@ export const ClientFeatures = {
     const features = new Set<ClientFeature>();
     for (const name of names) {
       if (typeof name !== "string") continue;
-      if ((FEATURE_ORDER as readonly string[]).includes(name)) {
+      if ((ALL_FEATURES as readonly string[]).includes(name)) {
         features.add(name as ClientFeature);
       }
     }
@@ -119,7 +119,7 @@ export const ClientFeatures = {
 
   /** The wire names of a set, in vocabulary order. */
   names(features: ClientFeatures): ClientFeature[] {
-    return FEATURE_ORDER.filter((feature) => features.has(feature));
+    return ALL_FEATURES.filter((feature) => features.has(feature));
   },
 
   has(features: ClientFeatures, feature: ClientFeature): boolean {

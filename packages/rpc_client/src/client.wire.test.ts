@@ -422,6 +422,120 @@ describe("the op channel", () => {
     });
   });
 
+
+
+  it("waits out a deadline beyond the 32-bit timer range instead of failing at once", async () => {
+    // setTimeout overflows past 2^31-1 ms and fires on the next tick: an absurd
+    // deadline used to answer "deadline" in milliseconds. Rust clamps; so must we.
+    const { peer, client } = await connectPeer({ clientOptions: { opPollInitialMs: 25 } });
+    await acceptOp(client, peer, "slow.task");
+    peer.onCall = (frame, channel) => {
+      if (frame.method !== "op.status") return;
+      channel.deliver({
+        jsonrpc: "2.0",
+        kind: "reply",
+        id: frame.id,
+        result: {
+          op_id: OP_ID,
+          status: "completed",
+          method: "slow.task",
+          expires_in: 100,
+          cancel_requested: false,
+          result: { ok: true },
+          attached: true,
+          pending_asks: [],
+          next_seq: 1,
+          input_bytes: 0,
+        },
+      });
+    };
+    const month = 30 * 24 * 60 * 60 * 1000;
+    await expect(client.op(OP_ID).awaitDone(month)).resolves.toMatchObject({
+      status: "completed",
+      result: { ok: true },
+    });
+  });
+
+  it("does not call a subscription a client refusal before the handshake settles", async () => {
+    // The client did declare the feature; the connection simply has not
+    // negotiated yet. Claiming `client_not_declared` there is a lie in a
+    // machine-readable field.
+    const { client } = await connectPeer({ clientOptions: {} });
+    await client.disconnect();
+    await expect(client.subscribe("chat")).rejects.toMatchObject({ kind: "transport" });
+  });
+  it("polls a legacy connection on the cadence instead of spinning", async () => {
+    // A legacy connection has no op channel to wait on, so `awaitDone` can only
+    // poll. It must pace those polls: an unpaced loop measured 38k `ops.result`
+    // calls in 400ms.
+    const { peer, client } = await connectPeer({
+      handshake: "refuse",
+      clientOptions: { opPollInitialMs: 100, opPollFactor: 1, opPollMaxMs: 100 },
+    });
+    expect(client.dialect).toBe("legacy");
+    let polls = 0;
+    peer.onCall = (frame, channel) => {
+      if (frame.method !== "ops.result") return;
+      polls += 1;
+      channel.deliver({
+        jsonrpc: "2.0",
+        id: frame.id,
+        result: {
+          op_id: OP_ID,
+          status: "pending",
+          method: "slow.task",
+          expires_in: 100,
+          cancel_requested: false,
+        },
+      });
+    };
+    await expect(client.op(OP_ID).awaitDone(450)).rejects.toMatchObject({ kind: "deadline" });
+    // 100ms cadence over 450ms: a handful of polls, not tens of thousands.
+    expect(polls).toBeGreaterThan(0);
+    expect(polls).toBeLessThanOrEqual(8);
+  });
+
+  it("answers a concurrent next and awaitDone without stranding either", async () => {
+    // One logical consumer per channel: the second reader waits its turn instead
+    // of overwriting the first waiter and leaving it pending forever.
+    const { peer, client } = await connectPeer({ clientOptions: { opPollInitialMs: 25 } });
+    await acceptOp(client, peer, "slow.task");
+    const session = client.op(OP_ID);
+    const streaming = session.next();
+    const waiting = session.awaitDone(2_000);
+    peer.onCall = (frame, channel) => {
+      if (frame.method !== "op.status") return;
+      channel.deliver({
+        jsonrpc: "2.0",
+        kind: "reply",
+        id: frame.id,
+        result: {
+          op_id: OP_ID,
+          status: "completed",
+          method: "slow.task",
+          expires_in: 100,
+          cancel_requested: false,
+          result: { ok: true },
+          attached: true,
+          pending_asks: [],
+          next_seq: 1,
+          input_bytes: 0,
+        },
+      });
+    };
+    await flush();
+    peer.channel.deliver({
+      jsonrpc: "2.0",
+      kind: "op",
+      op_id: OP_ID,
+      phase: "progress",
+      seq: 1,
+      method: "slow.task",
+      params: { step: 1 },
+    });
+    await expect(streaming).resolves.toMatchObject({ phase: "progress", seq: 1 });
+    await expect(waiting).resolves.toMatchObject({ status: "completed" });
+  });
   it("honours the awaitDone deadline without losing the operation", async () => {
     const { peer, client } = await connectPeer({ clientOptions: { opPollInitialMs: 25 } });
     await acceptOp(client, peer, "slow.task");

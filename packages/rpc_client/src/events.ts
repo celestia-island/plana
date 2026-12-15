@@ -97,6 +97,8 @@ export class EventSubscription implements AsyncIterable<PushedEvent> {
   readonly #capacity: number;
   #queue: PushedEvent[] = [];
   #waiter: ((event: PushedEvent | null) => void) | null = null;
+  /** Serializes readers: one `next()` in flight at a time. */
+  #readChain: Promise<void> = Promise.resolve();
   #dropped = 0;
   #closed = false;
 
@@ -174,6 +176,17 @@ export class EventSubscription implements AsyncIterable<PushedEvent> {
   }
 
   #awaitEvent(): Promise<PushedEvent | null> {
+    // Same serialization as the op reader: two concurrent readers would
+    // overwrite one waiter slot and strand the first caller.
+    const chained = this.#readChain.then(() => this.#awaitEventOnce());
+    this.#readChain = chained.then(
+      () => undefined,
+      () => undefined,
+    );
+    return chained;
+  }
+
+  #awaitEventOnce(): Promise<PushedEvent | null> {
     return new Promise((resolve) => {
       const done = (event: PushedEvent | null): void => {
         if (this.#waiter === done) this.#waiter = null;
@@ -195,7 +208,18 @@ export class EventSubscription implements AsyncIterable<PushedEvent> {
 function requireFanout(client: RpcClient, method: string): void {
   const negotiated = client.negotiated;
   if (negotiated !== null && supports(negotiated, "event-fanout")) return;
-  const declared = negotiated?.client.has("event-fanout") === true;
+  // No settled handshake is not the same as a refusal: the client may well have
+  // declared the feature and the peer may well serve it — the connection simply
+  // has not finished negotiating. Saying `client_not_declared` here would be a
+  // lie, and `detail` is a machine-readable field.
+  if (negotiated === null) {
+    throw new RpcError(
+      "transport",
+      method,
+      method + ": the connection has no settled handshake yet; subscribe after `connected`",
+    );
+  }
+  const declared = negotiated.client.has("event-fanout");
   throw new RpcError(
     "unsupported",
     method,

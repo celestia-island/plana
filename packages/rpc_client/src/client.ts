@@ -1465,20 +1465,18 @@ export class RpcClient {
 
       const offOpen = ws.onOpen?.(() => {
         try {
-          ws?.send(
-            JSON.stringify({
-              jsonrpc: "2.0",
-              id: "probe",
-              method: "system.probe",
-              params: {},
-            }),
-          );
+          // The probe is a call like any other: it is rendered in the wire-v1
+          // shape with a uuid id, which every mode parses (strict requires
+          // `kind`, dual/legacy tolerate it). A hand-built legacy frame would be
+          // refused by a strict instance, and the probe would still report
+          // reachable because it treats any inbound frame as success.
+          ws?.send(encodeCall("kind", newCallId(), "system.probe", {}));
         } catch {
           finish(false);
         }
       });
       void offOpen;
-      const offMessage = ws.onMessage(() => finish(true));
+      const offMessage = ws.onMessage((raw) => finish(parseReplyEnvelope(raw) !== null));
       void offMessage;
       const offError = ws.onError(() => finish(false));
       void offError;
@@ -1832,6 +1830,23 @@ export class RpcClient {
       entry.reject(new RpcError("transport", entry.method, reason));
     }
     this.#pending.clear();
+  }
+}
+
+/// Parse one inbound text frame as a reply envelope, or `null`.
+///
+/// The probe treats "any traffic" as reachable, which a refusal also is: this
+/// narrows it to a frame that actually answers the probe call.
+function parseReplyEnvelope(raw: unknown): Record<string, unknown> | null {
+  const text = typeof raw === "string" ? raw : null;
+  if (text === null) return null;
+  try {
+    const value = JSON.parse(text) as Record<string, unknown>;
+    if (value === null || typeof value !== "object") return null;
+    const isReply = value.kind === "reply" || (value.kind === undefined && (value.result !== undefined || value.error !== undefined));
+    return isReply ? value : null;
+  } catch {
+    return null;
   }
 }
 
