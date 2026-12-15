@@ -1089,3 +1089,66 @@ async fn rebuilding_a_session_continues_the_client_sequence() {
         "a rebuilt session must not kill the op with a replay: {outcome:?}"
     );
 }
+
+/// A frame that arrives after every session for its handle is gone must still
+/// reach the next one: the channel entry outlives its receivers, and a `send`
+/// into a sender nobody listens to is a silent drop.
+#[tokio::test]
+async fn frames_that_arrive_between_sessions_are_not_lost() {
+    let server = RpcServer::builder()
+        .config(test_config())
+        .method_ctx(HOLD, |ctx: RpcRequestCtx| async move {
+            let (created, handle) = ctx.begin_deferred()?;
+            tokio::spawn(async move {
+                let mut inputs = handle.take_inputs().expect("an op channel");
+                while let Some(input) = inputs.recv().await {
+                    if input.phase == OpPhase::Input {
+                        // Push after the caller has dropped its session.
+                        tokio::time::sleep(Duration::from_millis(120)).await;
+                        let _ = handle.progress(Some(json!({ "late": true })));
+                        let _ = handle.complete(json!({ "done": true })).await;
+                        return;
+                    }
+                }
+            });
+            serde_json::to_value(created)
+                .map_err(|error| JsonRpcError::internal_error(&error.to_string()))
+        })
+        .build();
+    let url = spawn(server).await;
+    let client = RpcClient::builder().url(&url).build();
+    wait_connected(&client).await;
+    let answer: Value = client.call(HOLD, json!({})).await.expect("accepted");
+    let accepted = OpAccepted::parse(&answer, HOLD).expect("an op handle");
+
+    {
+        let session = client.op_with_method(accepted.op_id.as_str(), HOLD);
+        session
+            .send_input(json!({ "go": true }))
+            .await
+            .expect("input");
+        // Dropped before the worker's frames go out: the channel entry exists,
+        // but nothing is listening when they arrive.
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let rebuilt = client.op_with_method(accepted.op_id.as_str(), HOLD);
+    let mut phases = Vec::new();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(2), rebuilt.next()).await {
+            Ok(Ok(event)) => {
+                phases.push(event.phase());
+                if event.is_terminal() {
+                    break;
+                }
+            }
+            Ok(Err(OpError::Ended)) => break,
+            Ok(Err(error)) => panic!("the buffered frames were not replayed: {error:?}"),
+            Err(_) => panic!("a frame pushed between sessions was lost: {phases:?}"),
+        }
+    }
+    assert!(
+        phases.contains(&OpPhase::Progress),
+        "the progress frame reached the rebuilt session: {phases:?}"
+    );
+}
