@@ -398,6 +398,45 @@ mod tests {
     /// `(method, params)` fails on the first op frame.
     /// The edge parses with the wire rules, so a frame that names no kind is
     /// refused here rather than travelling on as if it were a call.
+    /// The refusal text is what a Tauri host hands back to the webview: it must
+    /// name the lane the frame arrived on, not the one it belongs on.
+    #[test]
+    fn a_wrong_lane_refusal_names_the_lane_it_arrived_on() {
+        let received = BridgeError::WrongLane {
+            kind: "call".to_string(),
+            lane: ONE_WAY_LANE,
+        };
+        assert_eq!(
+            received.to_string(),
+            "a call frame arrived on the one-way lane but belongs on the other one"
+        );
+        let received = BridgeError::WrongLane {
+            kind: "event".to_string(),
+            lane: REQUEST_LANE,
+        };
+        assert_eq!(
+            received.to_string(),
+            "a event frame arrived on the request/response lane but belongs on the other one"
+        );
+    }
+
+    /// The frame table must carry a client-originated phase: an `op` channel is
+    /// two-way, and the edge has to prove it can send one, not only read it.
+    #[test]
+    fn the_frame_table_carries_a_client_phase() {
+        let frames = every_kind();
+        assert!(
+            frames
+                .iter()
+                .any(|frame| frame.phase == Some(OpPhase::Input)),
+            "the table exercises a client-originated phase"
+        );
+        assert!(
+            frames.iter().any(|frame| frame.phase == Some(OpPhase::Ask)),
+            "and a server-originated one"
+        );
+    }
+
     #[test]
     fn a_frame_without_a_kind_is_refused_at_the_edge() {
         let legacy = json!({ "jsonrpc": "2.0", "id": CALL_ID, "method": "enrollment.mint" });
