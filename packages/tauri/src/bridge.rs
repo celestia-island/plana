@@ -1,4 +1,4 @@
-//! The two fixed transport functions as Tauri commands/events.
+//! The three fixed transport functions as Tauri commands/events.
 //!
 //! `bridge_call` is THE request/response function; `bridge_send` is the
 //! one-way lane (events and op frames); `bridge_event` is the
@@ -208,7 +208,7 @@ fn admit_one_way(frame: &EdgeFrame, state: &RelayState) -> Result<(), Value> {
     if !frame.is_one_way() {
         return Err(error_payload(&BridgeError::WrongLane {
             kind: frame.frame.kind.to_string(),
-            lane: REQUEST_LANE,
+            lane: ONE_WAY_LANE,
         }));
     }
     let host = state.host.read().expect("relay host poisoned").clone();
@@ -280,9 +280,11 @@ pub fn emit_event(app: &AppHandle, method: &str, params: Option<Value>) {
 /// different edge transport).
 ///
 /// A frame the bridge refused does not fit `-32601`: the method was found
-/// fine, the frame arrived on the wrong lane or past the hop limit, so the
-/// code follows the wire rules' invalid-frame family (`-32600`, except a
-/// payload that never parsed — `FrameError` supplies its own code).
+/// fine, so the code follows the wire rules' invalid-frame family
+/// (`-32600`), while a failure the host reported as local or forwarded
+/// traffic is `-32603`. A frame that never parsed does not come through
+/// here at all: [`frame_error_payload`] carries the code and the
+/// machine-readable reason `FrameError` prescribes.
 pub fn error_payload(error: &BridgeError) -> Value {
     let code = match error {
         BridgeError::MethodNotFound(_) | BridgeError::NoConnection(_) => -32601,
@@ -320,9 +322,10 @@ mod tests {
 
     const CALL_ID: &str = "0193f0c2-1111-7abc-8def-0123456789ab";
     const OP_ID: &str = "b4e1c2d3-4567-4abc-8def-012345678901";
-    /// What the lane says about a `call` handed to the one-way function.
+    /// What the lane says about a `call` handed to the one-way function: the
+    /// lane it ARRIVED on, which is the one-way lane, not the one it wanted.
     const ONE_WAY_REFUSAL: &str =
-        "a frame of kind call arrived on the request/response lane but belongs on the other one";
+        "a frame of kind call arrived on the one-way lane but belongs on the other one";
 
     /// The far end `bridge_send` reaches: it records what arrived. The rules
     /// it enforces are the edge channel's, so this holds exactly the frames
@@ -470,7 +473,7 @@ mod tests {
         );
         assert_eq!(message(&error), ONE_WAY_REFUSAL);
         assert!(
-            !message(&error).contains(ONE_WAY_LANE),
+            message(&error).contains(ONE_WAY_LANE),
             "the lane named is the one it arrived on, not the one it was going to"
         );
         assert!(
