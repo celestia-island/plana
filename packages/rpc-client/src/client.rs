@@ -268,8 +268,11 @@ const EARLY_OP_OPS: usize = 64;
 /// How many frames per handle are kept for such a session.
 const EARLY_OP_FRAMES: usize = 16;
 
-/// One op's inbound fan-out plus the client-side sequence counter shared by
-/// every session built for that handle.
+/// One op's inbound fan-out.
+///
+/// The client sequence counter is deliberately *not* here: this entry is
+/// pruned once nobody listens, and the counter must outlive its sessions (see
+/// [`Self::op_client_seq`]).
 #[derive(Clone)]
 struct OpChannel {
     frames: broadcast::Sender<Frame>,
@@ -313,8 +316,7 @@ struct Inner {
     negotiated: StdMutex<Option<Negotiated>>,
     /// Op handles accepted on this client, for [`RpcClient::op`].
     accepted: StdMutex<KnownOps>,
-    /// Live op channels, by handle.
-    /// Per-op inbound fan-out **and** the client-side sequence counter.
+    /// Live op channels, by handle (inbound fan-out only).
     ///
     /// The counter lives here, not on `OpSession`, because the sequence the
     /// server enforces is per op: two sessions built for the same handle
