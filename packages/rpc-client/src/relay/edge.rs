@@ -24,8 +24,9 @@ use super::hops::{HopGuard, RelayContext};
 use super::host::BridgeError;
 
 /// The lane a request/response pair (`call` → `reply`) travels.
-pub const REQUEST_LANE: &str = "request/response";
+const REQUEST_LANE: &str = "request/response";
 /// The lane a one-way frame (`event`, and `op`) travels.
+/// Exported for adapters that hand a bridge refusal straight to a client.
 pub const ONE_WAY_LANE: &str = "one-way";
 
 /// One frame as it crosses an edge channel: the whole wire frame plus the

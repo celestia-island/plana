@@ -16,7 +16,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use plana::jsonrpc::Frame;
 use plana_rpc_client::relay::Route;
 use plana_rpc_client::relay::edge::{
-    EdgeFarEnd, EdgeFrame, EdgeTransport, MemoryTransport, ONE_WAY_LANE, REQUEST_LANE,
+    EdgeFarEnd, EdgeFrame, EdgeTransport, MemoryTransport, ONE_WAY_LANE,
 };
 use plana_rpc_client::relay::hops::{HopGuard, RelayContext};
 use plana_rpc_client::relay::host::{BridgeError, BridgeOutcome, RelayHost, RpcSink};
@@ -193,6 +193,9 @@ pub async fn bridge_send(state: State<'_, RelayState>, frame: Value) -> Result<V
 async fn deliver_one_way(state: &RelayState, frame: Value) -> Result<Value, Value> {
     let edge = EdgeFrame::from_value(frame).map_err(|error| frame_error_payload(&error))?;
     admit_one_way(&edge, state)?;
+    // The lane check is the contract's, not a copy of it: `send` refuses a
+    // request/response frame itself, and it names the lane the frame arrived
+    // on. A hand-written check here is what drifted from that wording before.
     state
         .edge_channel()
         .send(edge)
@@ -201,16 +204,10 @@ async fn deliver_one_way(state: &RelayState, frame: Value) -> Result<Value, Valu
     Ok(Value::Null)
 }
 
-/// Admission for the one-way lane, in the payload shape `bridge_send`
-/// rejects with: the frame must be one-way (never `call` / `reply`) and must
-/// not be past the hop limit.
+/// Admission for the one-way lane that the channel cannot decide: only the
+/// hop guard. Whether the frame belongs on this lane is `EdgeTransport::send`'s
+/// call, so a refusal can never disagree with the contract.
 fn admit_one_way(frame: &EdgeFrame, state: &RelayState) -> Result<(), Value> {
-    if !frame.is_one_way() {
-        return Err(error_payload(&BridgeError::WrongLane {
-            kind: frame.frame.kind.to_string(),
-            lane: ONE_WAY_LANE,
-        }));
-    }
     let host = state.host.read().expect("relay host poisoned").clone();
     admit_hop(
         &state.guard,
@@ -601,5 +598,49 @@ mod tests {
         let state = RelayState::new(RelayHost::new(), Arc::new(NoSink));
         let frame = json!({ "jsonrpc": "2.0", "kind": "event", "method": "Sync.AgentPatch" });
         send_frame(&state, frame).expect("the default adapter accepts an event");
+    }
+    /// ⑧ A host failure and a forwarded failure are `-32603`: the mapping is
+    /// the one `error_payload` documents, and nothing else pins it.
+    #[test]
+    fn a_host_failure_maps_to_internal_error() {
+        let local = error_payload(&BridgeError::Local(
+            "enrollment.mint".to_string(),
+            "the handler panicked".to_string(),
+        ));
+        assert_eq!(local["code"], json!(-32603));
+        assert!(
+            message(&local).contains("the handler panicked"),
+            "the detail survives the mapping"
+        );
+
+        let forwarded = error_payload(&BridgeError::Forward {
+            endpoint: "gateway".to_string(),
+            detail: "upstream closed".to_string(),
+        });
+        assert_eq!(forwarded["code"], json!(-32603));
+    }
+
+    /// ⑨ The default far end's request lane refuses a call: a `bridge_call`
+    /// that reaches it is a lane mistake, and it must name the one-way lane
+    /// the frame arrived on rather than answering as if it had dispatched.
+    #[test]
+    fn the_default_far_end_refuses_the_request_lane() {
+        let edge = EdgeFrame::new(Frame::call(CALL_ID, "enrollment.mint", None));
+        let answered = futures::executor::block_on(RelayEdge.call(edge));
+        let error = answered.expect_err("a call cannot be delivered by a one-way far end");
+        assert!(
+            error.to_string().contains(ONE_WAY_LANE),
+            "the refusal names the lane it arrived on: {error}"
+        );
+    }
+    /// ⑩ A missing method is `-32601`, not the invalid-frame family: the
+    /// mapping's three arms are documented, and this is the last one unpinned.
+    #[test]
+    fn a_method_refusal_is_method_not_found() {
+        let missing = error_payload(&BridgeError::MethodNotFound("enrollment.mint".to_string()));
+        assert_eq!(missing["code"], json!(-32601));
+
+        let no_connection = error_payload(&BridgeError::NoConnection("gateway".to_string()));
+        assert_eq!(no_connection["code"], json!(-32601));
     }
 }
