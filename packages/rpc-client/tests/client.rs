@@ -127,7 +127,7 @@ async fn server_notifications_reach_subscribers() {
     let (url, _port) = spawn(server).await;
 
     let client = RpcClient::builder().url(&url).build();
-    let mut notifications = client.subscribe();
+    let mut notifications = client.subscribe_notifications();
 
     client.call("watch", json!({})).await.unwrap();
 
@@ -324,7 +324,7 @@ async fn heartbeat_acks_do_not_surface_as_notifications() {
             ..RpcClientConfig::default()
         })
         .build();
-    let mut notifications = client.subscribe();
+    let mut notifications = client.subscribe_notifications();
 
     // Produce traffic so several heartbeat cycles elapse.
     client.call("echo", json!({})).await.unwrap();
