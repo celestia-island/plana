@@ -619,9 +619,10 @@ impl OpSession {
 
     /// Send additional input (`input` frame) and return its client seq.
     ///
-    /// The seq is assigned here, strictly increasing per session, because the
-    /// server refuses a replay with `-32056` and a refused frame ends the
-    /// channel. The method must be known — it is echoed on every op frame and
+    /// The seq is assigned here, strictly increasing per op — the counter
+    /// outlives the sessions, so a second session for the same handle continues
+    /// where the first stopped — because the server refuses a replay with
+    /// `-32056` and a refused frame ends the channel. The method must be known — it is echoed on every op frame and
     /// the server rejects a mismatch.
     ///
     /// An op frame has no correlating id, so this resolves once the frame is
