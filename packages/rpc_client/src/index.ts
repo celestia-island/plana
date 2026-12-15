@@ -1,4 +1,5 @@
 export { RpcClient } from "./client.js";
+export { newCallId } from "./client.js";
 export { RpcError } from "./error.js";
 export type {
   RpcClientOpts,
@@ -67,5 +68,19 @@ export type {
 } from "./events.js";
 
 // Relay extension (edge side) — see docs/en/rpc/relay-profile.md.
-export { RELAY, relayMethods, RelayClient, createTauriTransport, createMemoryTransport } from "./relay.js";
-export type { RelayContext, EdgeFrame, EdgeTransport } from "./relay.js";
+export {
+  RELAY,
+  relayMethods,
+  RelayClient,
+  createTauriTransport,
+  createMemoryTransport,
+  isOneWay,
+} from "./relay.js";
+export type {
+  RelayContext,
+  EdgeFarEnd,
+  EdgeFrame,
+  EdgeTransport,
+  WireFrame,
+  WireKind,
+} from "./relay.js";

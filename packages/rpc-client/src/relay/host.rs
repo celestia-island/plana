@@ -41,6 +41,14 @@ pub enum BridgeError {
     Local(String, String),
     #[error("forwarded call to '{endpoint}' failed: {detail}")]
     Forward { endpoint: String, detail: String },
+    /// A frame arrived on the wrong lane of the edge channel: an
+    /// `event` / `op` frame on the request/response lane, or a
+    /// `call` / `reply` frame on the one-way lane.
+    #[error("a frame of kind {kind} arrived on the {lane} lane but belongs on the other one")]
+    WrongLane { kind: String, lane: &'static str },
+    /// The far end answered a call with something other than its reply.
+    #[error("edge call answer is not a correlated reply: {detail}")]
+    Uncorrelated { detail: String },
 }
 
 /// One dispatched request's outcome.
