@@ -6627,7 +6627,7 @@ dependencies = [
 
 [[package]]
 name = "plana-config"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "anyhow",
  "async-trait",
