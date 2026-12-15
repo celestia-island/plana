@@ -1123,5 +1123,28 @@
         "id": "0193f0c2-1111-7abc-8def-0123456789ab"
       }
     }
-  ]
+  ],
+  "vocabulary": {
+    "protocolVersion": 1,
+    "features": [
+      "kind",
+      "op",
+      "client-events",
+      "event-fanout",
+      "reverse-call"
+    ],
+    "wireModes": [
+      "legacy",
+      "dual",
+      "strict"
+    ],
+    "opPhases": [
+      "input",
+      "answer",
+      "progress",
+      "ask",
+      "done",
+      "error"
+    ]
+  }
 }

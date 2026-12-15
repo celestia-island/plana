@@ -6,6 +6,36 @@ import {
   type WsChannel,
 } from "@celestia-island/tairitsu-transport";
 
+import {
+  ClientFeatures,
+  NEGOTIATE_METHOD,
+  PROTOCOL_VERSION,
+  callFrame,
+  encodeCall,
+  encodeEvent,
+  isWsOnlyMethod,
+  legacyNegotiated,
+  readNegotiateAnswer,
+  type Dialect,
+  type Negotiated,
+} from "./dialect.js";
+import { RpcError, type RpcErrorKind } from "./error.js";
+import {
+  closeAll,
+  deliverEvent,
+  resubscribeTopics,
+  subscribeToTopic,
+  unsubscribeTopic,
+  type EventSubscription,
+  type EventUnsubscribed,
+} from "./events.js";
+import { OpAccepted, OpReader, OpSession, type WireOpFrame } from "./op.js";
+
+// The error type lives in its own module so the dialect / op / event modules can
+// build one without importing this one; the public import path stays `client.js`.
+export { RpcError } from "./error.js";
+export type { RpcErrorKind } from "./error.js";
+
 export type ConnectionState =
   | "connected"
   | "disconnected"
@@ -23,35 +53,6 @@ export interface ConnectionStateEvent {
   countdown?: number;
   /** Round-trip time of the latest heartbeat, in milliseconds (ws tier only). */
   latencyMs?: number;
-}
-
-export type RpcErrorKind =
-  | "transport"
-  | "timeout"
-  | "forbidden"
-  | "rpc";
-
-export class RpcError extends Error {
-  readonly kind: RpcErrorKind;
-  readonly method: string;
-  /**
-   * The JSON-RPC error code from the wire envelope, when the server sent
-   * one (-32002 authz denial, -32001 not-found gate, -32032 rate limit,
-   * ...). Absent for transport/timeout failures that never produced an
-   * envelope. Consumers branch on `kind` first; this field is the
-   * machine-readable half of the failure — the message string is prose
-   * and only the desktop gateway prefixes the code into it, so web-side
-   * string-matching on messages is structurally blind (the reason this
-   * field exists — see chest ledger L67).
-   */
-  readonly code?: number;
-  constructor(kind: RpcErrorKind, method: string, message: string, code?: number) {
-    super(message);
-    this.name = "RpcError";
-    this.kind = kind;
-    this.method = method;
-    this.code = code;
-  }
 }
 
 export interface RpcNotification {
@@ -118,6 +119,35 @@ export interface RpcClientOpts {
    * connection (abuse prevention).
    */
   probeOnly?: boolean;
+  /**
+   * Wire capabilities this client declares in the `rpc.negotiate` handshake.
+   * Defaults to `kind` + `op` + `client-events`; `op` implies `kind` on the wire.
+   */
+  features?: ClientFeatures;
+  /**
+   * Declare the `event-fanout` capability (shorthand for the one feature a caller
+   * usually opts into). Required before `subscribe` can succeed.
+   */
+  eventFanout?: boolean;
+  /**
+   * Send `rpc.negotiate` on every (re)connect. Defaults to true; disabling it pins
+   * the connection to the legacy dialect: calls keep working, while the op channel
+   * and the event hub answer typed errors instead of being used.
+   */
+  negotiate?: boolean;
+  /** Bound on one handshake round trip, capped by the connect round's own budget
+   *  (default 5000ms). A server that does not answer in time leaves the connection
+   *  in the legacy dialect; the handshake never fails the connection itself. */
+  negotiateTimeoutMs?: number;
+  /** Local frame buffer of one op channel or event topic (default 256). Both lanes
+   *  are at-most-once end to end: an overflowing buffer reports the drop instead of
+   *  stalling the connection's reader. */
+  sessionCapacity?: number;
+  /** First delay between `op.status` polls in `OpSession.awaitDone` (default 500ms);
+   *  grows by `opPollFactor` up to `opPollMaxMs`. */
+  opPollInitialMs?: number;
+  opPollFactor?: number;
+  opPollMaxMs?: number;
 }
 
 type NotificationHandler = (n: RpcNotification) => void;
@@ -181,6 +211,12 @@ function isLocalhost(baseUrl: string): boolean {
   } catch { return false; }
 }
 
+/** Clamp the poll factor into [1, 100] so the cadence can only ever grow. */
+function normalizePollFactor(factor: number | undefined): number {
+  if (factor === undefined || !Number.isFinite(factor) || factor < 1) return 1.5;
+  return Math.min(factor, 100);
+}
+
 export class RpcClient {
   readonly #baseUrl: string;
   readonly #rpcPath: string;
@@ -192,12 +228,37 @@ export class RpcClient {
   readonly #heartbeatTimeout: number;
   readonly #callTimeoutMs: number;
   readonly #pollIntervalMs: number;
+  /** The capabilities this client declares on every handshake, already normalized
+   *  (`op` / `reverse-call` imply `kind`). */
+  readonly #declared: ClientFeatures;
+  readonly #negotiateEnabled: boolean;
+  readonly #negotiateTimeoutMs: number;
+  readonly #sessionCapacity: number;
+  readonly #opPoll: { initial: number; factor: number; max: number };
 
   #ws: WsChannel | null = null;
   #wsGen = 0;
-  #idCounter = 0;
   #pending = new Map<string, PendingCall>();
   #disposed = false;
+
+  /** What the current connection settled on; `null` while it is down or its
+   *  handshake is still in flight. */
+  #negotiated: Negotiated | null = null;
+  /** The last frame the server refused on this connection's sender lane (a null-id
+   *  `-32600` reply). An op frame carries no id, so this is the only breadcrumb a
+   *  stranded op frame leaves. */
+  #lastRefusal: { code: number; message: string; data?: unknown } | null = null;
+  /** Op handles this client accepted, in acceptance order (op_id → method). Bounded:
+   *  the pairing is only needed until the session for that handle is built. */
+  #acceptedOps = new Map<string, string>();
+  /** Live op readers, by handle (inbound fan-out only). */
+  #opChannels = new Map<string, Set<OpReader>>();
+  /** Client seq counters, by op, kept apart from the frame channel: the channel may
+   *  be rebuilt (a session dropped and recreated), and the server settles a live op
+   *  as failed on a replayed seq — so the counter must outlive its sessions. */
+  #opSeqs = new Map<string, { next: number }>();
+  /** Op frames that arrived before a reader existed for their handle. */
+  #earlyOpFrames = new Map<string, WireOpFrame[]>();
 
   #sessionId: string;
   #eventSource: SseChannel | null = null;
@@ -251,6 +312,30 @@ export class RpcClient {
   get retryCount(): number { return this.#retryCount; }
   /** Last measured heartbeat round-trip time (ws tier only); null when unknown. */
   get latencyMs(): number | null { return this.#latencyMs; }
+  /**
+   * What the current connection settled on, or null while it is down.
+   *
+   * A settled value with no server features is a legacy connection: the handshake
+   * did not complete (a pre-wire server, a disabled handshake, or a protocol
+   * revision this client does not speak).
+   */
+  get negotiated(): Negotiated | null { return this.#negotiated; }
+  /**
+   * The dialect the current connection speaks.
+   *
+   * A connection that is down — or has not finished its handshake — answers
+   * "legacy", the safe assumption: every server understands a legacy frame, no
+   * pre-wire server understands a kind one.
+   */
+  get dialect(): Dialect { return this.#negotiated?.dialect ?? "legacy"; }
+  /** The capabilities this client declares in the handshake (normalized). */
+  get declaredFeatures(): ClientFeatures { return this.#declared; }
+  /** The last op frame the server refused on this connection's sender lane. */
+  get lastRefusal(): { code: number; message: string; data?: unknown } | null {
+    return this.#lastRefusal;
+  }
+  /** @internal Poll cadence `OpSession.awaitDone` uses. */
+  get opPoll(): { initial: number; factor: number; max: number } { return this.#opPoll; }
 
   constructor(opts: RpcClientOpts) {
     this.#baseUrl = opts.baseUrl.replace(/\/+$/, "");
@@ -273,6 +358,20 @@ export class RpcClient {
     this.#transport = opts.transport ?? createBrowserTransport();
     this.#local = opts.local ?? isLocalhost(this.#baseUrl);
     this.#probeOnly = opts.probeOnly ?? false;
+    const declared = opts.features ?? ClientFeatures.defaultDeclared();
+    this.#declared = ClientFeatures.normalize(
+      opts.eventFanout === true ? ClientFeatures.union(declared, ClientFeatures.of("event-fanout")) : declared,
+    );
+    this.#negotiateEnabled = opts.negotiate ?? true;
+    this.#negotiateTimeoutMs = opts.negotiateTimeoutMs ?? 5_000;
+    this.#sessionCapacity = opts.sessionCapacity ?? 256;
+    this.#opPoll = {
+      // Normalized once: a zero initial delay or a shrinking factor would turn the
+      // helper into the busy loop its contract forbids.
+      initial: Math.max(10, opts.opPollInitialMs ?? 500),
+      factor: normalizePollFactor(opts.opPollFactor),
+      max: Math.max(10, opts.opPollMaxMs ?? 5_000),
+    };
   }
 
   // ── main API ────────────────────────────────────────────
@@ -321,6 +420,13 @@ export class RpcClient {
     this.#cancelRecovery();
     this.#teardownAll();
     this.#unbindResumeTriggers();
+    // The local receivers die with the client; the server-side subscriptions die
+    // with the connection. A caller that reconnects builds new ones.
+    closeAll(this);
+    for (const sinks of this.#opChannels.values()) {
+      for (const reader of sinks) reader.close();
+    }
+    this.#opChannels.clear();
     this.#setState("disconnected");
   }
 
@@ -642,7 +748,7 @@ export class RpcClient {
       this.#ws = ws;
       let settled = false;
 
-      const timer = setTimeout(() => {
+      let timer = setTimeout(() => {
         if (settled) return;
         settled = true;
         this.#cleanupWs(ws, gen);
@@ -651,9 +757,29 @@ export class RpcClient {
 
       const offOpen = ws.onOpen?.(() => {
         if (settled || this.#wsGen !== gen) return;
-        settled = true;
+        // The handshake settles the dialect BEFORE the tier is adopted: a caller
+        // that observes "connected" must be able to read `dialect()`, and a frame
+        // rendered for the wrong dialect is exactly what the handshake exists to
+        // prevent. The budget is the round's own (a pre-wire server must not hold
+        // the ladder past the attempt it is already inside).
         clearTimeout(timer);
-        resolve(true);
+        const budgetMs = Math.min(this.#negotiateTimeoutMs, timeoutMs);
+        // A safety net STRICTLY longer than the handshake budget: the handshake
+        // always settles first (a silent server becomes a legacy connection, not a
+        // failed attempt), and a handshake that somehow never settles still cannot
+        // wedge the ladder.
+        timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          this.#cleanupWs(ws, gen);
+          resolve(false);
+        }, budgetMs + 250);
+        void this.#settleDialect(ws, budgetMs).then(() => {
+          if (settled || this.#wsGen !== gen) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(true);
+        });
       }) ?? (() => {});
 
       const offError = ws.onError(() => {
@@ -696,69 +822,375 @@ export class RpcClient {
           return;
         }
 
-        let parsed: any;
+        let parsed: unknown;
         try { parsed = JSON.parse(data); } catch { return; }
-
-        // Upstreams may answer unknown methods with a literal `null`
-        // body (JSON.parse("null") → null). Reading `.method` off it
-        // throws, and the uncaught TypeError is treated as a boot
-        // failure by the shell's pre-boot error landing, freezing the
-        // whole page behind a full-screen overlay. Only JSON objects carry
-        // JSON-RPC semantics — drop everything else (null, scalars,
-        // arrays) without touching `.method`/`.id`.
-        if (typeof parsed !== "object" || parsed === null) return;
-
-        if (parsed.method === this.#hbProtocol.ackMethod) {
-          this.#completeHeartbeat();
-          return;
-        }
-
-        if (parsed.method && parsed.id === undefined) {
-          // Server-initiated ping → echo the configured reply (if any)
-          // BEFORE fanning the notification out, so idle timers on the
-          // server side are satisfied even if a consumer throws.
-          const echo = this.#hbProtocol.serverPings.get(parsed.method);
-          if (echo !== undefined) {
-            try { ws.send(JSON.stringify({ jsonrpc: "2.0", method: echo })); } catch { /* closing */ }
-          }
-          this.#notifHandlers.forEach((h) => h({ method: parsed.method, params: parsed.params }));
-          return;
-        }
-
-        if (parsed.id !== undefined) {
-          // Request-mode heartbeat completion (id-correlated response).
-          const hbDone = this.#hbRequests.get(String(parsed.id));
-          if (hbDone) {
-            this.#hbRequests.delete(String(parsed.id));
-            hbDone();
-            return;
-          }
-        }
-
-        if (parsed.id !== undefined) {
-          const id = String(parsed.id);
-          const entry = this.#pending.get(id);
-          if (entry) {
-            this.#pending.delete(id);
-            clearTimeout(entry.timer);
-            if (parsed.error) {
-              const msg: string = parsed.error.message || "unknown rpc error";
-              // Authorization denials only: -32002 is chest's dedicated
-              // admin/workspace-role gate code, -32005 its platform-proxy
-              // grant gate. -32003 is chest's GENERIC internal/upstream
-              // error code — classifying it as "forbidden" (the old
-              // mapping) made upstream faults render as permission
-              // problems in every consumer webui.
-              const kind: RpcErrorKind =
-                parsed.error.code === -32002 || parsed.error.code === -32005 ? "forbidden" : "rpc";
-              entry.reject(new RpcError(kind, entry.method, msg, parsed.error.code));
-            } else {
-              entry.resolve(parsed.result);
-            }
-          }
-        }
+        this.#handleInbound(parsed);
       });
     });
+  }
+
+  // ═══════════════════════════════════════════════════════════
+  // Negotiation: the dialect this connection speaks
+  // ═══════════════════════════════════════════════════════════
+
+  /**
+   * Run `rpc.negotiate` on the freshly dialed connection.
+   *
+   * Frames the server sends before its answer are routed as usual instead of being
+   * dropped, so an early push is not lost to the handshake. The handshake never
+   * fails the connection: a server that does not speak it (no handler, a different
+   * protocol revision, a timeout) leaves the connection in the legacy dialect,
+   * which every server understands.
+   */
+  async #settleDialect(ws: WsChannel, budgetMs: number): Promise<void> {
+    this.#negotiated = null;
+    if (!this.#negotiateEnabled) {
+      this.#negotiated = legacyNegotiated(this.#declared);
+      return;
+    }
+    const id = newCallId();
+    const params = {
+      protocol_version: PROTOCOL_VERSION,
+      features: ClientFeatures.names(this.#declared),
+    };
+    const answer = this.#awaitReply(id, NEGOTIATE_METHOD, budgetMs);
+    try {
+      ws.send(JSON.stringify(callFrame(id, NEGOTIATE_METHOD, params)));
+    } catch {
+      this.#dropPending(id);
+      this.#negotiated = legacyNegotiated(this.#declared);
+      return;
+    }
+    try {
+      // A refusal (-32601 from a pre-wire release, an auth denial), a timeout, or
+      // another protocol revision all leave the connection on the legacy dialect.
+      this.#negotiated = readNegotiateAnswer(await answer) ?? legacyNegotiated(this.#declared);
+    } catch {
+      this.#negotiated = legacyNegotiated(this.#declared);
+    }
+  }
+
+  /** Register a pending call by id and resolve it when its reply arrives. */
+  #awaitReply(id: string, method: string, timeoutMs: number): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.#pending.delete(id);
+        reject(new RpcError("timeout", method, `rpc call '${method}' timed out`));
+      }, timeoutMs);
+      this.#pending.set(id, { resolve, reject, timer, method });
+    });
+  }
+
+  #dropPending(id: string): void {
+    const entry = this.#pending.get(id);
+    if (!entry) return;
+    this.#pending.delete(id);
+    clearTimeout(entry.timer);
+  }
+
+  // ═══════════════════════════════════════════════════════════
+  // Inbound routing (dual read: kind frames and their legacy shapes)
+  // ═══════════════════════════════════════════════════════════
+
+  /**
+   * Route one inbound frame in either dialect.
+   *
+   * The client reads through the same dual parser the server writes with, so a kind
+   * frame and its legacy equivalent land in the same place: replies complete calls,
+   * events reach subscribers, op frames reach their session. Only JSON objects carry
+   * JSON-RPC semantics — a literal `null` body (some upstreams answer unknown
+   * methods with it) or a scalar is dropped without touching `.method`/`.id`.
+   */
+  #handleInbound(parsed: unknown): void {
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return;
+    const frame = parsed as Record<string, unknown>;
+    const kind = typeof frame.kind === "string" ? frame.kind : inferKind(frame);
+    if (kind === "reply") { this.#handleReply(frame); return; }
+    if (kind === "event") { this.#handleEvent(frame); return; }
+    if (kind === "op") { this.#handleOpFrame(frame); return; }
+    // A `call` from the server would be a reverse call; no server announces
+    // reverse-call yet, and this client cannot answer one.
+  }
+
+  /** Complete the pending call a reply answers, in either dialect. */
+  #handleReply(frame: Record<string, unknown>): void {
+    const id = frame.id;
+    if (id === undefined || id === null) {
+      // A null id is the frame-level refusal shape: an op frame refused on this
+      // lane, or a frame the server could not correlate. It has no call to
+      // complete, so it is recorded as the diagnostic breadcrumb an op session
+      // cannot otherwise see.
+      const refusal = asWireError(frame.error);
+      if (refusal) this.#lastRefusal = refusal;
+      return;
+    }
+    const key = String(id);
+    // Request-mode heartbeat completion (id-correlated response).
+    const heartbeat = this.#hbRequests.get(key);
+    if (heartbeat) {
+      this.#hbRequests.delete(key);
+      heartbeat();
+      return;
+    }
+    const entry = this.#pending.get(key);
+    if (!entry) return;
+    this.#pending.delete(key);
+    clearTimeout(entry.timer);
+    const error = asWireError(frame.error);
+    if (error) {
+      // Authorization denials only: -32002 is chest's dedicated admin/workspace-role
+      // gate code, -32005 its platform-proxy grant gate. -32003 is chest's GENERIC
+      // internal/upstream error code — classifying it as "forbidden" made upstream
+      // faults render as permission problems in every consumer webui.
+      const kind = error.code === -32002 || error.code === -32005 ? "forbidden" : "rpc";
+      entry.reject(new RpcError(kind, entry.method, error.message || "unknown rpc error", error.code, error.data));
+      return;
+    }
+    entry.resolve(this.#responseBody(frame, entry.method));
+  }
+
+  /**
+   * Read one successful reply: a result, or an op acceptance.
+   *
+   * Only the KIND shape needs rewriting: it carries the handle as frame members
+   * (`op_id` + `expires_in`, no result at all), while a legacy acceptance already is
+   * its `result.{op_id, expires_in}` object — both normalize to
+   * `{op_id, expires_in, expires_at?}` so one call site reads either dialect.
+   *
+   * That distinction also keeps `ops.result` / `op.status` answers readable: they
+   * carry `op_id` and `expires_in` too, so a shape test would misread them as a
+   * fresh acceptance.
+   */
+  #responseBody(frame: Record<string, unknown>, method: string): unknown {
+    if (typeof frame.op_id === "string" && frame.op_id !== "") {
+      const accepted = OpAccepted.parse(frame, method);
+      if (accepted) {
+        this.#rememberOp(accepted);
+        return OpAccepted.toValue(accepted);
+      }
+    }
+    const result = frame.result === undefined ? null : frame.result;
+    if (!isOpControlMethod(method)) {
+      const accepted = OpAccepted.parse(result, method);
+      if (accepted) {
+        this.#rememberOp(accepted);
+        return OpAccepted.toValue(accepted);
+      }
+    }
+    return result;
+  }
+
+  /** Record the handle → method pairing an acceptance implies, bounded. */
+  #rememberOp(accepted: OpAccepted): void {
+    if (this.#acceptedOps.size >= 256) {
+      const oldest = this.#acceptedOps.keys().next();
+      if (!oldest.done) this.#acceptedOps.delete(oldest.value);
+    }
+    this.#acceptedOps.set(accepted.opId, accepted.method);
+  }
+
+  /**
+   * Route one event: to its topic subscribers, and to the generic notification lane
+   * in the shape every existing subscriber already reads. Both dialects land here —
+   * a fan-out frame and a plain notification are the same thing on the wire except
+   * for `kind`.
+   */
+  #handleEvent(frame: Record<string, unknown>): void {
+    const method = frame.method;
+    if (typeof method !== "string") return;
+    // Heartbeat acks are liveness, not content: consumed by the watchdog, never
+    // forwarded to subscribers.
+    if (method === this.#hbProtocol.ackMethod) {
+      this.#completeHeartbeat();
+      return;
+    }
+    // Server-initiated ping → echo the configured reply (if any) BEFORE fanning the
+    // notification out, so idle timers on the server side are satisfied even if a
+    // consumer throws.
+    const echo = this.#hbProtocol.serverPings.get(method);
+    if (echo !== undefined) this.#sendEvent(echo);
+    // The frame's `method` IS the topic; subscribers route on it.
+    deliverEvent(this, method, frame.params);
+    this.#notifHandlers.forEach((h) => h({ method, params: frame.params }));
+  }
+
+  /** Route one op frame to the session that owns its handle. */
+  #handleOpFrame(frame: Record<string, unknown>): void {
+    const opId = frame.op_id;
+    if (typeof opId !== "string" || opId === "") return;
+    const sinks = this.#opChannels.get(opId);
+    let delivered = 0;
+    if (sinks) {
+      for (const reader of [...sinks]) {
+        if (reader.done) {
+          sinks.delete(reader);
+          continue;
+        }
+        reader.push(frame as unknown as WireOpFrame);
+        delivered += 1;
+      }
+      if (sinks.size === 0) this.#opChannels.delete(opId);
+    }
+    // An entry with no live reader is the same situation as no entry at all: a
+    // session built a moment from now would see a hole where the frames were.
+    if (delivered === 0) this.#recordEarlyOpFrame(opId, frame as unknown as WireOpFrame);
+  }
+
+  /** Remember a frame until a session for its handle subscribes. */
+  #recordEarlyOpFrame(opId: string, frame: WireOpFrame): void {
+    // Bounded per handle and per table: a fast op must still reach its reader, and
+    // an op nobody ever reads must not pin memory.
+    if (!this.#earlyOpFrames.has(opId) && this.#earlyOpFrames.size >= 64) {
+      const oldest = this.#earlyOpFrames.keys().next();
+      if (!oldest.done) this.#earlyOpFrames.delete(oldest.value);
+    }
+    const buffer = this.#earlyOpFrames.get(opId) ?? [];
+    if (buffer.length >= 16) buffer.shift();
+    buffer.push(frame);
+    this.#earlyOpFrames.set(opId, buffer);
+  }
+
+  /** The reader for one op handle, replayed with anything that arrived before a
+   * session existed for it. */
+  #openOpReader(opId: string): OpReader {
+    const reader = new OpReader(this.#sessionCapacity);
+    let sinks = this.#opChannels.get(opId);
+    if (!sinks) {
+      sinks = new Set();
+      this.#opChannels.set(opId, sinks);
+    }
+    sinks.add(reader);
+    // Subscribe first, then replay: the whole point of the buffer is that this
+    // session hears frames that arrived before it existed.
+    const early = this.#earlyOpFrames.get(opId);
+    if (early) {
+      this.#earlyOpFrames.delete(opId);
+      for (const frame of early) reader.push(frame);
+    }
+    return reader;
+  }
+
+  // ═══════════════════════════════════════════════════════════
+  // Op channel and event hub (the public halves of op.ts / events.ts)
+  // ═══════════════════════════════════════════════════════════
+
+  /**
+   * A session on an accepted op, using the method this client recorded when the call
+   * was accepted.
+   *
+   * `opId` comes from either acceptance shape: the kind reply carries it as a frame
+   * member, the legacy response as `result.op_id`, and `call` normalizes both. Use
+   * `opWithMethod` when this client did not accept the op itself (a handle restored
+   * from persisted state): the server refuses an op frame whose `method` differs
+   * from the accepted one.
+   */
+  op(opId: string): OpSession {
+    return new OpSession(this, opId, this.#acceptedOps.get(opId), this.#openOpReader(opId));
+  }
+
+  /** A session on an op accepted elsewhere, with the method stated explicitly. */
+  opWithMethod(opId: string, method: string): OpSession {
+    return new OpSession(this, opId, method, this.#openOpReader(opId));
+  }
+
+  /**
+   * Join a broadcast topic (`event.subscribe`).
+   *
+   * The peer must have declared `event-fanout` (see the `eventFanout` option) and
+   * the server must mount the hub; either refusal surfaces as a typed
+   * `RpcError` carrying `reason: "feature_required"` and a `detail` naming the
+   * missing half (`client_not_declared` / `server_disabled`).
+   *
+   * The subscription receives this topic's fan-out frames until it is dropped and
+   * unsubscribed: dropping it only drops the local receiver.
+   */
+  async subscribe(topic: string): Promise<EventSubscription> {
+    return subscribeToTopic(this, topic, this.#sessionCapacity);
+  }
+
+  /** Leave a broadcast topic (`event.unsubscribe`). Idempotent on the server: a
+   * repeat answers `removed: false` instead of failing. */
+  async unsubscribe(topic: string): Promise<EventUnsubscribed> {
+    return unsubscribeTopic(this, topic);
+  }
+
+  /**
+   * Replay every locally tracked subscription on the current connection.
+   *
+   * The hub keys subscriptions by (connection, principal), so a reconnect starts
+   * with none — nothing is inherited. The client does not replay them by itself (a
+   * supervisor may want to restore state or re-authenticate first), and the local
+   * receivers survive the reconnect, so a subscription keeps working once its topic
+   * is replayed. Answers how many topics were re-established.
+   */
+  async resubscribe(): Promise<number> {
+    return resubscribeTopics(this);
+  }
+
+  /**
+   * The next client-originated seq for `opId` (the transport beneath `OpSession`).
+   *
+   * Shared by every session for that handle and never reset by a session teardown:
+   * the server enforces one client sequence per op, and a replay settles the live op
+   * as failed.
+   *
+   * @internal
+   */
+  nextOpSeq(opId: string): number {
+    let entry = this.#opSeqs.get(opId);
+    if (!entry) {
+      entry = { next: 1 };
+      this.#opSeqs.set(opId, entry);
+      if (this.#opSeqs.size > 256) {
+        const oldest = this.#opSeqs.keys().next();
+        if (!oldest.done) this.#opSeqs.delete(oldest.value);
+      }
+    }
+    return entry.next++;
+  }
+
+  /**
+   * Put one op frame on the wire (the transport beneath `OpSession`).
+   *
+   * Op frames exist only in the kind dialect, so a legacy connection refuses here
+   * instead of sending a shape its peer never promised to read.
+   *
+   * @internal
+   */
+  sendOpFrame(frame: WireOpFrame): void {
+    if (this.dialect !== "kind") {
+      throw new RpcError(
+        "unsupported",
+        "op",
+        "the connection negotiated the legacy dialect; op frames require the `op` feature",
+      );
+    }
+    const ws = this.#ws;
+    if (!ws || ws.readyState !== "open") {
+      throw new RpcError("transport", "op", "connection closed");
+    }
+    try {
+      ws.send(JSON.stringify(frame));
+    } catch (e) {
+      // The socket was open when the frame was built but the send failed: the link
+      // is gone even if `onClose` has not fired yet.
+      this.#noteNetworkFailure();
+      throw new RpcError("transport", "op", `Failed to send: ${e}`);
+    }
+  }
+
+  /** Send one one-way event in the negotiated dialect (heartbeat, ping echoes). */
+  #sendEvent(method: string, params?: unknown): void {
+    const ws = this.#ws;
+    if (!ws || ws.readyState !== "open") return;
+    try {
+      // The heartbeat is an outbound frame like any other: it is rendered by the
+      // dialect, not hand-built. A hand-built notification on a kind connection is a
+      // legacy frame the server counts as one (and a strict server rejects with
+      // `missing_kind`), which would keep the migration metric from ever reaching
+      // zero.
+      ws.send(encodeEvent(this.dialect, method, params));
+    } catch { /* closing */ }
   }
 
   #cleanupWs(ws: WsChannel, gen: number): void {
@@ -769,12 +1201,17 @@ export class RpcClient {
     // reason).
     try { ws.close(); } catch { /* already closing */ }
     if (this.#ws === ws) this.#ws = null;
+    // The dialect belonged to this connection: a replacement dials undecided, and
+    // "legacy" is the only safe assumption in between.
+    this.#negotiated = null;
     this.#clearHeartbeat();
     this.#rejectAllPending("connection lost");
   }
 
   #sendOverWs<T>(method: string, params: unknown, timeoutMs: number): Promise<T> {
-    const id = `rpc-${(++this.#idCounter).toString(36)}`;
+    // A UUID id in both dialects: a strict server refuses anything else on a kind
+    // `call` (`-32600` `id_not_uuid`), and every JSON-RPC peer accepts a string id.
+    const id = newCallId();
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.#pending.delete(id);
@@ -788,7 +1225,7 @@ export class RpcClient {
       // healthy socket and entering the recovery ladder.
       let frame: string;
       try {
-        frame = JSON.stringify({ jsonrpc: "2.0", id, method, params: params ?? undefined });
+        frame = encodeCall(this.dialect, id, method, params);
       } catch (e) {
         this.#pending.delete(id);
         clearTimeout(timer);
@@ -1028,20 +1465,23 @@ export class RpcClient {
 
       const offOpen = ws.onOpen?.(() => {
         try {
-          ws?.send(
-            JSON.stringify({
-              jsonrpc: "2.0",
-              id: "probe",
-              method: "system.probe",
-              params: {},
-            }),
-          );
+          // The probe is a call like any other: it is rendered in the wire-v1
+          // shape with a uuid id, which every mode parses (strict requires
+          // `kind`, dual/legacy tolerate it). A hand-built legacy frame would be
+          // refused by a strict instance, and the probe would still report
+          // reachable because it treats any inbound frame as success.
+          ws?.send(encodeCall("kind", newCallId(), "system.probe", {}));
         } catch {
           finish(false);
         }
       });
       void offOpen;
-      const offMessage = ws.onMessage(() => finish(true));
+      const offMessage = ws.onMessage((raw) => {
+        // Only a reply envelope proves the transport works: a peer that pushes a
+        // heartbeat or a session event first is healthy, so a non-reply frame is
+        // ignored rather than read as a failure.
+        if (parseReplyEnvelope(raw) !== null) finish(true);
+      });
       void offMessage;
       const offError = ws.onError(() => finish(false));
       void offError;
@@ -1058,6 +1498,16 @@ export class RpcClient {
   // ═══════════════════════════════════════════════════════════
 
   async #sendOverHttp<T>(method: string, params: unknown, timeoutMs: number, retried = false): Promise<T> {
+    // Each of these needs connection state the one-shot POST does not have (a
+    // fan-out lane, an op attachment, the handshake slot). Refusing here makes the
+    // boundary explicit and spends no round trip on a request that cannot succeed.
+    if (isWsOnlyMethod(method)) {
+      throw new RpcError(
+        "unsupported",
+        method,
+        `${method} needs a WebSocket connection; the HTTP transport carries plain calls only`,
+      );
+    }
     const url = this.#baseUrl + this.#rpcPath;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -1072,7 +1522,11 @@ export class RpcClient {
         url,
         method: "POST",
         headers,
-        body: JSON.stringify({ jsonrpc: "2.0", id: "http-" + (++this.#idCounter).toString(36), method, params }),
+        // The POST transport has no handshake, so it cannot know which shape the
+        // server reads. It sends the wire-v1 shape: a strict server requires `kind`,
+        // and dual/legacy servers parse it too (a legacy server answers in the legacy
+        // shape, which the reader below accepts).
+        body: JSON.stringify(callFrame(newCallId(), method, params)),
         signal: controller.signal,
         credentials: "include",
       });
@@ -1107,9 +1561,9 @@ export class RpcClient {
         // authorization-denial codes; -32003 is generic upstream/internal.
         const kind: RpcErrorKind =
           body.error.code === -32002 || body.error.code === -32005 ? "forbidden" : "rpc";
-        throw new RpcError(kind, method, msg, body.error.code);
+        throw new RpcError(kind, method, msg, body.error.code, body.error.data);
       }
-      return body.result as T;
+      return foldReply(body) as T;
     } catch (e) {
       if (e instanceof RpcError) throw e;
       if (
@@ -1162,12 +1616,15 @@ export class RpcClient {
         this.#hbSentAt = performance.now();
         if (this.#hbProtocol.mode === "request") {
           // Request mode: a JSON-RPC request whose id-correlated response
-          // completes the beat (matched in the WS onmessage handler).
-          const id = `hb-${(++this.#idCounter).toString(36)}`;
+          // completes the beat (matched in the inbound reply router).
+          const id = newCallId();
           this.#hbRequests.set(id, () => this.#completeHeartbeat());
-          this.#ws.send(JSON.stringify({ jsonrpc: "2.0", method: this.#hbProtocol.method, id }));
+          this.#ws.send(encodeCall(this.dialect, id, this.#hbProtocol.method));
         } else {
-          this.#ws.send(JSON.stringify({ jsonrpc: "2.0", method: this.#hbProtocol.method }));
+          // Rendered by the dialect: a kind connection beats with a kind `event`,
+          // never with a bare notification (a strict server refuses the latter with
+          // `missing_kind`).
+          this.#sendEvent(this.#hbProtocol.method);
         }
         this.#hbAckTimer = setTimeout(() => {
           this.#hbAckTimer = null;
@@ -1225,6 +1682,7 @@ export class RpcClient {
       this.#ws = null;
     }
     this.#wsGen++;
+    this.#negotiated = null;
     this.#rejectAllPending("disconnected");
   }
 
@@ -1380,8 +1838,107 @@ export class RpcClient {
   }
 }
 
+/// Parse one inbound text frame as a reply envelope, or `null`.
+///
+/// The probe treats "any traffic" as reachable, which a refusal also is: this
+/// narrows it to a frame that actually answers the probe call.
+function parseReplyEnvelope(raw: unknown): Record<string, unknown> | null {
+  const text = typeof raw === "string" ? raw : null;
+  if (text === null) return null;
+  try {
+    const value = JSON.parse(text) as Record<string, unknown>;
+    if (value === null || typeof value !== "object") return null;
+    const isReply = value.kind === "reply" || (value.kind === undefined && (value.result !== undefined || value.error !== undefined));
+    return isReply ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+/**
+ * A canonical lowercase hyphenated UUID v4 — the only id shape a kind `call`
+ * accepts (a strict server answers `-32600` `id_not_uuid` otherwise).
+ *
+ * `crypto.randomUUID` only exists in secure contexts (https or localhost); a
+ * plain-http deployment must still get the canonical shape, so the fallback builds
+ * one from `Math.random` instead of throwing at the first call.
+ */
+function newCallId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  const hex = "0123456789abcdef";
+  let out = "";
+  for (let i = 0; i < 32; i++) {
+    const random = Math.floor(Math.random() * 16);
+    // Version 4 at the 13th hex digit, variant 8..b at the 17th — the two fields a
+    // UUID parser checks.
+    if (i === 12) out += "4";
+    else if (i === 16) out += hex[(random & 0x3) | 0x8];
+    else out += hex[random];
+    if (i === 7 || i === 11 || i === 15 || i === 19) out += "-";
+  }
+  return out;
+}
+
+/** The frame class of a legacy shape (a frame with no `kind` member). */
+function inferKind(frame: Record<string, unknown>): "op" | "event" | "reply" | null {
+  if (typeof frame.op_id === "string" && typeof frame.phase === "string") return "op";
+  if (typeof frame.method === "string" && frame.id === undefined) return "event";
+  if (frame.id !== undefined) return "reply";
+  return null;
+}
+
+/** Read a wire `error` object into the shape `lastRefusal` keeps. */
+function asWireError(value: unknown): { code: number; message: string; data?: unknown } | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  const object = value as Record<string, unknown>;
+  if (typeof object.code !== "number") return null;
+  return {
+    code: object.code,
+    message: typeof object.message === "string" ? object.message : "",
+    data: object.data,
+  };
+}
+
+/**
+ * The built-in methods whose answers carry `op_id` + `expires_in` without being an
+ * acceptance.
+ *
+ * `op.status` / `ops.result` / the cancel and attach methods all echo the handle, so
+ * a shape test would misread every one of them as a fresh long task.
+ */
+function isOpControlMethod(method: string): boolean {
+  return (
+    method === "ops.result" ||
+    method === "ops.cancel" ||
+    method === "op.status" ||
+    method === "op.cancel" ||
+    method === "op.attach" ||
+    method === "op.detach"
+  );
+}
+
+/**
+ * Fold a kind `reply` into the result shape callers already read.
+ *
+ * A wire-v1 acceptance carries its handle at the frame level (`kind: "reply"`,
+ * `op_id`, `expires_in`), while the legacy shape puts it in `result`. The POST
+ * transport has no session to route a frame to, so it presents both as `result` —
+ * which is what every existing caller expects, and a strict instance refuses a
+ * request without `kind` in the first place.
+ */
+function foldReply(body: Record<string, unknown>): unknown {
+  if (body.kind !== "reply") return body.result;
+  if (typeof body.op_id === "string" && body.op_id !== "") {
+    const accepted = OpAccepted.parse(body, "");
+    return accepted ? OpAccepted.toValue(accepted) : null;
+  }
+  return body.result;
 }
 
 /**

@@ -335,12 +335,16 @@ describe("established-link liveness", () => {
 
     const circular: Record<string, unknown> = {};
     circular.self = circular;
+    // Baseline: the connection already sent its `rpc.negotiate` handshake (this fake
+    // never answers it, so the client speaks the legacy dialect); the serialization
+    // failure below must not add a frame on top of it.
+    const sentAfterConnect = ws.sendCount;
     const err = await client.call("demo.method", circular).catch((e: unknown) => e);
 
     expect(err).toBeInstanceOf(RpcError);
     expect((err as RpcError).kind).toBe("transport");
     expect(client.state).toBe("connected");
-    expect(ws.sendCount).toBe(0);
+    expect(ws.sendCount).toBe(sentAfterConnect);
     expect(ws.closeCount).toBe(0);
     expect(states).not.toContain("reconnecting");
     await client.disconnect();
