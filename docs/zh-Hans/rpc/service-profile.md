@@ -93,7 +93,7 @@ kind 帧。同一连接上的第二次握手与第一次合并。
 语法错误的 null id——则回退成旧形状。`legacy` 永远应答线框之前的形状；
 `strict` 要求 `kind`，并以 `-32600` + `data.reason = "missing_kind"` 拒绝
 旧形状帧。
-把互相矛盾的 JSON-RPC 成员配在一起的旧帧在任何模式下都以 `-32600` +
+把互相矛盾的 JSON-RPC 成员配在一起的旧帧在 `dual` 与 `legacy` 下以 `-32600` +
 `data.reason = "invalid_shape"` 拒绝，而不是被读两遍。
 
 入站 `event` / `op` 帧要求对端声明 `client-events` / `op`：未声明时的 kind
@@ -144,7 +144,8 @@ POST 回退的 HTTP 状态映射：一切已应答的调用（含 JSON-RPC 应�
 客户端兼容性而保留）。
 
 框架会安装下列内置方法；服务可以在自己的方法表里覆盖其中任何一个，或通过
-请求守卫拒绝：
+请求守卫拒绝——只有一个例外：`rpc.negotiate` 两者都到不了，分发器在方法表与
+守卫之前就回答了它：
 
 | 方法 | 用途 |
 |---|---|
@@ -326,7 +327,7 @@ POST 回退的 HTTP 状态映射：一切已应答的调用（含 JSON-RPC 应�
   通道原样不动。op 帧没有可用于关联的 id，因此这条应答带 `id: null`
   ——只有 invalid-request 应答允许 null id——其 `data` 对象含 `reason`
   （`op_frame_refused`）、`code`、`detail` 与 `registry_reason`：注册表
-  自己的码（`-32052` / `-32056`）、它的 `detail` 与 `reason` 字符串。对已发出终止帧的 op 再发帧则不应答、直接
+  自己的码（`-32052` / `-32053` / `-32056`）、它的 `detail` 与 `reason` 字符串。对已发出终止帧的 op 再发帧则不应答、直接
   丢弃：第二帧终止帧本身就是线框违规。
 - **attach 与 detach。** `op.attach {op_id}` 把调用方连接绑定到它拥有的
   op，重连的客户端由此恢复接收该 op 的帧与建议性结算通知；
@@ -451,7 +452,7 @@ attach、共享客户端序号、重建会话续号、会话之间到达的帧�
   默认声明 `kind` + `op` + `client-events`，把应答折算成方言（客户端声明
   `kind` ∧ 服务端宣告 `kind` ∧ 模式 ≠ `legacy`），并以服务端的**回声**
   为「连接记录了什么」的权威——回声缺失的代价是方言降级，绝不是发出对端
-  读不懂的帧。op 会话读通道并以 `op.status` 兜底；订阅经 `resubscribe`
+  读不懂的帧。op 会话在通道可用时以 `op.status` 读取、不可用时兜底到 `ops.result`；订阅经 `resubscribe`
   重放；POST 路径发 wire v1 调用形状，并在本地拒绝 WS-only 方法。
 - **Rust 客户端**——`plana-rpc-client`（本工作区）：持久 WS 连接与 id
   关联（UUIDv7）、逐调用超时、心跳看门狗、指数退避重连（含快速失败

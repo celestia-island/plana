@@ -109,7 +109,7 @@ UUID. A reply that would not be a legal kind frame — a legacy id, a null id
 on a non-parse error — falls back to the legacy shape. `legacy` always
 answers the pre-wire shape, and `strict` requires `kind` and refuses a legacy frame
 with `-32600` + `data.reason = "missing_kind"`. A legacy frame that pairs
-contradictory JSON-RPC members is refused in every mode with `-32600` +
+contradictory JSON-RPC members is refused in `dual` and `legacy` with `-32600` +
 `data.reason = "invalid_shape"` instead of being read twice.
 
 Inbound `event` and `op` frames require the declared `client-events` /
@@ -171,7 +171,9 @@ for new service surfaces. The reserved notification names are
 `plana-rpc-client`'s default protocol).
 
 The framework installs these built-in methods; a service may override any
-of them in its own method map or deny it through the request guard:
+of them in its own method map or deny it through the request guard — with one
+exception: `rpc.negotiate` never reaches either, because the dispatcher answers
+it before the method map and before the guard:
 
 | Method | Purpose |
 |---|---|
@@ -391,7 +393,7 @@ a saturated push lane.
   no id to correlate, so that reply carries `id: null` — legal only on an
   invalid-request answer — with a `data` object of `reason`
   (`op_frame_refused`), `code`, `detail` and `registry_reason`: the
-  registry's own code (`-32052` / `-32056`), its `detail`, and its
+  registry's own code (`-32052` / `-32053` / `-32056`), its `detail`, and its
   `reason` string. A frame for an op whose terminal frame
   already went out is dropped without an answer, because a second terminal
   frame would itself be a wire violation.
@@ -558,7 +560,7 @@ carry **74 cases** over the same surface.
   dialect (client declared `kind` ∧ server announced `kind` ∧ mode ≠
   `legacy`), and treats the server's **echo** as the authority on what the
   connection recorded — a server that omits the echo costs a dialect
-  downgrade, never an unreadable frame. Op sessions read the channel and
+  downgrade, never an unreadable frame. Op sessions read the channel with `op.status` while it is usable and fall back to `ops.result` when it is not;
   fall back to `op.status`; subscriptions replay through `resubscribe`; the
   POST path sends the wire-v1 call shape and refuses WebSocket-only methods
   locally.
