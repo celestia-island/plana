@@ -560,6 +560,136 @@ describe("the op channel", () => {
     await expect(first).resolves.toMatchObject({ params: { text: "one" } });
     await expect(second).resolves.toMatchObject({ params: { text: "two" } });
   });
+
+  it("keeps reading the channel after an awaitDone times out", async () => {
+    // An awaitDone that gives up must not leave a read behind: an abandoned
+    // read holds the chain and swallows the next frame (an `ask` lost that way
+    // strands the worker).
+    const { peer, client } = await connectPeer({ clientOptions: { opPollInitialMs: 25 } });
+    await acceptOp(client, peer, "slow.task");
+    peer.onCall = (frame, channel) => {
+      if (frame.method !== "op.status") return;
+      channel.deliver({
+        jsonrpc: "2.0",
+        kind: "reply",
+        id: frame.id,
+        result: {
+          op_id: OP_ID,
+          status: "pending",
+          method: "slow.task",
+          expires_in: 100,
+          cancel_requested: false,
+          attached: true,
+          pending_asks: [],
+          next_seq: 1,
+          input_bytes: 0,
+        },
+      });
+    };
+    const session = client.op(OP_ID);
+    await expect(session.awaitDone(200)).rejects.toMatchObject({ kind: "deadline" });
+
+    // The pump must still see every frame that follows.
+    for (let seq = 1; seq <= 3; seq += 1) {
+      const pending = session.next();
+      await flush();
+      peer.channel.deliver({
+        jsonrpc: "2.0",
+        kind: "op",
+        op_id: OP_ID,
+        phase: "progress",
+        seq,
+        method: "slow.task",
+        params: { step: seq },
+      });
+      await expect(pending).resolves.toMatchObject({ phase: "progress", seq });
+    }
+  });
+
+  it("reports a lagged buffer without eating the surviving event", async () => {
+    // The lag report is a number, not a delivery: the event that is still in the
+    // buffer must arrive on the following read.
+    const { peer, client } = await connectPeer({
+      clientOptions: { eventFanout: true, sessionCapacity: 2 },
+    });
+    client.on("notification", () => undefined);
+    const pending = client.subscribe("chat.a");
+    await flush();
+    const join = peer.calls.find((frame) => frame.method === "event.subscribe");
+    expect(join).toBeDefined();
+    peer.channel.deliver({
+      jsonrpc: "2.0",
+      kind: "reply",
+      id: join!.id,
+      result: { topic: "chat.a", subscribed: true, subscriptions: 1 },
+    });
+    const subscription = await pending;
+    for (const text of ["one", "two", "three"]) {
+      peer.channel.deliver({ jsonrpc: "2.0", kind: "event", method: "chat.a", params: { text } });
+    }
+    await flush();
+    const lagged = await subscription.next().catch((error: unknown) => error);
+    expect(lagged).toBeInstanceOf(Error);
+    expect((lagged as { kind?: string }).kind).toBe("lagged");
+    expect((lagged as { skipped?: number }).skipped).toBe(1);
+    // Capacity 2 dropped the first event; the two that fit still arrive, in order.
+    await expect(subscription.next()).resolves.toMatchObject({ params: { text: "two" } });
+    await expect(subscription.next()).resolves.toMatchObject({ params: { text: "three" } });
+  });
+
+  it("accepts a strict wire mode from the handshake", async () => {
+    // The runtime wire-mode set is the one that decides whether a strict peer is
+    // believed: a renamed spelling would silently downgrade every connection.
+    const { client } = await connectPeer({ wireMode: "strict" });
+    expect(client.dialect).toBe("kind");
+    expect(client.negotiated?.wireMode).toBe("strict");
+  });
+
+  it("paces the poll when the channel already saw its terminal frame", async () => {
+    // A reader that already delivered the terminal frame cannot be waited on:
+    // without the pacing guard this loop spins at round-trip speed.
+    const { peer, client } = await connectPeer({
+      clientOptions: { opPollInitialMs: 100, opPollFactor: 1, opPollMaxMs: 100 },
+    });
+    await acceptOp(client, peer, "slow.task");
+    let polls = 0;
+    peer.onCall = (frame, channel) => {
+      if (frame.method !== "op.status") return;
+      polls += 1;
+      channel.deliver({
+        jsonrpc: "2.0",
+        kind: "reply",
+        id: frame.id,
+        result: {
+          op_id: OP_ID,
+          status: "pending",
+          method: "slow.task",
+          expires_in: 100,
+          cancel_requested: false,
+          attached: true,
+          pending_asks: [],
+          next_seq: 2,
+          input_bytes: 0,
+        },
+      });
+    };
+    const session = client.op(OP_ID);
+    const terminal = session.next();
+    await flush();
+    peer.channel.deliver({
+      jsonrpc: "2.0",
+      kind: "op",
+      op_id: OP_ID,
+      phase: "done",
+      seq: 1,
+      method: "slow.task",
+      result: { ok: true },
+    });
+    await terminal;
+    await expect(session.awaitDone(450)).rejects.toMatchObject({ kind: "deadline" });
+    expect(polls).toBeGreaterThan(0);
+    expect(polls).toBeLessThanOrEqual(8);
+  });
   it("hands two concurrent readers the two frames that arrived together", async () => {
     // Both readers are waiting at once and the two frames land in one tick: a
     // reader that only serialized its *wait* (not its read) would skip the

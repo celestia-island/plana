@@ -89,6 +89,12 @@ function registryFor(client: RpcClient): Map<string, Set<EventSubscription>> {
  * Dropping it leaves the server-side subscription in place (the hub only forgets a
  * topic on `event.unsubscribe` or when the connection ends) — call `unsubscribe`
  * to leave it. */
+/** What one serialized read produced. */
+type ReadResult =
+  | { kind: "event"; event: PushedEvent }
+  | { kind: "lagged"; skipped: number }
+  | { kind: "closed" };
+
 export class EventSubscription implements AsyncIterable<PushedEvent> {
   readonly topic: string;
   /** How many topics the connection held when this subscription was made. */
@@ -120,13 +126,15 @@ export class EventSubscription implements AsyncIterable<PushedEvent> {
     // The whole read is serialized, not just the wait: a reader that queued
     // behind another re-checks the buffer when its turn comes, so a batch that
     // landed in the same tick is not skipped and the order does not invert.
-    const next = await this.#serializedRead();
-    if (this.#dropped > 0) {
-      const skipped = this.#dropped;
-      this.#dropped = 0;
-      throw new EventError("lagged", "the local event buffer dropped " + skipped + " events", skipped);
+    const result = await this.#serializedRead();
+    if (result.kind === "lagged") {
+      throw new EventError(
+        "lagged",
+        "the local event buffer dropped " + result.skipped + " events",
+        result.skipped,
+      );
     }
-    if (next !== null) return next;
+    if (result.kind === "event") return result.event;
     throw new EventError("closed", "the event subscription is closed");
   }
 
@@ -175,18 +183,22 @@ export class EventSubscription implements AsyncIterable<PushedEvent> {
     waiter?.(null);
   }
 
-  #awaitEvent(): Promise<PushedEvent | null> {
-    return this.#awaitEventOnce();
-  }
-
   /** Serialize whole reads, like the op reader: a reader that queued behind
    * another must re-check the buffer when its turn comes. */
-  #serializedRead(): Promise<PushedEvent | null> {
-    const chained = this.#readChain.then(() => {
+  #serializedRead(): Promise<ReadResult> {
+    const chained = this.#readChain.then(async () => {
+      // The lag report must not eat a surviving event: decide before the shift.
+      if (this.#dropped > 0) {
+        const skipped = this.#dropped;
+        this.#dropped = 0;
+        return { kind: "lagged", skipped } as ReadResult;
+      }
       const queued = this.#queue.shift();
-      if (queued !== undefined) return queued;
-      if (this.#closed) return null;
-      return this.#awaitEventOnce();
+      if (queued !== undefined) return { kind: "event", event: queued } as ReadResult;
+      if (this.#closed) return { kind: "closed" } as ReadResult;
+      return this.#awaitEventOnce().then((event) =>
+        event === null ? ({ kind: "closed" } as ReadResult) : ({ kind: "event", event } as ReadResult),
+      );
     });
     this.#readChain = chained.then(
       () => undefined,

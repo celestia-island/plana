@@ -372,6 +372,14 @@ export class OpReader {
   #waiter: ((frame: WireOpFrame | null) => void) | null = null;
   /** Serializes readers: one `next()` in flight at a time. */
   #readChain: Promise<void> = Promise.resolve();
+  /** Reads currently queued or waiting on this channel. */
+  #reading = 0;
+
+  /** True while somebody is already reading: a second waiter would queue behind
+   * them, and an abandoned one would swallow a frame. */
+  get busy(): boolean {
+    return this.#reading > 0;
+  }
 
   constructor(private readonly capacity = 256) {}
 
@@ -419,12 +427,15 @@ export class OpReader {
     // The whole read is serialized, not just the wait: a reader that queued
     // behind another must re-check the buffer when its turn comes, or a batch
     // that landed in the same tick is skipped and the order inverts.
+    this.#reading += 1;
     const chained = this.#readChain.then(() => this.#nextOnce(timeoutMs));
     this.#readChain = chained.then(
       () => undefined,
       () => undefined,
     );
-    return chained;
+    return chained.finally(() => {
+      this.#reading -= 1;
+    });
   }
 
   async #nextOnce(timeoutMs?: number): Promise<OpEvent | null> {
@@ -679,14 +690,14 @@ export class OpSession {
       if (!firstPass && this.#channelUsable && !this.#reader.done) {
         try {
           const wait = Math.min(remaining, delay);
-          // Race the read against its own timer: a caller already parked in
-          // `next()` holds the read chain, and waiting behind it would block
-          // this deadline indefinitely. The abandoned read still consumes one
-          // frame when it lands (at-most-once, status is authoritative).
-          const event = await Promise.race([
-            this.#reader.next(wait),
-            sleepFor(wait).then(() => null),
-          ]);
+          // A read already in flight owns the channel: queueing behind it would
+          // block this deadline, and racing it would leave an abandoned read
+          // that swallows a frame (an `ask` lost that way strands the worker).
+          // So when someone else is reading, this round only polls the
+          // authoritative status.
+          const event = this.#reader.busy
+            ? null
+            : await Promise.race([this.#reader.next(wait), sleepFor(wait).then(() => null)]);
           if (event !== null && isTerminal(event)) return (await this.status()).outcome;
         } catch (error) {
           // The channel cannot answer (a gap, a dropped frame, a terminal frame

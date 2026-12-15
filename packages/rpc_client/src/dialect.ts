@@ -64,10 +64,10 @@ export type Dialect = "kind" | "legacy";
  */
 export type ClientFeature = "kind" | "op" | "event-fanout" | "client-events" | "reverse-call";
 
-/** Every feature the handshake can carry, in the order `names` renders them. */
 /** Every wire mode the handshake can report. */
 export const ALL_WIRE_MODES = ["legacy", "dual", "strict"] as const;
 
+/** Every feature the handshake can carry, in the order `names` renders them. */
 export const ALL_FEATURES: readonly ClientFeature[] = [
   "kind",
   "op",
@@ -173,7 +173,7 @@ export interface NegotiateAnswer {
   readonly wire_mode: WireMode;
 }
 
-const WIRE_MODES: ReadonlySet<string> = new Set(["legacy", "dual", "strict"]);
+const WIRE_MODES: ReadonlySet<string> = new Set<string>(ALL_WIRE_MODES);
 
 /**
  * The dialect a settled connection speaks.
