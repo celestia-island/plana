@@ -562,13 +562,17 @@ describe("the op channel", () => {
   });
 
   it("keeps reading the channel after an awaitDone times out", async () => {
-    // An awaitDone that gives up must not leave a read behind: an abandoned
-    // read holds the chain and swallows the next frame (an `ask` lost that way
-    // strands the worker).
-    const { peer, client } = await connectPeer({ clientOptions: { opPollInitialMs: 25 } });
+    // The pump is parked while awaitDone runs, so the channel is owned: awaitDone
+    // must not read it (a lost race would swallow a frame), must still pace
+    // itself, and the parked reader must get the very next frame.
+    const { peer, client } = await connectPeer({
+      clientOptions: { opPollInitialMs: 100, opPollFactor: 1, opPollMaxMs: 100 },
+    });
     await acceptOp(client, peer, "slow.task");
+    let polls = 0;
     peer.onCall = (frame, channel) => {
       if (frame.method !== "op.status") return;
+      polls += 1;
       channel.deliver({
         jsonrpc: "2.0",
         kind: "reply",
@@ -581,29 +585,42 @@ describe("the op channel", () => {
           cancel_requested: false,
           attached: true,
           pending_asks: [],
-          next_seq: 1,
+          next_seq: 2,
           input_bytes: 0,
         },
       });
     };
     const session = client.op(OP_ID);
-    await expect(session.awaitDone(200)).rejects.toMatchObject({ kind: "deadline" });
+    const parked = session.next();
+    await flush();
+    await expect(session.awaitDone(300)).rejects.toMatchObject({ kind: "deadline" });
+    // 100ms cadence over 300ms: the busy branch must sleep, not spin.
+    expect(polls).toBeLessThanOrEqual(8);
 
-    // The pump must still see every frame that follows.
-    for (let seq = 1; seq <= 3; seq += 1) {
-      const pending = session.next();
-      await flush();
-      peer.channel.deliver({
-        jsonrpc: "2.0",
-        kind: "op",
-        op_id: OP_ID,
-        phase: "progress",
-        seq,
-        method: "slow.task",
-        params: { step: seq },
-      });
-      await expect(pending).resolves.toMatchObject({ phase: "progress", seq });
-    }
+    // Two frames, two reads: an abandoned read left behind by awaitDone would
+    // swallow one of them (and an `ask` lost that way strands the worker).
+    const after = session.next();
+    await flush();
+    peer.channel.deliver({
+      jsonrpc: "2.0",
+      kind: "op",
+      op_id: OP_ID,
+      phase: "progress",
+      seq: 1,
+      method: "slow.task",
+      params: { step: 1 },
+    });
+    peer.channel.deliver({
+      jsonrpc: "2.0",
+      kind: "op",
+      op_id: OP_ID,
+      phase: "progress",
+      seq: 2,
+      method: "slow.task",
+      params: { step: 2 },
+    });
+    await expect(parked).resolves.toMatchObject({ phase: "progress", seq: 1 });
+    await expect(after).resolves.toMatchObject({ phase: "progress", seq: 2 });
   });
 
   it("reports a lagged buffer without eating the surviving event", async () => {

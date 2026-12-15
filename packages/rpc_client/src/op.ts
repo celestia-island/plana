@@ -687,17 +687,25 @@ export class OpSession {
     for (;;) {
       const remaining = end - Date.now();
       if (remaining <= 0) throw atDeadline();
-      if (!firstPass && this.#channelUsable && !this.#reader.done) {
+      // One predicate, one place: whether this round actually waited on the
+      // channel. Three separate guards (legacy / reader done / reader busy)
+      // kept letting a fourth case through, each time as an RTT-speed
+      // `op.status` storm.
+      let waited = false;
+      const canWait =
+        !firstPass && this.#channelUsable && !this.#reader.done && !this.#reader.busy;
+      if (canWait) {
         try {
           const wait = Math.min(remaining, delay);
-          // A read already in flight owns the channel: queueing behind it would
-          // block this deadline, and racing it would leave an abandoned read
-          // that swallows a frame (an `ask` lost that way strands the worker).
-          // So when someone else is reading, this round only polls the
-          // authoritative status.
-          const event = this.#reader.busy
-            ? null
-            : await Promise.race([this.#reader.next(wait), sleepFor(wait).then(() => null)]);
+          // Racing is safe here: `canWait` proved nobody else owns the channel,
+          // so a lost race cannot strand another reader's frame. A read already
+          // in flight would swallow one (an `ask` lost that way strands the
+          // worker), which is why `busy` skips the channel entirely.
+          waited = true;
+          const event = await Promise.race([
+            this.#reader.next(wait),
+            sleepFor(wait).then(() => null),
+          ]);
           if (event !== null && isTerminal(event)) return (await this.status()).outcome;
         } catch (error) {
           // The channel cannot answer (a gap, a dropped frame, a terminal frame
@@ -718,13 +726,9 @@ export class OpSession {
           throw error instanceof OpError ? error : OpError.fromRpc(error);
         }
       }
-      // Pacing: when the channel can be waited on, the wait above *is* the
-      // sleep. When it cannot (a legacy connection, or a reader that already
-      // saw its terminal frame) the loop would otherwise spin at round-trip
-      // speed: one legacy awaitDone measured 38k `ops.result` calls in 400ms.
-      // The authoritative read stays the source of truth; only the cadence
-      // changes.
-      if (!this.#channelUsable || this.#reader.done) {
+      // Pacing: a wait on the channel *is* this round's sleep. Any round that
+      // did not wait must sleep here, whatever the reason it could not.
+      if (!waited) {
         const pause = Math.min(delay, Math.max(0, end - Date.now()));
         if (pause > 0) await sleepFor(pause);
       }

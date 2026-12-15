@@ -89,11 +89,6 @@ function registryFor(client: RpcClient): Map<string, Set<EventSubscription>> {
  * Dropping it leaves the server-side subscription in place (the hub only forgets a
  * topic on `event.unsubscribe` or when the connection ends) — call `unsubscribe`
  * to leave it. */
-/** What one serialized read produced. */
-type ReadResult =
-  | { kind: "event"; event: PushedEvent }
-  | { kind: "lagged"; skipped: number }
-  | { kind: "closed" };
 
 export class EventSubscription implements AsyncIterable<PushedEvent> {
   readonly topic: string;
@@ -226,6 +221,12 @@ export class EventSubscription implements AsyncIterable<PushedEvent> {
  * `data.detail` would (`client_not_declared` / `server_disabled`) without a round
  * trip, and keeps a legacy connection from sending a frame no peer will read.
  */
+/** What one serialized read produced. */
+type ReadResult =
+  | { kind: "event"; event: PushedEvent }
+  | { kind: "lagged"; skipped: number }
+  | { kind: "closed" };
+
 function requireFanout(client: RpcClient, method: string): void {
   const negotiated = client.negotiated;
   if (negotiated !== null && supports(negotiated, "event-fanout")) return;

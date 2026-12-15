@@ -51,7 +51,7 @@ export const PROTOCOL_VERSION = 1;
 const _protocolVersionIsOne: 1 = PROTOCOL_VERSION;
 
 /** The dialect the *server* is configured for. */
-export type WireMode = "legacy" | "dual" | "strict";
+export type WireMode = (typeof ALL_WIRE_MODES)[number];
 
 /** The frame dialect one connection speaks. */
 export type Dialect = "kind" | "legacy";
