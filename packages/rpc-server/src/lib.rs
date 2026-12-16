@@ -147,12 +147,16 @@ pub mod protocol {
     pub use plana::jsonrpc::{error_codes, JsonRpcError};
 }
 
-/// Every re-exported type that has a public signature is driven THROUGH that
-/// signature, so the compiler proves it is the same Rust type the crate was
-/// built against rather than a look-alike that serialises identically.
-/// `DeferredOpSettledParams` has no public signature (it is built inside
+/// Every re-exported type is proven to be the SAME Rust type this crate was
+/// built against, not a look-alike that serialises identically. Where a public
+/// signature takes or returns the type, it is driven through that signature.
+/// `DeferredOpSettledParams` has no such signature (it is built inside
 /// `apply_settlement` and serialised into the `ops.settled` notice), so it is
-/// named only — that limit is deliberate and stated here.
+/// pinned by CONSTRUCTION instead: the literal is typed by the re-export and
+/// then assigned to plana's own type, which a look-alike cannot satisfy.
+///
+/// Do not simplify any of these to a bare `let _: Option<T> = None;` — that
+/// compiles for ANY `T`, so it asserts nothing and passes against a twin.
 #[test]
 fn protocol_re_exports_are_the_handler_types() {
     // The error flows out of a handler: the signature types it, so a twin
