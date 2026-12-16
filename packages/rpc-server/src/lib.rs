@@ -129,6 +129,10 @@ pub mod protocol {
 
     /// The authoritative op methods of the service profile.
     pub use crate::wire::{OP_ATTACH_METHOD, OP_CANCEL_METHOD, OP_DETACH_METHOD, OP_STATUS_METHOD};
+    pub use plana::jsonrpc::deferred::{
+        DeferredOpCreated, DeferredOpOutcome, DeferredOpRef, DeferredOpSettledParams,
+        DeferredOpStatus, OpsCancelResult,
+    };
     /// Deferred-operation methods served by this crate, re-exported so a
     /// client-side consumer can name them without depending on the wire
     /// crate directly.
@@ -136,4 +140,55 @@ pub mod protocol {
         DEFAULT_CLIENT_TTL_SECS, MAX_CLIENT_TTL_SECS, MIN_CLIENT_TTL_SECS, OPS_CANCEL_METHOD,
         OPS_RESULT_METHOD, OPS_SETTLED_METHOD,
     };
+    /// The wire types the methods above take and return, and the error type
+    /// every handler answers with — re-exported so a consumer names the SAME
+    /// Rust type this crate was built against instead of deserialising across
+    /// a second copy of the wire crate (entelecheia's `bridge<T>` ask).
+    pub use plana::jsonrpc::{error_codes, JsonRpcError};
+}
+
+/// Every re-exported type is proven to be the SAME Rust type this crate was
+/// built against, not a look-alike that serialises identically. Where a public
+/// signature takes or returns the type, it is driven through that signature.
+/// `DeferredOpSettledParams` has no such signature (it is built inside
+/// `apply_settlement` and serialised into the `ops.settled` notice), so it is
+/// pinned by CONSTRUCTION instead: the literal is typed by the re-export and
+/// then assigned to plana's own type, which a look-alike cannot satisfy.
+///
+/// Do not simplify any of these to a bare `let _: Option<T> = None;` — that
+/// compiles for ANY `T`, so it asserts nothing and passes against a twin.
+#[test]
+fn protocol_re_exports_are_the_handler_types() {
+    // The error flows out of a handler: the signature types it, so a twin
+    // would fail to compile at `Err(error)`.
+    let handler: ServerHandlerFn = std::sync::Arc::new(|_ctx| {
+        Box::pin(async {
+            let error: protocol::JsonRpcError =
+                protocol::JsonRpcError::new(protocol::error_codes::INTERNAL_ERROR, "probe");
+            Err(error)
+        })
+    });
+    let _: &ServerHandlerFn = &handler;
+
+    // The deferred types flow through the registry's own signatures.
+    let ops = DeferredOps::new(DeferredOpsConfig::default());
+    let (created, handle): (protocol::DeferredOpCreated, _) = ops
+        .begin("pin.probe", OutboundHandle::closed())
+        .expect("begin");
+    let op: protocol::DeferredOpRef = created.op_id.clone();
+    // The handle's own accessor returns the same reference type.
+    let _: &protocol::DeferredOpRef = handle.op_ref();
+    let outcome: protocol::DeferredOpOutcome = ops.status(&op).expect("status");
+    // `status` is a field of the outcome, so a twin would not typecheck here.
+    let _: protocol::DeferredOpStatus = outcome.status;
+    let _: Result<protocol::OpsCancelResult, _> = ops.cancel(&op);
+
+    // No public signature takes or returns it, so prove it by construction:
+    // the literal is typed by the re-export, then assigned to plana's own type
+    // — a look-alike fails on both the field shapes and the type itself.
+    let notice = protocol::DeferredOpSettledParams {
+        op_id: protocol::DeferredOpRef::new_random(),
+        status: protocol::DeferredOpStatus::Pending,
+    };
+    let _: plana::jsonrpc::deferred::DeferredOpSettledParams = notice;
 }
