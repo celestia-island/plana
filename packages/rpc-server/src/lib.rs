@@ -147,32 +147,38 @@ pub mod protocol {
     pub use plana::jsonrpc::{error_codes, JsonRpcError};
 }
 
-/// Every type the re-export names must be the SAME Rust type this crate's own
-/// API takes, not a second copy that happens to serialise identically — the
-/// proof is that the type flows into the real method, which is typed against
-/// the wire crate this crate was built against. entelecheia carried a
-/// `bridge<T>` deserialisation for exactly this gap; this is what lets it go.
+/// Every re-exported type that has a public signature is driven THROUGH that
+/// signature, so the compiler proves it is the same Rust type the crate was
+/// built against rather than a look-alike that serialises identically.
+/// `DeferredOpSettledParams` has no public signature (it is built inside
+/// `apply_settlement` and serialised into the `ops.settled` notice), so it is
+/// named only — that limit is deliberate and stated here.
 #[test]
 fn protocol_re_exports_are_the_handler_types() {
-    fn assert_same_error(_: &ServerHandlerFn) {}
+    // The error flows out of a handler: the signature types it, so a twin
+    // would fail to compile at `Err(error)`.
     let handler: ServerHandlerFn = std::sync::Arc::new(|_ctx| {
         Box::pin(async {
-            // The re-exported error IS the handler's error type.
             let error: protocol::JsonRpcError =
-                protocol::JsonRpcError::new(protocol::error_codes::INTERNAL_ERROR, "x");
+                protocol::JsonRpcError::new(protocol::error_codes::INTERNAL_ERROR, "probe");
             Err(error)
         })
     });
-    assert_same_error(&handler);
+    let _: &ServerHandlerFn = &handler;
 
-    // The deferred types flow into the real registry: `status` and `cancel` are
-    // typed against plana's DeferredOpRef, so a second copy would not compile.
+    // The deferred types flow through the registry's own signatures.
     let ops = DeferredOps::new(DeferredOpsConfig::default());
-    let op: protocol::DeferredOpRef = protocol::DeferredOpRef::new_random();
-    // Not registered yet, so the lookup answers an error — the CALL is the proof.
-    let _: Result<protocol::DeferredOpOutcome, _> = ops.status(&op);
+    let (created, handle): (protocol::DeferredOpCreated, _) = ops
+        .begin("pin.probe", OutboundHandle::closed())
+        .expect("begin");
+    let op: protocol::DeferredOpRef = created.op_id.clone();
+    // The handle's own accessor returns the same reference type.
+    let _: &protocol::DeferredOpRef = handle.op_ref();
+    let outcome: protocol::DeferredOpOutcome = ops.status(&op).expect("status");
+    // `status` is a field of the outcome, so a twin would not typecheck here.
+    let _: protocol::DeferredOpStatus = outcome.status;
     let _: Result<protocol::OpsCancelResult, _> = ops.cancel(&op);
-    let _: Option<protocol::DeferredOpStatus> = None;
-    let _: Option<protocol::DeferredOpCreated> = None;
+
+    // No public signature takes or returns it: named only, by design.
     let _: Option<protocol::DeferredOpSettledParams> = None;
 }
