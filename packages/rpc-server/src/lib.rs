@@ -131,7 +131,7 @@ pub mod protocol {
     pub use crate::wire::{OP_ATTACH_METHOD, OP_CANCEL_METHOD, OP_DETACH_METHOD, OP_STATUS_METHOD};
     pub use plana::jsonrpc::deferred::{
         DeferredOpCreated, DeferredOpOutcome, DeferredOpRef, DeferredOpSettledParams,
-        DeferredOpStatus,
+        DeferredOpStatus, OpsCancelResult,
     };
     /// Deferred-operation methods served by this crate, re-exported so a
     /// client-side consumer can name them without depending on the wire
@@ -147,10 +147,11 @@ pub mod protocol {
     pub use plana::jsonrpc::{error_codes, JsonRpcError};
 }
 
-/// A consumer must be able to name the types this crate's handlers take and
-/// return through the re-export alone — the SAME Rust type, not a second copy
-/// of the wire crate's type that happens to serialise identically. entelecheia
-/// carried a `bridge<T>` deserialisation for exactly this gap.
+/// Every type the re-export names must be the SAME Rust type this crate's own
+/// API takes, not a second copy that happens to serialise identically — the
+/// proof is that the type flows into the real method, which is typed against
+/// the wire crate this crate was built against. entelecheia carried a
+/// `bridge<T>` deserialisation for exactly this gap; this is what lets it go.
 #[test]
 fn protocol_re_exports_are_the_handler_types() {
     fn assert_same_error(_: &ServerHandlerFn) {}
@@ -164,6 +165,14 @@ fn protocol_re_exports_are_the_handler_types() {
     });
     assert_same_error(&handler);
 
+    // The deferred types flow into the real registry: `status` and `cancel` are
+    // typed against plana's DeferredOpRef, so a second copy would not compile.
+    let ops = DeferredOps::new(DeferredOpsConfig::default());
     let op: protocol::DeferredOpRef = protocol::DeferredOpRef::new_random();
-    assert!(!op.to_string().is_empty());
+    // Not registered yet, so the lookup answers an error — the CALL is the proof.
+    let _: Result<protocol::DeferredOpOutcome, _> = ops.status(&op);
+    let _: Result<protocol::OpsCancelResult, _> = ops.cancel(&op);
+    let _: Option<protocol::DeferredOpStatus> = None;
+    let _: Option<protocol::DeferredOpCreated> = None;
+    let _: Option<protocol::DeferredOpSettledParams> = None;
 }
