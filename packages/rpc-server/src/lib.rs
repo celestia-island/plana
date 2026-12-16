@@ -179,6 +179,12 @@ fn protocol_re_exports_are_the_handler_types() {
     let _: protocol::DeferredOpStatus = outcome.status;
     let _: Result<protocol::OpsCancelResult, _> = ops.cancel(&op);
 
-    // No public signature takes or returns it: named only, by design.
-    let _: Option<protocol::DeferredOpSettledParams> = None;
+    // No public signature takes or returns it, so prove it by construction:
+    // the literal is typed by the re-export, then assigned to plana's own type
+    // — a look-alike fails on both the field shapes and the type itself.
+    let notice = protocol::DeferredOpSettledParams {
+        op_id: protocol::DeferredOpRef::new_random(),
+        status: protocol::DeferredOpStatus::Pending,
+    };
+    let _: plana::jsonrpc::deferred::DeferredOpSettledParams = notice;
 }
