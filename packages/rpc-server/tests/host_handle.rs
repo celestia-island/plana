@@ -125,7 +125,7 @@ async fn a_full_host_lane_drops_counts_and_never_blocks() {
         .push_event("chat.message", json!(1))
         .expect("the one slot");
 
-    // MUT-B2-1 (drop-on-full): `try_send` → `blocking_send` in the host arm
+    // MUT:b2-drop (drop-on-full): `try_send` → `blocking_send` in the host arm
     // of `offer` panics here ("cannot block the current thread from within a
     // runtime") — the lane must never wait for room.
     let reported = tokio::time::timeout(Duration::from_secs(5), async {
@@ -146,8 +146,8 @@ async fn a_full_host_lane_drops_counts_and_never_blocks() {
     assert!(lane.rx.try_recv().is_ok(), "only the first frame was kept");
     assert_idle(&mut lane.rx);
 
-    // MUT-B2-2 (counting): dropping the `PushDropped` bump in `offer` reads
-    // zero here; MUT-B2-4 (constructor): a fresh `WireMetrics::default()`
+    // MUT:b2-count (counting): dropping the `PushDropped` bump in `offer` reads
+    // zero here; MUT:b2-metrics (constructor): a fresh `WireMetrics::default()`
     // inside `bounded` instead of the host's clone reads zero here too.
     let snapshot = lane.metrics.snapshot();
     assert_eq!((snapshot.push_frames, snapshot.push_dropped), (1, 3));
@@ -225,7 +225,7 @@ async fn settle_once(
 #[tokio::test]
 async fn settlement_on_a_host_lane_matches_the_closed_handle_flow() {
     let principal = Principal::anonymous();
-    // MUT-B2-3 (closed()): keeping `closed()`'s receivers alive turns the
+    // MUT:b2-closed (closed()): keeping `closed()`'s receivers alive turns the
     // closed origin into a live one; the unit test
     // `a_closed_handle_reports_drops_instead_of_hanging` goes red there.
     let closed = settle_once(
@@ -394,7 +394,7 @@ async fn a_host_handle_follows_its_wire_mode_and_declared_features() {
         "the legacy shape carries no kind"
     );
 
-    // MUT-B2-5 (wire_mode): `bounded` falling back to `WireMode::Legacy`
+    // MUT:b2-mode (wire_mode): `bounded` falling back to `WireMode::Legacy`
     // strips the kind from this strict frame.
     let mut strict = host(4, WireMode::Strict, Features::empty());
     strict
@@ -406,7 +406,7 @@ async fn a_host_handle_follows_its_wire_mode_and_declared_features() {
         serde_json::to_value(Frame::event("chat.message", Some(json!(1)))).expect("serializes")
     );
 
-    // MUT-B2-6 (caps): `bounded` keeping a fresh `ConnectionCaps::default()`
+    // MUT:b2-caps (caps): `bounded` keeping a fresh `ConnectionCaps::default()`
     // instead of the host's leaves both pushes below in the legacy shape.
     let mut dual = host(4, WireMode::Dual, Features::empty());
     dual.handle
@@ -435,7 +435,7 @@ async fn a_host_handle_follows_its_wire_mode_and_declared_features() {
     assert_eq!(call["kind"], "call");
     assert_eq!(call["id"], call_id);
     assert_eq!(call["method"], "client.pong");
-    // No read loop on a host: the pairing is abandoned, never awaited.
+    // Nothing on a host resolves the pairing (no read loop): abandon it here.
     drop(reply);
     assert_idle(&mut dual.rx);
 }
