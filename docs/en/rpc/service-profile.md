@@ -408,6 +408,14 @@ a saturated push lane.
 - **Push is at most once.** `op.status` is the authoritative read; a client
   that needs the outcome must be able to fall back to it, and a local buffer
   that lagged is reported rather than papered over.
+- **Hosting the registry without the framework.** A service that keeps its
+  own WebSocket loop can still embed the op registry: `OutboundHandle::bounded`
+  hands it a push lane over a bounded channel the host drains, with the
+  server's own lane semantics — `try_send`, drop and count on a full lane
+  (`push_dropped`), never a wait — because it is the same code path. The host
+  then proves ownership the way the built-ins do (registry lookup before
+  `attach`, `DeferredOps::rebind` before the channel moves) and routes `op.*`
+  from its own method map.
 
 Both the legacy collection pair and the op surface are served by the
 framework itself (`plana-rpc-server`'s built-in method map §4) and are

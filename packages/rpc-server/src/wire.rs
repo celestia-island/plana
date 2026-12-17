@@ -198,7 +198,12 @@ impl ConnectionCaps {
         self.features().contains(feature)
     }
 
-    pub(crate) fn merge(&self, features: Features) {
+    /// Declare `features` on this connection, additively: a later
+    /// handshake widens the set and never silently loses a feature. The
+    /// server's read loop calls this on `rpc.negotiate`; a host that built its
+    /// handle with [`crate::OutboundHandle::bounded`] calls it from its own
+    /// handshake, on the caps it handed over.
+    pub fn merge(&self, features: Features) {
         self.0.fetch_or(features.bits(), Ordering::Relaxed);
     }
 }
