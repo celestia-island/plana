@@ -55,6 +55,36 @@ pub(crate) enum Wire {
 #[derive(Debug)]
 pub struct LaneClosed;
 
+/// Where a handle's push lane drains.
+///
+/// The server's own connections feed one writer task that drains all three
+/// lanes as [`Wire`] values; a host that owns its socket hands plana a bounded
+/// text lane it drains itself ([`OutboundHandle::bounded`]). Both go through
+/// the same `try_send` + count path ([`OutboundHandle::offer`]), so the
+/// overflow semantics cannot drift between them.
+#[derive(Clone)]
+enum PushLane {
+    Server(mpsc::Sender<Wire>),
+    Host(mpsc::Sender<String>),
+}
+
+/// How a bounded lane refused a frame. Both lane shapes answer the same two
+/// ways, so one match serves both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PushRefusal {
+    Full,
+    Closed,
+}
+
+impl<T> From<mpsc::error::TrySendError<T>> for PushRefusal {
+    fn from(error: mpsc::error::TrySendError<T>) -> Self {
+        match error {
+            mpsc::error::TrySendError::Full(_) => Self::Full,
+            mpsc::error::TrySendError::Closed(_) => Self::Closed,
+        }
+    }
+}
+
 /// The outcome a peer delivers for one server-initiated call. Dropping it
 /// before the reply arrives abandons the pairing, so the pending table never
 /// keeps an entry nobody is waiting on.
@@ -164,7 +194,7 @@ fn reply_key(id: &str) -> String {
 pub struct OutboundHandle {
     control: mpsc::UnboundedSender<Wire>,
     reply: mpsc::Sender<Wire>,
-    push: mpsc::Sender<Wire>,
+    push: PushLane,
     caps: ConnectionCaps,
     wire_mode: WireMode,
     metrics: WireMetrics,
@@ -175,17 +205,83 @@ impl OutboundHandle {
     /// A handle whose frames always fail. Used for the HTTP POST fallback
     /// transport, which has no server-initiated direction.
     pub fn closed() -> Self {
-        let (control, _control_rx) = mpsc::unbounded_channel();
-        let (reply, _reply_rx) = mpsc::channel(1);
+        // Every receiver is dropped at once: each lane refuses, which is what
+        // the HTTP POST fallback and `op.detach` rely on.
+        let (control, reply) = undrained_lanes();
         let (push, _push_rx) = mpsc::channel(1);
+        Self::with_lanes(
+            control,
+            reply,
+            PushLane::Server(push),
+            ConnectionCaps::default(),
+            // Never sends; the dialect is irrelevant.
+            WireMode::Legacy,
+            WireMetrics::default(),
+        )
+    }
+
+    /// A handle over a bounded push lane the **host** drains itself.
+    ///
+    /// For a service that embeds the op registry ([`crate::PendingOps`],
+    /// [`crate::DeferredOps`]) behind its own WebSocket loop instead of
+    /// hosting [`RpcServer`]: create a bounded channel, keep the receiver in
+    /// the writer task and hand the sender here. The handle then has exactly
+    /// the server's own push semantics, because it is the same code path —
+    /// frames are offered with `try_send`, a full lane **drops the frame and
+    /// counts it** in `metrics` (`push_dropped`, the counter the server's own
+    /// lane uses) and never waits, and a writer that is gone answers
+    /// [`LaneClosed`].
+    ///
+    /// - `wire_mode` is the dialect the host speaks to its peer; `caps` is
+    ///   the feature set that peer declared. The caps are shared between
+    ///   handle and host, so a handshake that completes after the handle
+    ///   exists still widens it ([`ConnectionCaps::merge`]).
+    /// - `metrics` is the host's own [`WireMetrics`] clone: keep one for a
+    ///   health or metrics endpoint, the way a server mounts
+    ///   [`RpcServer::wire_metrics`].
+    /// - The bound is the host's, and the type enforces it: `mpsc::Sender` is
+    ///   the bounded sender (an unbounded lane is a different type), and a
+    ///   zero capacity panics at the host's own `mpsc::channel(0)` call,
+    ///   before plana sees the lane.
+    /// - The control and reply lanes belong to the server's read loop and are
+    ///   closed here. A server-initiated call can be sent with
+    ///   [`OutboundHandle::call`], but its reply is matched by the read loop,
+    ///   so a host handle never resolves one.
+    pub fn bounded(
+        push: mpsc::Sender<String>,
+        wire_mode: WireMode,
+        caps: ConnectionCaps,
+        metrics: WireMetrics,
+    ) -> Self {
+        let (control, reply) = undrained_lanes();
+        Self::with_lanes(
+            control,
+            reply,
+            PushLane::Host(push),
+            caps,
+            wire_mode,
+            metrics,
+        )
+    }
+
+    /// Assemble a handle over its three lanes. Crate-private: the control and
+    /// reply lanes are the read loop's ([`run`]); a host supplies only the
+    /// push lane.
+    fn with_lanes(
+        control: mpsc::UnboundedSender<Wire>,
+        reply: mpsc::Sender<Wire>,
+        push: PushLane,
+        caps: ConnectionCaps,
+        wire_mode: WireMode,
+        metrics: WireMetrics,
+    ) -> Self {
         Self {
             control,
             reply,
             push,
-            caps: ConnectionCaps::default(),
-            // Never sends; the dialect is irrelevant.
-            wire_mode: WireMode::Legacy,
-            metrics: WireMetrics::default(),
+            caps,
+            wire_mode,
+            metrics,
             replies: PendingReplies::default(),
         }
     }
@@ -292,33 +388,35 @@ impl OutboundHandle {
     }
 
     fn push_text(&self, text: String) -> Result<(), LaneClosed> {
-        match self.push.try_send(Wire::Text(text)) {
-            Ok(()) => {
-                self.metrics.bump(Counter::PushFrame);
-                Ok(())
-            }
-            Err(_) => {
-                self.metrics.bump(Counter::PushDropped);
-                Err(LaneClosed)
-            }
-        }
+        self.offer(text).map_err(|_| LaneClosed)
     }
 
     /// Advisory variant: a saturated lane drops the frame (counted) and still
     /// answers `Ok`; only a closed writer is an error.
     fn push_text_advisory(&self, text: String) -> Result<(), LaneClosed> {
-        match self.push.try_send(Wire::Text(text)) {
-            Ok(()) => {
+        match self.offer(text) {
+            Err(PushRefusal::Full) => Ok(()),
+            other => other.map_err(|_| LaneClosed),
+        }
+    }
+
+    /// Offer one text frame to the push lane without waiting — the one
+    /// overflow path both lane shapes share. `Ok` is enqueued; a full lane
+    /// drops the frame and counts it; a writer that is gone is an error.
+    /// Every enqueue lands in `push_frames`, every drop in `push_dropped`.
+    fn offer(&self, text: String) -> Result<(), PushRefusal> {
+        let refused = match &self.push {
+            PushLane::Server(lane) => lane.try_send(Wire::Text(text)).err().map(PushRefusal::from),
+            PushLane::Host(lane) => lane.try_send(text).err().map(PushRefusal::from),
+        };
+        match refused {
+            None => {
                 self.metrics.bump(Counter::PushFrame);
                 Ok(())
             }
-            Err(mpsc::error::TrySendError::Full(_)) => {
+            Some(refusal) => {
                 self.metrics.bump(Counter::PushDropped);
-                Ok(())
-            }
-            Err(mpsc::error::TrySendError::Closed(_)) => {
-                self.metrics.bump(Counter::PushDropped);
-                Err(LaneClosed)
+                Err(refusal)
             }
         }
     }
@@ -358,6 +456,15 @@ impl OutboundHandle {
     pub(crate) fn complete_reply(&self, key: &str, outcome: Result<Value, JsonRpcError>) -> bool {
         self.replies.complete(key, outcome)
     }
+}
+
+/// Control and reply senders whose receivers are already gone: nothing the
+/// server's read loop does with them can succeed, which is the point for a
+/// handle that is closed or drained by a host.
+fn undrained_lanes() -> (mpsc::UnboundedSender<Wire>, mpsc::Sender<Wire>) {
+    let (control, _control_rx) = mpsc::unbounded_channel();
+    let (reply, _reply_rx) = mpsc::channel(1);
+    (control, reply)
 }
 
 /// One frame the server sends in response to a call, in the dialect the
@@ -442,15 +549,14 @@ pub(crate) async fn run(
 
     let metrics = server.wire_metrics();
     let principal = server.principal_for(&conn_auth);
-    let outbound = OutboundHandle {
-        control: control_tx,
-        reply: reply_tx,
-        push: push_tx,
-        caps: ConnectionCaps::default(),
-        wire_mode: server.config.wire_mode,
-        metrics: metrics.clone(),
-        replies: PendingReplies::default(),
-    };
+    let outbound = OutboundHandle::with_lanes(
+        control_tx,
+        reply_tx,
+        PushLane::Server(push_tx),
+        ConnectionCaps::default(),
+        server.config.wire_mode,
+        metrics.clone(),
+    );
     let connection = Connection {
         server: &server,
         auth: &conn_auth,
@@ -1048,15 +1154,14 @@ mod tests {
         let (reply, reply_rx) = mpsc::channel(1);
         let (push, push_rx) = mpsc::channel(1);
         let metrics = WireMetrics::default();
-        let handle = OutboundHandle {
+        let handle = OutboundHandle::with_lanes(
             control,
             reply,
-            push,
+            PushLane::Server(push),
             caps,
-            wire_mode: mode,
-            metrics: metrics.clone(),
-            replies: PendingReplies::default(),
-        };
+            mode,
+            metrics.clone(),
+        );
         (handle, control_rx, reply_rx, push_rx, metrics)
     }
 
