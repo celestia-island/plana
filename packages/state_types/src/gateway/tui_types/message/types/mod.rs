@@ -1642,6 +1642,23 @@ pub enum SyncMessage {
         /// keys), so the field is additively wire-safe both ways.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         extra_sources: Option<Vec<String>>,
+        /// Edge node the primary source was discovered through. Routing and
+        /// provenance metadata only: it never enters the workspace URI or the
+        /// workspace UUID, so existing `noa://`/`git://` identifiers stay
+        /// byte-stable. Carries no secrets and no URLs. Older senders omit it
+        /// (serde defaults to `None`), so the field is additively wire-safe
+        /// both ways.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin_node_id: Option<String>,
+        /// Per-extra origin, one slot per `extra_sources` entry, aligned
+        /// index-for-index. Each slot is independently optional on purpose:
+        /// a mixed git/noa/polemos source list needs no empty-string sentinel
+        /// for the sources that have no origin. Length alignment against
+        /// `extra_sources` is enforced by
+        /// `plana_core::validate_aligned_origin_node_ids` at the consuming
+        /// engine boundary — never silently padded or truncated.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extra_origin_node_ids: Option<Vec<Option<String>>>,
     },
     /// Result of `OpenWorkspace`, carrying the new workspace id on success.
     OpenWorkspaceResponse {
@@ -2969,7 +2986,7 @@ mod tests {
         let Message::Sync(sync) = msg else {
             panic!("expected Sync variant");
         };
-        let SyncMessage::OpenWorkspace { uri, extra_sources } = &*sync else {
+        let SyncMessage::OpenWorkspace { uri, extra_sources, .. } = &*sync else {
             panic!("expected OpenWorkspace variant");
         };
         assert_eq!(uri, "git://https://github.com/org/repo.git");
@@ -2993,6 +3010,146 @@ mod tests {
             ]),
             "extra_sources must survive the bridge path"
         );
+    }
+
+    /// `OpenWorkspace.origin_node_id` / `extra_origin_node_ids` wire-compat:
+    /// every sender that predates the fields omits them, so absence must
+    /// deserialize to `None`, must not grow the keys back on the wire, and a
+    /// fully-stamped payload (primary + aligned per-extra origins, including
+    /// `null` slots for mixed sources) must round-trip through serde.
+    #[test]
+    fn open_workspace_origin_node_ids_wire_compat() {
+        // Legacy shape: absent keys → None, byte-compatible with old senders.
+        let msg: Message = serde_json::from_value(serde_json::json!({
+            "type": "Sync",
+            "data": {
+                "action": "OpenWorkspace",
+                "uri": "git://https://github.com/org/repo.git"
+            }
+        }))
+        .expect("payload without origin fields must deserialize");
+
+        let Message::Sync(sync) = msg else {
+            panic!("expected Sync variant");
+        };
+        let SyncMessage::OpenWorkspace {
+            uri,
+            origin_node_id,
+            extra_origin_node_ids,
+            ..
+        } = &*sync
+        else {
+            panic!("expected OpenWorkspace variant");
+        };
+        assert_eq!(uri, "git://https://github.com/org/repo.git");
+        assert!(
+            origin_node_id.is_none(),
+            "absent primary origin must read as None"
+        );
+        assert!(
+            extra_origin_node_ids.is_none(),
+            "absent per-extra origins must read as None"
+        );
+
+        // The None halves are symmetric on the way OUT: the byte-compat claim
+        // covers serialization too — a legacy open must not grow either key.
+        let legacy_wire = serde_json::to_value(&sync).expect("legacy open must serialize");
+        assert!(
+            legacy_wire.get("origin_node_id").is_none(),
+            "a None primary origin must serialize with NO origin_node_id key"
+        );
+        assert!(
+            legacy_wire.get("extra_origin_node_ids").is_none(),
+            "a None per-extra origin list must serialize with NO key"
+        );
+
+        // Stamped shape: primary origin + mixed per-extra origins (a None slot
+        // marks a source with no origin — no empty-string sentinel) survive a
+        // serde round trip.
+        let stamped: Message = serde_json::from_value(serde_json::json!({
+            "type": "Sync",
+            "data": {
+                "action": "OpenWorkspace",
+                "uri": "noa://remote-a/workspace-1",
+                "origin_node_id": "celestia-042",
+                "extra_sources": [
+                    "git://https://github.com/org/sub.git",
+                    "noa://remote-b/data"
+                ],
+                "extra_origin_node_ids": ["celestia-042", null]
+            }
+        }))
+        .expect("stamped payload must deserialize");
+        let Message::Sync(sync) = stamped else {
+            panic!("expected Sync variant");
+        };
+        let SyncMessage::OpenWorkspace {
+            origin_node_id,
+            extra_origin_node_ids,
+            ..
+        } = &*sync
+        else {
+            panic!("expected OpenWorkspace variant");
+        };
+        assert_eq!(
+            origin_node_id.as_deref(),
+            Some("celestia-042"),
+            "primary origin must survive the round trip"
+        );
+        assert_eq!(
+            extra_origin_node_ids.as_deref().map(<[Option<String>]>::to_vec),
+            Some(vec![Some("celestia-042".to_string()), None]),
+            "per-extra origins must stay aligned and keep the null slot"
+        );
+
+        // And back out: only the non-None slot's inner Some is observable;
+        // serde writes the explicit null, keeping the index alignment on wire.
+        let stamped_wire = serde_json::to_value(&sync).expect("stamped open must serialize");
+        assert_eq!(
+            stamped_wire["origin_node_id"],
+            "celestia-042",
+            "primary origin must serialize on the wire"
+        );
+        assert_eq!(
+            stamped_wire["extra_origin_node_ids"],
+            serde_json::json!(["celestia-042", null]),
+            "per-extra origins must serialize with the explicit null slot"
+        );
+    }
+
+    /// The aligned-origins rule is shared, not per-consumer: a mismatched
+    /// `extra_origin_node_ids` / `extra_sources` length must fail at the
+    /// consuming engine boundary through
+    /// `plana_core::validate_aligned_origin_node_ids`, never silently padded
+    /// or truncated.
+    #[test]
+    fn open_workspace_aligned_origins_reject_length_mismatch() {
+        let sources = vec![
+            "git://https://github.com/org/sub.git".to_string(),
+            "noa://remote-b/data".to_string(),
+        ];
+
+        // Aligned shapes pass.
+        assert!(plana_core::validate_aligned_origin_node_ids(
+            Some(&sources),
+            Some(&[Some("celestia-042".to_string()), None]),
+        )
+        .is_ok());
+        assert!(plana_core::validate_aligned_origin_node_ids(Some(&sources), None).is_ok());
+
+        // Every mismatch shape fails.
+        assert!(plana_core::validate_aligned_origin_node_ids(Some(&sources), Some(&[])).is_err());
+        assert!(plana_core::validate_aligned_origin_node_ids(
+            Some(&sources),
+            Some(&[None]),
+        )
+        .is_err());
+        assert!(plana_core::validate_aligned_origin_node_ids(
+            Some(&sources),
+            Some(&[None, None, None]),
+        )
+        .is_err());
+        assert!(plana_core::validate_aligned_origin_node_ids(None, Some(&[None])).is_err());
     }
 
     /// `AgentReport.provenance` is an additive provenance struct: every
