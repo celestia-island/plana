@@ -6,7 +6,7 @@
 //!
 //! The full enum remains in [`super::SyncMessage`]; nothing here changes
 //! the public API. This is the first step toward eventual full
-//! decomposition of the 150-variant enum into separate types.
+//! decomposition of the enum into separate types.
 
 /// String constants for connection / handshake variants.
 ///

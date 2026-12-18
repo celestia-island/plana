@@ -655,7 +655,7 @@ pub struct ActorClaims {
 /// declared centrally in `plana::jsonrpc::pending`: `SyncReq` waits for the
 /// paired reply, `AsyncReq` gets its reply later through the pending-request
 /// registry, and `OneWay` is fire-and-forget.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, strum::VariantNames)]
 #[serde(tag = "action")]
 pub enum SyncMessage {
     // ═══ Protocol / Connection ═══
@@ -1077,8 +1077,8 @@ pub enum SyncMessage {
         /// TTL in ms (= planned_ms + 30s live wait margin); stale plans are dropped.
         ttl_ms: u64,
     },
-    /// Semantics TBC — see no caller in this worktree; the variant is absent from
-    /// the Sync method table in packages/plana/src/jsonrpc/pending.rs.
+    /// Server -> client one-way carry of the trailing `tail` text for
+    /// `agent_id`, distinct from the incremental `AgentStreamingChunk` deltas.
     StreamingTail {
         agent_id: String,
         tail: String,
@@ -1123,8 +1123,9 @@ pub enum SyncMessage {
         answered_by: AskAnswerSource,
         timestamp: String,
     },
-    /// Semantics TBC — see no caller in this worktree; the variant is absent from
-    /// the Sync method table in packages/plana/src/jsonrpc/pending.rs.
+    /// Server -> client push of the auto-mode state (`enabled`, optional
+    /// `timeout_secs`) — the same payload as
+    /// `SystemNotification::AutoModeChanged`.
     AutoModeUpdate {
         enabled: bool,
         timeout_secs: Option<u64>,
@@ -1377,14 +1378,14 @@ pub enum SyncMessage {
         op_log: Vec<CosmosOperationLogEntry>,
     },
     // ═══ Agent Lifecycle (continued) ═══
-    /// Semantics TBC — see no caller in this worktree; the variant is absent from
-    /// the Sync method table in packages/plana/src/jsonrpc/pending.rs.
+    /// Client -> server request asking `agent_id` to run again, carrying the
+    /// `attempt` counter the server uses to bound retries.
     RetryAgentRequest {
         agent_id: String,
         attempt: u32,
     },
-    /// Semantics TBC — see no caller in this worktree; the payload-free variant is
-    /// absent from the Sync method table in packages/plana/src/jsonrpc/pending.rs.
+    /// Client -> server, payload-free: asks the server to undo the last agent
+    /// turn of the session.
     UndoRequest,
     // ═══ Config Filesystem ═══
     /// Blocking request for the provider configuration read from disk; answered by
@@ -1813,8 +1814,8 @@ pub enum SyncMessage {
         workspace_id: Uuid,
         error: Option<String>,
     },
-    /// Semantics TBC — see no caller in this worktree; the variant is absent from
-    /// the Sync method table in packages/plana/src/jsonrpc/pending.rs.
+    /// Client -> server: reports the client's current directory `path`,
+    /// optionally scoped by `device_id` / `device_type`.
     SetClientCwd {
         path: String,
         #[serde(default)]
@@ -1848,8 +1849,8 @@ pub enum SyncMessage {
         #[serde(default)]
         exclude_patterns: Vec<String>,
     },
-    /// Semantics TBC — see no caller in this worktree; the variant is absent from
-    /// the Sync method table in packages/plana/src/jsonrpc/pending.rs.
+    /// Server -> client push announcing that `workspace_id` is ready, naming
+    /// the `container_id` backing it.
     WorkspaceReady {
         workspace_id: Uuid,
         container_id: Option<String>,
@@ -1950,8 +1951,9 @@ pub enum SyncMessage {
         workspaces: Vec<WorkspaceNode>,
     },
     // ═══ System / UI Control ═══
-    /// Semantics TBC — see no caller in this worktree; the variant is absent from
-    /// the Sync method table in packages/plana/src/jsonrpc/pending.rs.
+    /// Server -> client push recording a badge moving from
+    /// `previous_llm_session_id` / `previous_container_id` to the current pair,
+    /// correlated by `transition_uuid`.
     BadgeTransition {
         previous_llm_session_id: String,
         current_llm_session_id: String,
@@ -3185,5 +3187,273 @@ mod swarm_cursor_tests {
         assert_eq!(animation_id, "018f0000-0000-7000-8000-000000000001");
         assert_eq!(stage, "panel-overview");
         assert_eq!(*cursors, 3_u8);
+    }
+}
+
+#[cfg(test)]
+mod sync_method_table_tests {
+    use super::SyncMessage;
+
+    // ══════════════════════════════════════════════════════════════
+    // Sync method-table completeness
+    // ══════════════════════════════════════════════════════════════
+    //
+    // `plana::jsonrpc::Method`'s `Sync` namespace is the authority downstream
+    // consumers read a wire name's delivery kind from: scepter derives its
+    // manifest's `kind` column from `Method::kind()`, mapping `OneWay` to
+    // `Event` and every other kind to `Call`. The bridge serializes every
+    // `SyncMessage` variant to the wire method `Sync.<VariantName>`, so a
+    // variant with no table entry cannot be `parse::<Method>()`-ed and falls
+    // back to `call` — which is how fourteen server -> client pushes used to
+    // report themselves as calls downstream.
+    //
+    // These tests are the long-term guard for that mapping. They live here,
+    // not in `plana`, because the dependency only runs one way: this crate
+    // depends on `plana`, so `plana` cannot name `SyncMessage` to check
+    // itself. `strum::VariantNames` turns the variant list into data so the
+    // comparison is mechanical in both directions.
+
+    /// Table entries whose wire name deliberately has no `SyncMessage`
+    /// variant, each with the reason. A name added here without a reason fails
+    /// `documented_exceptions_stay_absent_from_the_enum`.
+    const TABLE_ONLY_EXCEPTIONS: &[(&str, &str)] = &[
+        (
+            "Pong",
+            "Reply half of `Ping`, a frame the bridge documents as having no payload type here, so there is no body for a typed variant to hold.",
+        ),
+        (
+            "FullSnapshot",
+            "Reply half of `RequestFullSnapshot`, whose own doc comment states the gap: answered by the `FullSnapshot` method, which has no variant in this enum.",
+        ),
+        (
+            "AskHumanReplyResponse",
+            "Async reply of `AskHumanReply`, which its doc comment names as a method rather than a variant; the consultation answer rides `AskHumanReply` alone.",
+        ),
+        (
+            "FileWrite",
+            "Office file-manager write family, served by scepter's raw-method arms with an untyped `Value` payload (see the note on that block in plana's table), so no typed envelope variant exists.",
+        ),
+        (
+            "FileMkdir",
+            "Office file-manager write family — see `FileWrite`.",
+        ),
+        (
+            "FileDelete",
+            "Office file-manager write family — see `FileWrite`.",
+        ),
+        (
+            "FileRename",
+            "Office file-manager write family — see `FileWrite`.",
+        ),
+        (
+            "RequestFileBytes",
+            "Office file-manager read family — see `FileWrite`.",
+        ),
+        (
+            "RequestModelList",
+            "Model server control surface, answered through scepter's raw-method arms with an untyped `Value` payload.",
+        ),
+        (
+            "RequestModelServerAction",
+            "Model server control surface — see `RequestModelList`.",
+        ),
+        (
+            "StatePatch",
+            "State-tree push emitted by shittim-chest's bridge (`plana::sync::METHOD_STATE_PATCH`), not by the agent runtime, so it has no arm here; its wire-format lock lives in plana/packages/sync/tests/wire_compat.rs.",
+        ),
+        (
+            "StateSnapshot",
+            "State-tree push — see `StatePatch` (`METHOD_STATE_SNAPSHOT`).",
+        ),
+        (
+            "ChannelEvent",
+            "Chest channel-bridge push (`METHOD_CHANNEL_EVENT`) wrapping another topic's payload as a topic-plus-payload pair, a shape the typed enum does not model.",
+        ),
+        (
+            "AudioPullProgress",
+            "Chest audio/voice engine progress. The payloads are chest-local container state emitted by `chest-compute`, so they carry no agent-runtime variant; `plana::sync` lists them only as topics.",
+        ),
+        (
+            "AudioStatusChanged",
+            "Chest audio engine push — see `AudioPullProgress`.",
+        ),
+        (
+            "VoiceEngineProgress",
+            "Chest voice engine push — see `AudioPullProgress` (`chest-compute`'s `VOICE_ENGINE_PROGRESS_METHOD`).",
+        ),
+        (
+            "ServerInfo",
+            "Chest edge/platform push served by `chest-app`'s platform and system-info handlers; its payload is the chest node's build identity, not an agent-runtime message.",
+        ),
+        (
+            "GetUserPreferences",
+            "Chest webui preference read, served by the preferences lane that upserts into the state tree instead of carrying a typed envelope variant.",
+        ),
+        (
+            "SyncPreferences",
+            "Chest webui preference write — see `GetUserPreferences`.",
+        ),
+        (
+            "CrossWorkspaceDenied",
+            "Chest proxy push raised when a cross-workspace request is refused; `chest-app` emits it via `Method::SyncCrossWorkspaceDenied.method_name()` rather than a typed variant.",
+        ),
+        (
+            "AgentChunkRange",
+            "Chest streaming backfill answered from `chest-app`'s own chunk ring, so the reply carries chest scroll geometry rather than a runtime message.",
+        ),
+        (
+            "AgentChunkCount",
+            "Chest streaming backfill — see `AgentChunkRange`.",
+        ),
+    ];
+
+    /// Server -> client pushes that reported `call` downstream before the table
+    /// was completed (scepter's KNOWN LIMIT note lists exactly these). Each must
+    /// stay `OneWay`.
+    const MUST_STAY_ONE_WAY: &[&str] = &[
+        "NoaReady",
+        "WorkspaceReady",
+        "PushWorkspaceFilesAck",
+        "IndustrialDiscoveryPush",
+        "MessagesResponse",
+        "ConversationStarted",
+        "AutoModeUpdate",
+        "SubscribeContainerLogsResponse",
+        "UnsubscribeContainerLogsResponse",
+        "SubscribeServerLogsResponse",
+        "UnsubscribeServerLogsResponse",
+        "SearchResponse",
+        "SwitchWorkspaceResponse",
+        "NoaAuthRequest",
+    ];
+
+    fn sync_variants() -> std::collections::BTreeSet<&'static str> {
+        <SyncMessage as strum::VariantNames>::VARIANTS
+            .iter()
+            .copied()
+            .collect()
+    }
+
+    fn parse_sync_method(name: &str) -> Option<plana::jsonrpc::Method> {
+        format!("Sync.{name}")
+            .parse::<plana::jsonrpc::Method>()
+            .ok()
+    }
+
+    #[test]
+    fn every_sync_message_variant_has_a_wire_method() {
+        // Direction A: the bridge emits `Sync.<VariantName>` for every
+        // variant, so each must parse back to exactly that name. A variant
+        // added without a table entry fails here, by name.
+        let mut missing = Vec::new();
+        for variant in <SyncMessage as strum::VariantNames>::VARIANTS {
+            match parse_sync_method(variant) {
+                Some(method) => assert_eq!(
+                    method.method_name(),
+                    format!("Sync.{variant}"),
+                    "{variant} parsed to a different wire name"
+                ),
+                None => missing.push(*variant),
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "SyncMessage variants with no entry in plana's Sync method table, so a downstream parse::<Method>() on their wire name fails: {missing:?}"
+        );
+    }
+
+    #[test]
+    fn every_method_table_entry_has_a_variant_or_a_documented_exception() {
+        // Direction B: no table entry may name something the enum cannot
+        // produce, unless the exception list says why. Without this half the
+        // table could grow phantom rows that parse but never arrive.
+        use strum::IntoEnumIterator;
+        let variants = sync_variants();
+        let exceptions: std::collections::BTreeMap<&str, &str> =
+            TABLE_ONLY_EXCEPTIONS.iter().copied().collect();
+        let mut unaccounted = Vec::new();
+        for method in plana::jsonrpc::pending::SyncMethod::iter() {
+            let wire = method.wire();
+            let name = wire
+                .strip_prefix("Sync.")
+                .expect("every Sync namespace entry carries the Sync. prefix");
+            if variants.contains(name) || exceptions.contains_key(name) {
+                continue;
+            }
+            unaccounted.push(name);
+        }
+        assert!(
+            unaccounted.is_empty(),
+            "plana's Sync method table carries names with neither a SyncMessage variant nor a documented exception: {unaccounted:?}"
+        );
+    }
+
+    #[test]
+    fn documented_exceptions_stay_absent_from_the_enum() {
+        // Negative control for the exception list: it must not rot into a
+        // blanket waiver. Once a name gains a real variant its exception is
+        // dead weight and has to go; and every exception must name a method
+        // the table really carries, with a written reason.
+        let variants = sync_variants();
+        let stale: Vec<&str> = TABLE_ONLY_EXCEPTIONS
+            .iter()
+            .map(|(name, _)| *name)
+            .filter(|name| variants.contains(name))
+            .collect();
+        assert!(
+            stale.is_empty(),
+            "these names now have a SyncMessage variant, so their table-only exception must be deleted: {stale:?}"
+        );
+        for (name, reason) in TABLE_ONLY_EXCEPTIONS {
+            assert!(
+                parse_sync_method(name).is_some(),
+                "exception {name} is not in plana's Sync table either"
+            );
+            assert!(!reason.trim().is_empty(), "exception {name} needs a reason");
+        }
+    }
+
+    #[test]
+    fn server_to_client_pushes_are_one_way() {
+        // The kind column is the whole point: scepter maps `OneWay` to
+        // `MethodKind::Event` and everything else to `Call` when it derives a
+        // manifest, so a push that reports `call` is a downstream defect.
+        for name in MUST_STAY_ONE_WAY {
+            let method = parse_sync_method(name)
+                .unwrap_or_else(|| panic!("{name} is missing from plana's Sync method table"));
+            assert_eq!(
+                method.kind(),
+                plana::jsonrpc::MessageKind::OneWay,
+                "{name} is a server -> client push and must report OneWay"
+            );
+        }
+    }
+
+    #[test]
+    fn client_to_server_requests_carry_a_documented_reply() {
+        // Every request half that declares a paired reply must name a variant
+        // that actually exists, so `Method::response()` never returns a wire
+        // name the enum cannot produce.
+        use strum::IntoEnumIterator;
+        let variants = sync_variants();
+        let exceptions: std::collections::BTreeMap<&str, &str> =
+            TABLE_ONLY_EXCEPTIONS.iter().copied().collect();
+        let mut dangling = Vec::new();
+        for method in plana::jsonrpc::pending::SyncMethod::iter() {
+            let Some(reply) = method.response() else {
+                continue;
+            };
+            let wire = reply.wire();
+            let name = wire
+                .strip_prefix("Sync.")
+                .expect("every Sync namespace entry carries the Sync. prefix");
+            if !variants.contains(name) && !exceptions.contains_key(name) {
+                dangling.push((method.wire(), wire));
+            }
+        }
+        assert!(
+            dangling.is_empty(),
+            "these Sync requests pair with a reply that has no SyncMessage variant: {dangling:?}"
+        );
     }
 }
