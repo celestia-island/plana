@@ -652,10 +652,22 @@ pub struct ActorClaims {
 /// Wire enum of the sync protocol, internally tagged by `action`.
 ///
 /// Variants are grouped below by domain. Pairing and delivery kind are
-/// declared centrally in `plana::jsonrpc::pending`: `SyncReq` waits for the
-/// paired reply, `AsyncReq` gets its reply later through the pending-request
-/// registry, and `OneWay` is fire-and-forget.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// declared centrally in `plana::jsonrpc::pending`, and kind says what there
+/// is to pair: `OneWay` = no typed reply (a server push, or a client call with
+/// nothing typed to await); everything else = an id-bearing request. Three shapes:
+///
+/// - `SyncReq` / `AsyncReq` with `=> X` — the table names a typed reply
+///   variant. `SyncReq` blocks on it; `AsyncReq` receives it later through
+///   the pending-request registry.
+/// - `SyncReq` without `=>` — the client sends an id, but no typed variant
+///   exists to name. The server either answers that id with an untyped result
+///   or sends nothing at all; both groups are listed in
+///   `SYNC_REQ_WITHOUT_TYPED_REPLY`.
+/// - `OneWay` — nothing to pair. Mostly server -> client pushes; a few
+///   client -> server frames sit here too (`CLIENT_TO_SERVER_WITHOUT_REPLY`),
+///   and that split against the previous shape is a pre-existing
+///   inconsistency kept as-is, not derived from this rule.
+#[derive(Debug, Clone, Serialize, Deserialize, strum::VariantNames)]
 #[serde(tag = "action")]
 pub enum SyncMessage {
     // ═══ Protocol / Connection ═══
@@ -1077,8 +1089,8 @@ pub enum SyncMessage {
         /// TTL in ms (= planned_ms + 30s live wait margin); stale plans are dropped.
         ttl_ms: u64,
     },
-    /// Semantics TBC — see no caller in this worktree; the variant is absent from
-    /// the Sync method table in packages/plana/src/jsonrpc/pending.rs.
+    /// Server -> client one-way carry of the trailing `tail` text for
+    /// `agent_id`, distinct from the incremental `AgentStreamingChunk` deltas.
     StreamingTail {
         agent_id: String,
         tail: String,
@@ -1123,8 +1135,9 @@ pub enum SyncMessage {
         answered_by: AskAnswerSource,
         timestamp: String,
     },
-    /// Semantics TBC — see no caller in this worktree; the variant is absent from
-    /// the Sync method table in packages/plana/src/jsonrpc/pending.rs.
+    /// Server -> client push of the auto-mode state (`enabled`, optional
+    /// `timeout_secs`) — the same payload as
+    /// `SystemNotification::AutoModeChanged`.
     AutoModeUpdate {
         enabled: bool,
         timeout_secs: Option<u64>,
@@ -1377,14 +1390,14 @@ pub enum SyncMessage {
         op_log: Vec<CosmosOperationLogEntry>,
     },
     // ═══ Agent Lifecycle (continued) ═══
-    /// Semantics TBC — see no caller in this worktree; the variant is absent from
-    /// the Sync method table in packages/plana/src/jsonrpc/pending.rs.
+    /// Client -> server request asking `agent_id` to run again, carrying the
+    /// `attempt` counter the server uses to bound retries.
     RetryAgentRequest {
         agent_id: String,
         attempt: u32,
     },
-    /// Semantics TBC — see no caller in this worktree; the payload-free variant is
-    /// absent from the Sync method table in packages/plana/src/jsonrpc/pending.rs.
+    /// Client -> server, payload-free: asks the server to undo the last agent
+    /// turn of the session.
     UndoRequest,
     // ═══ Config Filesystem ═══
     /// Blocking request for the provider configuration read from disk; answered by
@@ -1831,8 +1844,8 @@ pub enum SyncMessage {
         workspace_id: Uuid,
         error: Option<String>,
     },
-    /// Semantics TBC — see no caller in this worktree; the variant is absent from
-    /// the Sync method table in packages/plana/src/jsonrpc/pending.rs.
+    /// Client -> server: reports the client's current directory `path`,
+    /// optionally scoped by `device_id` / `device_type`.
     SetClientCwd {
         path: String,
         #[serde(default)]
@@ -1866,8 +1879,8 @@ pub enum SyncMessage {
         #[serde(default)]
         exclude_patterns: Vec<String>,
     },
-    /// Semantics TBC — see no caller in this worktree; the variant is absent from
-    /// the Sync method table in packages/plana/src/jsonrpc/pending.rs.
+    /// Server -> client push announcing that `workspace_id` is ready, naming
+    /// the `container_id` backing it.
     WorkspaceReady {
         workspace_id: Uuid,
         container_id: Option<String>,
@@ -1968,8 +1981,9 @@ pub enum SyncMessage {
         workspaces: Vec<WorkspaceNode>,
     },
     // ═══ System / UI Control ═══
-    /// Semantics TBC — see no caller in this worktree; the variant is absent from
-    /// the Sync method table in packages/plana/src/jsonrpc/pending.rs.
+    /// Server -> client push recording a badge moving from
+    /// `previous_llm_session_id` / `previous_container_id` to the current pair,
+    /// correlated by `transition_uuid`.
     BadgeTransition {
         previous_llm_session_id: String,
         current_llm_session_id: String,
@@ -3400,5 +3414,938 @@ mod swarm_cursor_tests {
         assert_eq!(animation_id, "018f0000-0000-7000-8000-000000000001");
         assert_eq!(stage, "panel-overview");
         assert_eq!(*cursors, 3_u8);
+    }
+}
+
+#[cfg(test)]
+mod sync_method_table_tests {
+    use super::SyncMessage;
+
+    // ══════════════════════════════════════════════════════════════
+    // Sync method-table completeness
+    // ══════════════════════════════════════════════════════════════
+    //
+    // `plana::jsonrpc::Method`'s `Sync` namespace is the authority downstream
+    // consumers read a wire name's delivery kind from: scepter derives its
+    // manifest's `kind` column from `Method::kind()`, mapping `OneWay` to
+    // `Event` and every other kind to `Call`. The bridge serializes every
+    // `SyncMessage` variant to the wire method `Sync.<VariantName>`, so a
+    // variant with no table entry cannot be `parse::<Method>()`-ed and falls
+    // back to `call` — which is how fourteen server -> client pushes used to
+    // report themselves as calls downstream.
+    //
+    // These tests are the long-term guard for that mapping. They live here,
+    // not in `plana`, because the dependency only runs one way: this crate
+    // depends on `plana`, so `plana` cannot name `SyncMessage` to check
+    // itself. `strum::VariantNames` turns the variant list into data so the
+    // comparison is mechanical in both directions.
+
+    /// Table entries whose wire name deliberately has no `SyncMessage`
+    /// variant, each with the reason. A name added here without a reason fails
+    /// `documented_exceptions_stay_absent_from_the_enum`.
+    const TABLE_ONLY_EXCEPTIONS: &[(&str, &str)] = &[
+        (
+            "Pong",
+            "Reply half of `Ping`, a frame the bridge documents as having no payload type here, so there is no body for a typed variant to hold.",
+        ),
+        (
+            "FullSnapshot",
+            "Reply half of `RequestFullSnapshot`, whose own doc comment states the gap: answered by the `FullSnapshot` method, which has no variant in this enum.",
+        ),
+        (
+            "AskHumanReplyResponse",
+            "Async reply of `AskHumanReply`, which its doc comment names as a method rather than a variant; the consultation answer rides `AskHumanReply` alone.",
+        ),
+        (
+            "FileWrite",
+            "Office file-manager write family, served by scepter's raw-method arms with an untyped `Value` payload (see the note on that block in plana's table), so no typed envelope variant exists.",
+        ),
+        (
+            "FileMkdir",
+            "Office file-manager write family — see `FileWrite`.",
+        ),
+        (
+            "FileDelete",
+            "Office file-manager write family — see `FileWrite`.",
+        ),
+        (
+            "FileRename",
+            "Office file-manager write family — see `FileWrite`.",
+        ),
+        (
+            "RequestFileBytes",
+            "Office file-manager read family — see `FileWrite`.",
+        ),
+        (
+            "RequestModelList",
+            "Model server control surface, answered through scepter's raw-method arms with an untyped `Value` payload.",
+        ),
+        (
+            "RequestModelServerAction",
+            "Model server control surface — see `RequestModelList`.",
+        ),
+        (
+            "StatePatch",
+            "State-tree push emitted by shittim-chest's bridge (`plana::sync::METHOD_STATE_PATCH`), not by the agent runtime, so it has no arm here; its wire-format lock lives in plana/packages/sync/tests/wire_compat.rs.",
+        ),
+        (
+            "StateSnapshot",
+            "State-tree push — see `StatePatch` (`METHOD_STATE_SNAPSHOT`).",
+        ),
+        (
+            "ChannelEvent",
+            "Chest channel-bridge push (`METHOD_CHANNEL_EVENT`) wrapping another topic's payload as a topic-plus-payload pair, a shape the typed enum does not model.",
+        ),
+        (
+            "AudioPullProgress",
+            "Chest audio/voice engine progress. The payloads are chest-local container state emitted by `chest-compute`, so they carry no agent-runtime variant; `plana::sync` lists them only as topics.",
+        ),
+        (
+            "AudioStatusChanged",
+            "Chest audio engine push — see `AudioPullProgress`.",
+        ),
+        (
+            "VoiceEngineProgress",
+            "Chest voice engine push — see `AudioPullProgress` (`chest-compute`'s `VOICE_ENGINE_PROGRESS_METHOD`).",
+        ),
+        (
+            "ServerInfo",
+            "Chest edge/platform push served by `chest-app`'s platform and system-info handlers; its payload is the chest node's build identity, not an agent-runtime message.",
+        ),
+        (
+            "GetUserPreferences",
+            "Chest webui preference read, served by the preferences lane that upserts into the state tree instead of carrying a typed envelope variant.",
+        ),
+        (
+            "SyncPreferences",
+            "Chest webui preference write — see `GetUserPreferences`.",
+        ),
+        (
+            "CrossWorkspaceDenied",
+            "Chest proxy push raised when a cross-workspace request is refused; `chest-app` emits it via `Method::SyncCrossWorkspaceDenied.method_name()` rather than a typed variant.",
+        ),
+        (
+            "AgentChunkRange",
+            "Chest streaming backfill answered from `chest-app`'s own chunk ring, so the reply carries chest scroll geometry rather than a runtime message.",
+        ),
+        (
+            "AgentChunkCount",
+            "Chest streaming backfill — see `AgentChunkRange`.",
+        ),
+    ];
+
+    /// Server -> client pushes that reported `call` downstream before the table
+    /// was completed (scepter's KNOWN LIMIT note lists exactly these). Each must
+    /// stay `OneWay`.
+    const MUST_STAY_ONE_WAY: &[&str] = &[
+        "NoaReady",
+        "WorkspaceReady",
+        "PushWorkspaceFilesAck",
+        "IndustrialDiscoveryPush",
+        "MessagesResponse",
+        "ConversationStarted",
+        "AutoModeUpdate",
+        "SubscribeContainerLogsResponse",
+        "UnsubscribeContainerLogsResponse",
+        "SubscribeServerLogsResponse",
+        "UnsubscribeServerLogsResponse",
+        "SearchResponse",
+        "SwitchWorkspaceResponse",
+        "NoaAuthRequest",
+    ];
+
+    fn sync_variants() -> std::collections::BTreeSet<&'static str> {
+        <SyncMessage as strum::VariantNames>::VARIANTS
+            .iter()
+            .copied()
+            .collect()
+    }
+
+    fn parse_sync_method(name: &str) -> Option<plana::jsonrpc::Method> {
+        format!("Sync.{name}")
+            .parse::<plana::jsonrpc::Method>()
+            .ok()
+    }
+
+    #[test]
+    fn every_sync_message_variant_has_a_wire_method() {
+        // Direction A: the bridge emits `Sync.<VariantName>` for every
+        // variant, so each must parse back to exactly that name. A variant
+        // added without a table entry fails here, by name.
+        let mut missing = Vec::new();
+        for variant in <SyncMessage as strum::VariantNames>::VARIANTS {
+            match parse_sync_method(variant) {
+                Some(method) => assert_eq!(
+                    method.method_name(),
+                    format!("Sync.{variant}"),
+                    "{variant} parsed to a different wire name"
+                ),
+                None => missing.push(*variant),
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "SyncMessage variants with no entry in plana's Sync method table, so a downstream parse::<Method>() on their wire name fails: {missing:?}"
+        );
+    }
+
+    #[test]
+    fn every_method_table_entry_has_a_variant_or_a_documented_exception() {
+        // Direction B: no table entry may name something the enum cannot
+        // produce, unless the exception list says why. Without this half the
+        // table could grow phantom rows that parse but never arrive.
+        use strum::IntoEnumIterator;
+        let variants = sync_variants();
+        let exceptions: std::collections::BTreeMap<&str, &str> =
+            TABLE_ONLY_EXCEPTIONS.iter().copied().collect();
+        let mut unaccounted = Vec::new();
+        for method in plana::jsonrpc::pending::SyncMethod::iter() {
+            let wire = method.wire();
+            let name = wire
+                .strip_prefix("Sync.")
+                .expect("every Sync namespace entry carries the Sync. prefix");
+            if variants.contains(name) || exceptions.contains_key(name) {
+                continue;
+            }
+            unaccounted.push(name);
+        }
+        assert!(
+            unaccounted.is_empty(),
+            "plana's Sync method table carries names with neither a SyncMessage variant nor a documented exception: {unaccounted:?}"
+        );
+    }
+
+    #[test]
+    fn documented_exceptions_stay_absent_from_the_enum() {
+        // Negative control for the exception list: it must not rot into a
+        // blanket waiver. Once a name gains a real variant its exception is
+        // dead weight and has to go; and every exception must name a method
+        // the table really carries, with a written reason.
+        let variants = sync_variants();
+        let stale: Vec<&str> = TABLE_ONLY_EXCEPTIONS
+            .iter()
+            .map(|(name, _)| *name)
+            .filter(|name| variants.contains(name))
+            .collect();
+        assert!(
+            stale.is_empty(),
+            "these names now have a SyncMessage variant, so their table-only exception must be deleted: {stale:?}"
+        );
+        for (name, reason) in TABLE_ONLY_EXCEPTIONS {
+            assert!(
+                parse_sync_method(name).is_some(),
+                "exception {name} is not in plana's Sync table either"
+            );
+            assert!(!reason.trim().is_empty(), "exception {name} needs a reason");
+        }
+    }
+
+    #[test]
+    fn server_to_client_pushes_are_one_way() {
+        // The kind column is the whole point: scepter maps `OneWay` to
+        // `MethodKind::Event` and everything else to `Call` when it derives a
+        // manifest, so a push that reports `call` is a downstream defect.
+        for name in MUST_STAY_ONE_WAY {
+            let method = parse_sync_method(name)
+                .unwrap_or_else(|| panic!("{name} is missing from plana's Sync method table"));
+            assert_eq!(
+                method.kind(),
+                plana::jsonrpc::MessageKind::OneWay,
+                "{name} is a server -> client push and must report OneWay"
+            );
+        }
+    }
+
+    #[test]
+    fn client_to_server_requests_carry_a_documented_reply() {
+        // Every request half that declares a paired reply must name a variant
+        // that actually exists, so `Method::response()` never returns a wire
+        // name the enum cannot produce.
+        use strum::IntoEnumIterator;
+        let variants = sync_variants();
+        let exceptions: std::collections::BTreeMap<&str, &str> =
+            TABLE_ONLY_EXCEPTIONS.iter().copied().collect();
+        let mut dangling = Vec::new();
+        for method in plana::jsonrpc::pending::SyncMethod::iter() {
+            let Some(reply) = method.response() else {
+                continue;
+            };
+            let wire = reply.wire();
+            let name = wire
+                .strip_prefix("Sync.")
+                .expect("every Sync namespace entry carries the Sync. prefix");
+            if !variants.contains(name) && !exceptions.contains_key(name) {
+                dangling.push((method.wire(), wire));
+            }
+        }
+        assert!(
+            dangling.is_empty(),
+            "these Sync requests pair with a reply that has no SyncMessage variant: {dangling:?}"
+        );
+    }
+
+    // ── Prose-derived guards ─────────────────────────────────────
+    //
+    // The tables above are hand-written data, so a pin that only compares them
+    // against themselves cannot catch a wrong entry: `NoaAuthResponse as
+    // SyncReq` and `QueryKnowledgeBase => GetKnowledgeBaseResponse` both stay
+    // green under self-comparison (both were live defects until a reviewer
+    // mutated them). These tests instead RE-DERIVE kind and pairing from the
+    // variant doc comments, so prose and table have to agree.
+
+    const GROUPS_SRC: &str = include_str!("groups.rs");
+    const TYPES_SRC: &str = include_str!("mod.rs");
+
+    /// Which way a variant's doc comment says the frame travels.
+    #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+    enum Direction {
+        ServerToClient,
+        ClientToServer,
+        Bidirectional,
+        Unstated,
+    }
+
+    /// `scepter` is the server side of this protocol, so `scepter -> client`
+    /// counts as server -> client.
+    fn direction_of(prose: &str) -> Direction {
+        let norm = prose.replace('\u{2192}', "->").to_lowercase();
+        if norm.contains("bidirectional") || norm.contains("<->") {
+            return Direction::Bidirectional;
+        }
+        let s2c = norm.contains("server -> client") || norm.contains("scepter -> client");
+        let c2s = norm.contains("client -> server") || norm.contains("client -> scepter");
+        match (s2c, c2s) {
+            (true, false) => Direction::ServerToClient,
+            (false, true) => Direction::ClientToServer,
+            (true, true) => Direction::Bidirectional,
+            (false, false) => Direction::Unstated,
+        }
+    }
+
+    /// Every variant's own doc comment, from both files that carry prose: the
+    /// enum arms in this module and the `groups` constants (which are richer
+    /// for several variants).
+    fn variant_prose() -> std::collections::BTreeMap<String, String> {
+        use regex::Regex;
+        let mut out: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+
+        // `groups.rs`: `/// ...` lines immediately above `pub const _: &str = "Name";`
+        let const_re = Regex::new(r#"pub const [A-Z0-9_]+: &str = "([A-Za-z0-9_]+)";"#).unwrap();
+        let mut pending: Vec<String> = Vec::new();
+        for line in GROUPS_SRC.lines() {
+            let t = line.trim();
+            if let Some(rest) = t.strip_prefix("///") {
+                pending.push(rest.trim().to_string());
+                continue;
+            }
+            if let Some(c) = const_re.captures(t) {
+                let entry = out.entry(c[1].to_string()).or_default();
+                if !entry.is_empty() {
+                    entry.push(' ');
+                }
+                entry.push_str(&pending.join(" "));
+            }
+            if !t.is_empty() {
+                pending.clear();
+            }
+        }
+
+        // `mod.rs`: doc lines at enum-arm indentation, then the variant name.
+        let arm_re = Regex::new(r"^    ([A-Z][A-Za-z0-9_]*)\s*(\{|,|\(|$)").unwrap();
+        let mut pending: Vec<String> = Vec::new();
+        for line in TYPES_SRC.lines() {
+            if let Some(rest) = line.strip_prefix("    ///") {
+                pending.push(rest.trim().to_string());
+                continue;
+            }
+            if line.starts_with("    //") {
+                continue;
+            }
+            if line.trim().is_empty() {
+                continue;
+            }
+            if let Some(c) = arm_re.captures(line) {
+                let entry = out.entry(c[1].to_string()).or_default();
+                if !entry.is_empty() {
+                    entry.push(' ');
+                }
+                entry.push_str(&pending.join(" "));
+                pending.clear();
+            } else {
+                pending.clear();
+            }
+        }
+        out
+    }
+
+    /// Client -> server frames the table declares `OneWay` despite their
+    /// direction. Kind says what there is to pair, not which way the frame
+    /// travels and not whether the sender waits: these carry no typed reply,
+    /// so nothing can follow `=>`. Two shapes land here:
+    ///   - the sender genuinely does not wait (`UserMessage`, and the NOA round
+    ///     trip where scepter answers with a fresh frame);
+    ///   - the sender DOES wait, but the reply is a bare `{ok:true}` with no
+    ///     variant to pair, so there is nothing to write after `=>`
+    ///     (`AgentReportReply`, `HumanReviewResponse`).
+    const CLIENT_TO_SERVER_WITHOUT_REPLY: &[(&str, &str)] = &[
+        (
+            "UserMessage",
+            "A client turn is a notification: the server answers with the streaming-chunk / report family on its own schedule, not with one paired reply, so the sender does not wait.",
+        ),
+        (
+            "AgentReportReply",
+            "The client's answer to an `AgentReport` query. It closes an inquiry the SERVER opened, and the answer comes back as a bare `{ok:true}` with no typed reply variant to pair — so the table has nothing to name in `=>`. Marking it a request would need a `*Response` arm the enum does not carry. The sender does wait: chest's proxy answers the id (`chest-app/src/proxy/dispatch.rs`, the `Sync.AgentReportReply` arm) and `ReportInquiryForm.tsx` awaits `wsCall`. Same `OneWay` on master; unchanged here.",
+        ),
+        (
+            "HumanReviewResponse",
+            "Same shape as `AgentReportReply` and for the same reason: scepter's fast-path resolves the review AND sends a JSON-RPC response (`scepter/src/tui_connection/mod.rs`, the `Sync.HumanReviewResponse` arm, whose comment says wsCall would hang otherwise), and chest's `stores/review.ts` awaits `wsCall`. The reply is a bare `{ok:true}` with no variant to pair, so `OneWay` records that there is nothing to name in `=>`, not that the caller is fire-and-forget. Same `OneWay` on master; unchanged here.",
+        ),
+        (
+            "NoaHandshakeResponse",
+            "NOA round-trip step 2 (client -> scepter). Scepter consumes it and sends the next step as a fresh frame (`NoaAuthRequest`); `noa_handlers.rs` echoes no id, so there is no paired reply.",
+        ),
+        (
+            "NoaAuthResponse",
+            "NOA round-trip step 4 (client -> scepter). Scepter consumes it and answers with `NoaReady`, a separate push, not a reply to this frame.",
+        ),
+    ];
+
+    /// Variants whose doc comment states no direction at all, so the kind pin
+    /// cannot read it from prose. Each entry carries the kind the table must
+    /// declare plus the code that settles it — without the kind column the pin
+    /// would skip these seven entirely, and flipping one to a request would go
+    /// unnoticed.
+    const NO_DIRECTION_IN_PROSE: &[(&str, plana::jsonrpc::MessageKind, &str)] = &[
+        (
+            "TaskEstimateUpdated",
+            plana::jsonrpc::MessageKind::OneWay,
+            "Scepter's task service broadcasts it, never waits (`scepter/src/state_machine/task_service.rs`, `update_task_estimate` calls `self.broadcast`).",
+        ),
+        (
+            "DashboardLayoutPush",
+            plana::jsonrpc::MessageKind::OneWay,
+            "Doc says `agent -> webui panel`, a direction the server/client vocabulary does not name. Scepter emits it — `scepter/src/agent_manager/bridge_invoker.rs` constructs the frame, `AgentManagerPanelPushHandler` pushes it into `ServerState`, and `scepter/src/tui_connection/mod.rs` fans it out to sessions. Chest only consumes it: its Rust has no emitter, and `shittim-chest/packages/webui/src/rpc.ts` carries the name for the panel.",
+        ),
+        (
+            "ViewDataPush",
+            plana::jsonrpc::MessageKind::OneWay,
+            "Doc says `widget data push for a dashboard layout` with no direction. Same scepter path as `DashboardLayoutPush` (`bridge_invoker.rs` constructs it, the session fan-out broadcasts it); chest only consumes it, and no caller awaits it.",
+        ),
+        (
+            "ViewInstancePush",
+            plana::jsonrpc::MessageKind::OneWay,
+            "Doc says `widget create/update/delete on an existing layout` with no direction. Same scepter path as `DashboardLayoutPush` (`bridge_invoker.rs` constructs it, the session fan-out broadcasts it); chest only consumes it, and no caller awaits it.",
+        ),
+        (
+            "PipelineProgress",
+            plana::jsonrpc::MessageKind::OneWay,
+            "Doc says `media-pipeline progress push from the chest backend`, which is the server side of this link. Emitted by chest's pipeline lane as a push, never awaited.",
+        ),
+        (
+            "PipelineDone",
+            plana::jsonrpc::MessageKind::OneWay,
+            "Doc says `terminal push for a pipeline run` with no direction. The closing half of the `PipelineProgress` pair, likewise never awaited.",
+        ),
+        (
+            "NoaEventSyncAck",
+            plana::jsonrpc::MessageKind::OneWay,
+            "Acknowledges a `NoaEventSync` batch in either direction. The ack is a payload field (`last_event_id`), not a JSON-RPC reply; scepter's `noa_handlers.rs` only logs the frame.",
+        ),
+    ];
+
+    /// `SyncReq` entries the table leaves WITHOUT `=>`: the client sends an id,
+    /// but the wire has no typed reply variant to name. Two groups:
+    ///
+    ///   - answered with an UNTYPED result. The server builds a plain
+    ///     `{"jsonrpc","id","result"}` frame: `ListPolemosDevices`
+    ///     (`workspace_handlers::roster_reply` sends `{devices:[...]}`), the
+    ///     file-manager family and `RequestModelList` /
+    ///     `RequestModelServerAction` (scepter's raw-method arms return a bare
+    ///     `Value`), and `GetUserPreferences` / `SyncPreferences` (chest's
+    ///     proxy answers the id with the preference object).
+    ///   - acknowledged by SIDE EFFECT, with no response frame. Scepter's
+    ///     `handle_config` / `handle_chat` arms consume the payload and return
+    ///     `true`; the dispatcher has no fallback reply, so nothing is sent.
+    ///
+    /// Provenance: the first group's 13 rows were already on master; the
+    /// second group's 12 rows are new to plana's side (master's table carried
+    /// none of them) — scepter has dropped those frames unanswered since
+    /// master either way. Whether any row here should be `OneWay` is one
+    /// wire-behaviour question deferred to its own change.
+    const SYNC_REQ_WITHOUT_TYPED_REPLY: &[(&str, &str)] = &[
+        (
+            "ListPolemosDevices",
+            "Answered with an untyped result: `roster_reply` sends `{devices:[...]}` to the caller's id (or the legacy `PolemosDeviceList` push when there is none).",
+        ),
+        (
+            "RequestFileTree",
+            "Scepter's raw-method arm builds the tree as a bare `Value` and wraps it in an id-bearing response.",
+        ),
+        (
+            "RequestFileRead",
+            "Scepter's raw-method arm returns `{content,size,truncated}` as a bare `Value`.",
+        ),
+        (
+            "RequestFileBytes",
+            "Table-only surface: scepter's raw-method arm returns base64 bytes as a bare `Value`.",
+        ),
+        (
+            "FileWrite",
+            "Table-only surface: scepter's raw-method arm returns `{size}` as a bare `Value`.",
+        ),
+        (
+            "FileMkdir",
+            "Table-only surface: scepter's raw-method arm returns a bare `Value`.",
+        ),
+        (
+            "FileDelete",
+            "Table-only surface: scepter's raw-method arm returns a bare `Value`.",
+        ),
+        (
+            "FileRename",
+            "Table-only surface: scepter's raw-method arm returns a bare `Value`.",
+        ),
+        (
+            "RequestModelList",
+            "Table-only surface: scepter's raw-method arm returns the model catalogue as a bare `Value`.",
+        ),
+        (
+            "RequestModelServerAction",
+            "Table-only surface: scepter's raw-method arm returns a bare `Value`.",
+        ),
+        (
+            "GetUserPreferences",
+            "Table-only surface: chest's proxy answers the id with the preference object, untyped.",
+        ),
+        (
+            "SyncPreferences",
+            "Table-only surface: chest's proxy writes the preferences and answers the id, untyped.",
+        ),
+        (
+            "RequestBridgeNetwork",
+            "Answered with an untyped host/workspace roster; chest forwards it by wire name and the caller reads the raw result.",
+        ),
+        (
+            "RetryAgentRequest",
+            "Acknowledged by side effect: scepter's `handle_chat` refreshes the request pool and sends no response frame (master behaviour, unchanged here).",
+        ),
+        (
+            "UndoRequest",
+            "Acknowledged by side effect: `handle_chat` spawns the undo and sends no response frame (master behaviour, unchanged here).",
+        ),
+        (
+            "ReloadProviderConfig",
+            "Acknowledged by side effect: `handle_config` reloads and sends no response frame (master behaviour, unchanged here).",
+        ),
+        (
+            "ReloadModelConfig",
+            "Acknowledged by side effect: `handle_config` reloads and sends no response frame.",
+        ),
+        (
+            "UpdateUserConfig",
+            "Acknowledged by side effect: `handle_config` reloads the config from disk and sends no response frame.",
+        ),
+        (
+            "ReloadUserConfig",
+            "Acknowledged by side effect: `handle_config` reloads and sends no response frame.",
+        ),
+        (
+            "ReloadAllAgentConfigs",
+            "Acknowledged by side effect: `handle_config` reloads every agent config and sends no response frame.",
+        ),
+        (
+            "ReloadAgentConfig",
+            "Acknowledged by side effect: `handle_config` reloads one agent config and sends no response frame.",
+        ),
+        (
+            "SaveApiKey",
+            "Acknowledged by side effect: `handle_config` stores the key and sends no response frame.",
+        ),
+        (
+            "DeleteApiKey",
+            "Acknowledged by side effect: `handle_config` deletes the key and sends no response frame.",
+        ),
+        (
+            "SetClientCwd",
+            "Acknowledged by side effect: `handle_workspace` records the cwd and may push `RequestWorkspaceFiles` to a file-relay client, but sends no response frame.",
+        ),
+        (
+            "RequestWorkspaceFiles",
+            "Sent by scepter to a file-relay client, which answers with `PushWorkspaceFiles` batches rather than a reply to this id.",
+        ),
+    ];
+
+    /// Requests whose doc comment never says `Answered by`, so the pairing pin
+    /// has nothing to check them against. Either the reply is a documented
+    /// method with no variant, or the doc deliberately leaves it unpaired.
+    const PAIRING_NOT_IN_PROSE: &[(&str, &str)] = &[
+        (
+            "Ping",
+            "Reply is `Pong`, a payload-free method with no variant here.",
+        ),
+        (
+            "RequestFullSnapshot",
+            "Reply is `FullSnapshot`, a method with no variant here; only the per-domain snapshots carry a payload.",
+        ),
+        (
+            "AskHumanReply",
+            "Doc names `AskHumanReplyResponse` as the async reply, which is a method with no variant here.",
+        ),
+        (
+            "PromptRegistryList",
+            "`PromptRegistryListResponse` doc says `Reply to`.",
+        ),
+        (
+            "PromptRegistryGet",
+            "`PromptRegistryGetResponse` doc says `The served document`.",
+        ),
+        (
+            "MemoryStoreRequest",
+            "`MemoryStoreResponse` doc says `returns the new node_id`.",
+        ),
+        (
+            "MemoryQueryRequest",
+            "`MemoryQueryResponse` doc says `echoes query`.",
+        ),
+        (
+            "MemoryDeleteRequest",
+            "`MemoryDeleteResponse` doc says `deleted reports whether`.",
+        ),
+        (
+            "GetKnowledgeBase",
+            "`GetKnowledgeBaseResponse` doc says `knowledge_base as an optional`.",
+        ),
+        (
+            "ArbiterLockdown",
+            "`ArbiterLockdownResponse` doc says `Outcome of ArbiterLockdown`.",
+        ),
+        (
+            "ArbiterRestore",
+            "`ArbiterRestoreResponse` doc says `Outcome of ArbiterRestore`.",
+        ),
+    ];
+
+    /// Requests the prose pairs with a reply that the table leaves unpaired.
+    /// Pre-existing on master: the doc's `answered by` names a notification
+    /// rather than an id reply, so pairing them would change `response()`.
+    const PROSE_PAIRS_BUT_TABLE_DOES_NOT: &[(&str, &str)] = &[
+        (
+            "HumanReviewRequest",
+            "Doc says `answered by HumanReviewResponse`, and that verdict IS answered by id (scepter's fast-path sends a JSON-RPC response; chest awaits `wsCall`). What is missing is a typed reply VARIANT: the answer is a bare `{ok:true}`, so there is nothing to write after `=>`. The request itself is also a `server -> client` push on topic `human_review`. Master has always declared both halves `OneWay`; unchanged here.",
+        ),
+        (
+            "ListPolemosDevices",
+            "Doc says `answered by PolemosDeviceList`, but that is a separate roster push, not an id reply; pairing it would make `response()` claim a correlation the engine does not do.",
+        ),
+        (
+            "RequestFileTree",
+            "Doc says `answered by FileTree`; the relay answers on the same channel without an id, so the table leaves it unpaired (master state, unchanged here).",
+        ),
+        (
+            "RequestFileRead",
+            "Doc says `answered by FileRead`; same relay shape as `RequestFileTree` (master state, unchanged here).",
+        ),
+    ];
+
+    fn exception_names<'a>(table: &'a [(&'a str, &'a str)]) -> std::collections::BTreeSet<&'a str> {
+        let names: std::collections::BTreeSet<&str> = table.iter().map(|(n, _)| *n).collect();
+        assert_eq!(
+            names.len(),
+            table.len(),
+            "an exception table repeats a name"
+        );
+        for (name, reason) in table {
+            assert!(!reason.trim().is_empty(), "exception {name} needs a reason");
+        }
+        names
+    }
+
+    /// Same contract for the no-arrow table, which also carries the kind the
+    /// table must declare (a variant with no prose direction has nothing else
+    /// to check its kind against).
+    fn no_arrow_kinds() -> std::collections::BTreeMap<&'static str, plana::jsonrpc::MessageKind> {
+        let names: std::collections::BTreeSet<&str> =
+            NO_DIRECTION_IN_PROSE.iter().map(|(n, _, _)| *n).collect();
+        assert_eq!(
+            names.len(),
+            NO_DIRECTION_IN_PROSE.len(),
+            "NO_DIRECTION_IN_PROSE repeats a name"
+        );
+        for (name, _, reason) in NO_DIRECTION_IN_PROSE {
+            assert!(!reason.trim().is_empty(), "exception {name} needs a reason");
+        }
+        NO_DIRECTION_IN_PROSE
+            .iter()
+            .map(|(n, k, _)| (*n, *k))
+            .collect()
+    }
+
+    #[test]
+    fn kind_matches_the_direction_the_doc_states() {
+        // OneWay = nothing for the client to pair: the frame is a server push
+        // the client never sends, or a client call with no typed reply to
+        // await (see CLIENT_TO_SERVER_WITHOUT_REPLY). SyncReq / AsyncReq = an
+        // id-bearing request (with `=> X` naming a typed reply, or without
+        // one — see SYNC_REQ_WITHOUT_TYPED_REPLY). Direction is the evidence:
+        // a `server -> client` frame is a push, and a `client -> server`
+        // frame is a request unless the named exception table says otherwise.
+        use strum::IntoEnumIterator;
+        let prose = variant_prose();
+        assert!(
+            prose.len() >= 220,
+            "prose extraction found only {} variants; the parser is broken",
+            prose.len()
+        );
+        let no_reply = exception_names(CLIENT_TO_SERVER_WITHOUT_REPLY);
+        let no_arrow = no_arrow_kinds();
+        let mut wrong = Vec::new();
+        for method in plana::jsonrpc::pending::SyncMethod::iter() {
+            let wire = method.wire();
+            let name = wire
+                .strip_prefix("Sync.")
+                .expect("every Sync namespace entry carries the Sync. prefix");
+            let Some(prose_text) = prose.get(name) else {
+                continue; // table-only entry, covered by TABLE_ONLY_EXCEPTIONS
+            };
+            let direction = direction_of(prose_text);
+            let one_way = method.is_one_way();
+            match direction {
+                Direction::ServerToClient => {
+                    if !one_way {
+                        wrong.push(format!(
+                            "{name}: doc says server -> client, table says {:?}",
+                            method.kind()
+                        ));
+                    }
+                }
+                Direction::Bidirectional => {
+                    // A batch exchanged both ways carries no id reply.
+                    if !one_way {
+                        wrong.push(format!(
+                            "{name}: doc says bidirectional, table says {:?}",
+                            method.kind()
+                        ));
+                    }
+                }
+                Direction::ClientToServer => {
+                    if one_way && !no_reply.contains(name) {
+                        wrong.push(format!(
+                            "{name}: doc says client -> server but the table says OneWay; if the receiver really does not answer, add it to CLIENT_TO_SERVER_WITHOUT_REPLY with the reason"
+                        ));
+                    }
+                    if !one_way && no_reply.contains(name) {
+                        wrong.push(format!(
+                            "{name}: listed in CLIENT_TO_SERVER_WITHOUT_REPLY but the table waits for a reply; one of the two is stale"
+                        ));
+                    }
+                }
+                Direction::Unstated => {
+                    // Nothing in prose to read, so the table carries the
+                    // expected kind explicitly; flipping one to a request
+                    // without prose evidence would otherwise go unnoticed.
+                    match no_arrow.get(name) {
+                        Some(expected) if *expected == method.kind() => {}
+                        Some(expected) => wrong.push(format!(
+                            "{name}: NO_DIRECTION_IN_PROSE pins {:?} but the table says {:?}",
+                            expected,
+                            method.kind()
+                        )),
+                        None => wrong.push(format!(
+                            "{name}: doc states no direction; pin its kind in NO_DIRECTION_IN_PROSE with the code that sends it"
+                        )),
+                    }
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "kind disagrees with the variant prose: {wrong:#?}"
+        );
+    }
+
+    #[test]
+    fn prose_pairings_are_what_the_table_declares() {
+        // If a request's doc says `Answered by `Y'`, the table must pair it with
+        // exactly Y. A wrong pairing (`QueryKnowledgeBase => GetKnowledgeBaseResponse`)
+        // stays green under any self-comparison; only re-reading the prose catches it.
+        use regex::Regex;
+        use strum::IntoEnumIterator;
+        let prose = variant_prose();
+        let answered_by = Regex::new(r"[Aa]nswered by `([A-Za-z0-9_]+)`").unwrap();
+        let not_in_prose = exception_names(PAIRING_NOT_IN_PROSE);
+        let prose_only = exception_names(PROSE_PAIRS_BUT_TABLE_DOES_NOT);
+        let mut wrong = Vec::new();
+        let mut unlisted = Vec::new();
+        for method in plana::jsonrpc::pending::SyncMethod::iter() {
+            let wire = method.wire();
+            let name = wire
+                .strip_prefix("Sync.")
+                .expect("every Sync namespace entry carries the Sync. prefix");
+            let Some(prose_text) = prose.get(name) else {
+                continue;
+            };
+            let declared = method.response().map(|r| {
+                r.wire()
+                    .strip_prefix("Sync.")
+                    .expect("reply carries the Sync. prefix")
+                    .to_string()
+            });
+            match (answered_by.captures(prose_text), declared) {
+                // The table's own side of PROSE_PAIRS_BUT_TABLE_DOES_NOT: it
+                // only describes requests the table really leaves unpaired.
+                // This arm must precede the general paired arm, or adding an
+                // already-paired request to that table stays green.
+                (_, Some(_)) if prose_only.contains(name) => {
+                    wrong.push(format!(
+                        "{name}: listed in PROSE_PAIRS_BUT_TABLE_DOES_NOT but the table does pair a reply; drop the entry"
+                    ));
+                }
+                (Some(c), Some(table_reply)) => {
+                    let prose_reply = &c[1];
+                    if prose_reply != table_reply {
+                        wrong.push(format!(
+                            "{name}: doc says answered by {prose_reply}, table pairs {table_reply}"
+                        ));
+                    }
+                }
+                (Some(c), None) => {
+                    if !prose_only.contains(name) {
+                        wrong.push(format!(
+                            "{name}: doc says answered by {} but the table pairs nothing; either add `=> {}` or pin it in PROSE_PAIRS_BUT_TABLE_DOES_NOT",
+                            &c[1], &c[1]
+                        ));
+                    }
+                }
+                (None, Some(_)) => {
+                    if !not_in_prose.contains(name) {
+                        unlisted.push(name.to_string());
+                    }
+                }
+                (None, None) => {}
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "pairings disagree with the prose: {wrong:#?}"
+        );
+        assert!(
+            unlisted.is_empty(),
+            "these entries pair a reply their doc never mentions; write `Answered by` into the doc or pin them in PAIRING_NOT_IN_PROSE: {unlisted:#?}"
+        );
+    }
+
+    #[test]
+    fn every_sync_req_without_a_typed_reply_is_classified() {
+        // The third shape the rule names: a SyncReq with no `=>`. It cannot be
+        // told apart from a mistake by looking at the table alone, so every
+        // such entry must be registered in `SYNC_REQ_WITHOUT_TYPED_REPLY` with
+        // the reason it has no variant to name. Adding a SyncReq without `=>`
+        // and forgetting to classify it fails here.
+        use strum::IntoEnumIterator;
+        let classified = exception_names(SYNC_REQ_WITHOUT_TYPED_REPLY);
+        let mut unclassified = Vec::new();
+        let mut stale = Vec::new();
+        for method in plana::jsonrpc::pending::SyncMethod::iter() {
+            let wire = method.wire();
+            let name = wire
+                .strip_prefix("Sync.")
+                .expect("every Sync namespace entry carries the Sync. prefix");
+            let is_sync_req = matches!(method.kind(), plana::jsonrpc::MessageKind::SyncReq);
+            let paired = method.response().is_some();
+            match (is_sync_req, paired) {
+                (true, false) => {
+                    if !classified.contains(name) {
+                        unclassified.push(name);
+                    }
+                }
+                (_, true) => {
+                    // A paired entry has nothing to explain; listing it here
+                    // would hide the very ambiguity this table exists for.
+                    if classified.contains(name) {
+                        stale.push(name);
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            unclassified.is_empty(),
+            "these SyncReq entries name no typed reply and are not registered in SYNC_REQ_WITHOUT_TYPED_REPLY: {unclassified:#?}"
+        );
+        assert!(
+            stale.is_empty(),
+            "these entries pair a reply, so their SYNC_REQ_WITHOUT_TYPED_REPLY row is stale: {stale:#?}"
+        );
+    }
+
+    #[test]
+    fn exception_tables_cannot_rot() {
+        // Anti-rot: an exception must still describe reality. Once a variant
+        // gains a direction arrow, its no-arrow entry is dead and must go; and
+        // every exception must name a Sync table entry that really exists.
+        use regex::Regex;
+        let prose = variant_prose();
+        let no_reply = exception_names(CLIENT_TO_SERVER_WITHOUT_REPLY);
+        let no_arrow: std::collections::BTreeSet<&str> = no_arrow_kinds().into_keys().collect();
+        let not_in_prose = exception_names(PAIRING_NOT_IN_PROSE);
+        let prose_only = exception_names(PROSE_PAIRS_BUT_TABLE_DOES_NOT);
+        // Every exception table feeds this existence check. A table left out
+        // of the chain lets a phantom row (`NoSuchMethodTypo`) sit green, so
+        // the fifth one belongs here too.
+        let no_typed_reply = exception_names(SYNC_REQ_WITHOUT_TYPED_REPLY);
+        let all: Vec<&str> = no_reply
+            .iter()
+            .chain(no_arrow.iter())
+            .chain(no_typed_reply.iter())
+            .chain(not_in_prose.iter())
+            .chain(prose_only.iter())
+            .copied()
+            .collect();
+        for name in &all {
+            assert!(
+                parse_sync_method(name).is_some(),
+                "exception {name} is not in plana's Sync table"
+            );
+        }
+        for name in &no_arrow {
+            if let Some(p) = prose.get(*name) {
+                assert_eq!(
+                    direction_of(p),
+                    Direction::Unstated,
+                    "{name} now states a direction in its doc, so its NO_DIRECTION_IN_PROSE entry is stale"
+                );
+            }
+        }
+        for name in &no_reply {
+            if let Some(p) = prose.get(*name) {
+                assert_eq!(
+                    direction_of(p),
+                    Direction::ClientToServer,
+                    "{name} no longer reads as client -> server, so its CLIENT_TO_SERVER_WITHOUT_REPLY entry is stale"
+                );
+            }
+        }
+        // The staleness tests below use the SAME regex the pairing pin reads
+        // prose with, not a substring: `Ping` says "answered by the payload-free
+        // `Sync.Pong`", which is not a variant pairing and must not count.
+        let answered_by = Regex::new(r"[Aa]nswered by `([A-Za-z0-9_]+)`").unwrap();
+        for name in &prose_only {
+            if let Some(p) = prose.get(*name) {
+                assert!(
+                    answered_by.is_match(p),
+                    "{name} no longer declares a parseable answer in prose, so its PROSE_PAIRS_BUT_TABLE_DOES_NOT entry is stale"
+                );
+            }
+        }
+        // The fifth table, symmetric with the others: it only lists requests
+        // whose prose never states a parseable `Answered by `Y'`.
+        for name in &not_in_prose {
+            if let Some(p) = prose.get(*name) {
+                assert!(
+                    !answered_by.is_match(p),
+                    "{name} now states a parseable `Answered by `Y'` in prose, so its PAIRING_NOT_IN_PROSE entry is stale; the pairing pin reads it now"
+                );
+            }
+        }
     }
 }

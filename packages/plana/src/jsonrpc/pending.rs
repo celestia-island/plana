@@ -248,6 +248,200 @@ namespace!("Sync", Sync, SyncMethod,
     PipelineDone                   as OneWay,
     ServerLogEntry             as OneWay,
     ContainerLogEntry          as OneWay,
+    // ── Typed-envelope completeness (every `SyncMessage` variant) ──
+    // `SyncMessage` in `plana-state-sync` is the typed envelope: the bridge
+    // serializes each variant to wire method `Sync.<VariantName>`. Every
+    // variant therefore needs an entry here or a downstream consumer cannot
+    // `parse::<Method>()` it and silently falls back to "call".
+    //
+    // Kind and pairing are derived from each variant's own doc comment
+    // (`gateway/tui_types/message/types/mod.rs`, `groups.rs`). Kind decides
+    // how the CLIENT frames the call (`request` sends a UUID id and expects
+    // a reply; `prepare_notify` sends none), and there are three shapes:
+    //
+    //   SyncReq / AsyncReq WITH `=> X`
+    //     The table names a reply variant. SyncReq blocks on it; AsyncReq
+    //     receives it later through the pending-request registry.
+    //
+    //   SyncReq WITHOUT `=>`
+    //     Request -> acknowledgement. The client sends an id, but there is no
+    //     typed reply variant to name, so nothing goes after `=>`. The server
+    //     then either answers that id with an untyped result (a bare
+    //     `{devices: [...]}`, a file payload, a `{ok:true}`) or, for the
+    //     side-effect-only entries, sends no frame at all. Both groups are
+    //     listed in `SYNC_REQ_WITHOUT_TYPED_REPLY` with the reason each one
+    //     has; the pin fails on any SyncReq that omits `=>` without an entry
+    //     there.
+    //
+    //   OneWay
+    //     Nothing to pair. Mostly server -> client pushes, where no reply
+    //     exists at all; plus a few client -> server frames that are listed
+    //     in `CLIENT_TO_SERVER_WITHOUT_REPLY`.
+    //
+    // Kind decides how the CLIENT frames the call: `PendingRegistry::request`
+    // sends a UUID id, `PendingRegistry::prepare_notify` sends none. The
+    // second and third shapes therefore differ on the wire, but they are NOT
+    // derivable from one another. A client -> server frame with no `=>` can
+    // be answered with a bare result to its id (`SyncReq` here) or sit in
+    // `OneWay` (`HumanReviewResponse`, `AgentReportReply` — both DO answer
+    // that id, with an untyped `{ok:true}`). The `SyncReq` / `OneWay` split
+    // among those frames is a PRE-EXISTING master inconsistency, kept as-is
+    // and recorded row by row in the two tables above. Collapsing them would
+    // flip 13 master kinds in every manifest derived from `kind()`, so it is
+    // a wire-behaviour change deferred to its own decision — not something
+    // this table derives.
+    //
+    // Direction is the main EVIDENCE for that rule, because most frames
+    // nobody answers are server -> client pushes and most that are answered
+    // go the other way: a doc saying `server -> client` is OneWay, and a doc
+    // saying `client -> server` is SyncReq / AsyncReq paired with the reply
+    // the doc names. Direction is evidence, not the definition: a
+    // `client -> scepter` frame that scepter consumes without answering is
+    // still OneWay (`NoaHandshakeResponse`, `NoaAuthResponse` — the NOA round
+    // trip in `celestia-types/src/ws/ui/noa.rs`, where the next message is a
+    // fresh frame rather than a reply and `noa_handlers.rs` echoes no id).
+    //
+    // Seven variants state no direction at all in prose. Their kind cannot
+    // come from the doc, so the pin table carries it explicitly:
+    //   `TaskEstimateUpdated` — scepter's task service broadcasts it
+    //     (`scepter/src/state_machine/task_service.rs`).
+    //   `DashboardLayoutPush` — scepter's bridge invoker emits it
+    //     (`scepter/src/agent_manager/bridge_invoker.rs`) and the session
+    //     fan-out broadcasts it; chest only consumes it.
+    //   `ViewDataPush` — same scepter path as `DashboardLayoutPush`.
+    //   `ViewInstancePush` — same scepter path as `DashboardLayoutPush`.
+    //   `PipelineProgress` — chest's pipeline lane, a progress push.
+    //   `PipelineDone` — chest's pipeline lane, the closing push.
+    //   `NoaEventSyncAck` — a payload-level ack (`last_event_id`).
+    //
+    // `plana-state-sync`'s `sync_method_table_tests` re-derives this table
+    // from prose and carries five named exception tables, each entry with a
+    // reason: `CLIENT_TO_SERVER_WITHOUT_REPLY` (5), `NO_DIRECTION_IN_PROSE`
+    // (7), `SYNC_REQ_WITHOUT_TYPED_REPLY` (25), `PAIRING_NOT_IN_PROSE` (11),
+    // `PROSE_PAIRS_BUT_TABLE_DOES_NOT` (4).
+    // Entries whose variant has no `SyncMessage` arm at all (22 of them, the
+    // chest-only and raw-`Value` surfaces) are listed in
+    // `TABLE_ONLY_EXCEPTIONS` instead, and every other entry is checked
+    // against its own doc comment there.
+    //
+    // An entry and its `flat_aliases!` line are a pair, but only one side
+    // fails loudly: dropping the TABLE entry is a compile error (`E0599` on
+    // `Method::Sync<Variant>`), while dropping the ALIAS line compiles clean.
+    // `every_sync_entry_has_a_flat_alias` reads both lists out of this file
+    // and refuses either kind of shrinkage, so do not delete one side alone.
+    Layer2AgentToolPrompt as AsyncReq       => Layer2AgentToolPromptResponse,
+    Layer2AgentToolPromptResponse as OneWay,
+    Layer2AgentSkillPrompt as AsyncReq      => Layer2AgentSkillPromptResponse,
+    Layer2AgentSkillPromptResponse as OneWay,
+    PromptRegistryList                      => PromptRegistryListResponse,
+    PromptRegistryListResponse as OneWay,
+    PromptRegistryGet                       => PromptRegistryGetResponse,
+    PromptRegistryGetResponse as OneWay,
+    CustomAgentList                         => CustomAgentListResponse,
+    CustomAgentListResponse as OneWay,
+    SubscribeCustomAgent                    => SubscribeCustomAgentResponse,
+    SubscribeCustomAgentResponse as OneWay,
+    UnsubscribeCustomAgent                  => UnsubscribeCustomAgentResponse,
+    UnsubscribeCustomAgentResponse as OneWay,
+    StreamingTail as OneWay,
+    AutoModeUpdate as OneWay,
+    TaskEstimateUpdated as OneWay,
+    ConfigureLlmProvider                    => LlmProviderConfigured,
+    LlmProviderConfigured as OneWay,
+    RenameProvider                          => ProviderRenamed,
+    ProviderRenamed as OneWay,
+    EditProvider                            => ProviderEdited,
+    ProviderEdited as OneWay,
+    DeleteProvider                          => ProviderDeleted,
+    ProviderDeleted as OneWay,
+    ListConfiguredProviders                 => ConfiguredProvidersList,
+    ConfiguredProvidersList as OneWay,
+    UpdateModelProviderConfig               => ModelProviderConfigUpdated,
+    ModelProviderConfigUpdated as OneWay,
+    ValidateEndpoint                        => EndpointValidated,
+    EndpointValidated as OneWay,
+    UsagePeriodUpdate as OneWay,
+    RetryAgentRequest,
+    UndoRequest,
+    ReloadProviderConfig,
+    ReloadModelConfig,
+    UpdateUserConfig,
+    ReloadUserConfig,
+    ReloadAllAgentConfigs,
+    ReloadAgentConfig,
+    ListKeys                                => KeysListResponse,
+    KeysListResponse as OneWay,
+    SaveApiKey,
+    DeleteApiKey,
+    GetApiKeyInfo                           => ApiKeyInfoResponse,
+    ApiKeyInfoResponse as OneWay,
+    SearchRequest                           => SearchResponse,
+    SearchResponse as OneWay,
+    MemoryStoreRequest                      => MemoryStoreResponse,
+    MemoryStoreResponse as OneWay,
+    MemoryQueryRequest                      => MemoryQueryResponse,
+    MemoryQueryResponse as OneWay,
+    MemoryDeleteRequest                     => MemoryDeleteResponse,
+    MemoryDeleteResponse as OneWay,
+    ConversationStarted as OneWay,
+    RequestRecentMessages                   => MessagesResponse,
+    RequestOlderMessages                    => MessagesResponse,
+    MessagesResponse as OneWay,
+    CreateKnowledgeBase                     => CreateKnowledgeBaseResponse,
+    CreateKnowledgeBaseResponse as OneWay,
+    AddDocument                             => AddDocumentResponse,
+    AddDocumentResponse as OneWay,
+    QueryKnowledgeBase                      => QueryKnowledgeBaseResponse,
+    QueryKnowledgeBaseResponse as OneWay,
+    CreateSubscription                      => CreateSubscriptionResponse,
+    CreateSubscriptionResponse as OneWay,
+    SyncSubscription                        => SyncSubscriptionResponse,
+    SyncSubscriptionResponse as OneWay,
+    DeleteSubscription                      => DeleteSubscriptionResponse,
+    DeleteSubscriptionResponse as OneWay,
+    GetKnowledgeBase                        => GetKnowledgeBaseResponse,
+    GetKnowledgeBaseResponse as OneWay,
+    ListKnowledgeBases                      => ListKnowledgeBasesResponse,
+    ListKnowledgeBasesResponse as OneWay,
+    DeleteKnowledgeBase                     => DeleteKnowledgeBaseResponse,
+    DeleteKnowledgeBaseResponse as OneWay,
+    IndustrialDiscoveryPush as OneWay,
+    SwitchWorkspace                         => SwitchWorkspaceResponse,
+    SwitchWorkspaceResponse as OneWay,
+    SetClientCwd,
+    PushWorkspaceFiles                      => PushWorkspaceFilesAck,
+    PushWorkspaceFilesAck as OneWay,
+    RequestWorkspaceFiles,
+    WorkspaceReady as OneWay,
+    RequestNoaHandshake as OneWay,
+    NoaHandshakeResponse as OneWay,
+    NoaAuthRequest as OneWay,
+    NoaAuthResponse as OneWay,
+    NoaReady as OneWay,
+    NoaEventSync as OneWay,
+    NoaEventSyncAck as OneWay,
+    FileTree as OneWay,
+    FileRead as OneWay,
+    BridgeNetwork as OneWay,
+    BadgeTransition as OneWay,
+    WebUiControl                            => WebUiControlResponse,
+    WebUiControlResponse as OneWay,
+    WebUiStatus as OneWay,
+    RequestWebUiStatus                      => WebUiStatus,
+    SubscribeContainerLogs                  => SubscribeContainerLogsResponse,
+    SubscribeContainerLogsResponse as OneWay,
+    UnsubscribeContainerLogs                => UnsubscribeContainerLogsResponse,
+    UnsubscribeContainerLogsResponse as OneWay,
+    SubscribeServerLogs                     => SubscribeServerLogsResponse,
+    SubscribeServerLogsResponse as OneWay,
+    UnsubscribeServerLogs                   => UnsubscribeServerLogsResponse,
+    UnsubscribeServerLogsResponse as OneWay,
+    ArbiterStatus                           => ArbiterStatusResponse,
+    ArbiterStatusResponse as OneWay,
+    ArbiterLockdown                         => ArbiterLockdownResponse,
+    ArbiterLockdownResponse as OneWay,
+    ArbiterRestore                          => ArbiterRestoreResponse,
+    ArbiterRestoreResponse as OneWay,
 );
 
 namespace!(
@@ -485,6 +679,120 @@ flat_aliases!(
     PipelineDone,
     ServerLogEntry,
     ContainerLogEntry,
+    // ── Typed-envelope completeness (mirrors the Sync table above) ──
+    Layer2AgentToolPrompt,
+    Layer2AgentToolPromptResponse,
+    Layer2AgentSkillPrompt,
+    Layer2AgentSkillPromptResponse,
+    PromptRegistryList,
+    PromptRegistryListResponse,
+    PromptRegistryGet,
+    PromptRegistryGetResponse,
+    CustomAgentList,
+    CustomAgentListResponse,
+    SubscribeCustomAgent,
+    SubscribeCustomAgentResponse,
+    UnsubscribeCustomAgent,
+    UnsubscribeCustomAgentResponse,
+    StreamingTail,
+    AutoModeUpdate,
+    TaskEstimateUpdated,
+    ConfigureLlmProvider,
+    LlmProviderConfigured,
+    RenameProvider,
+    ProviderRenamed,
+    EditProvider,
+    ProviderEdited,
+    DeleteProvider,
+    ProviderDeleted,
+    ListConfiguredProviders,
+    ConfiguredProvidersList,
+    UpdateModelProviderConfig,
+    ModelProviderConfigUpdated,
+    ValidateEndpoint,
+    EndpointValidated,
+    UsagePeriodUpdate,
+    RetryAgentRequest,
+    UndoRequest,
+    ReloadProviderConfig,
+    ReloadModelConfig,
+    UpdateUserConfig,
+    ReloadUserConfig,
+    ReloadAllAgentConfigs,
+    ReloadAgentConfig,
+    ListKeys,
+    KeysListResponse,
+    SaveApiKey,
+    DeleteApiKey,
+    GetApiKeyInfo,
+    ApiKeyInfoResponse,
+    SearchRequest,
+    SearchResponse,
+    MemoryStoreRequest,
+    MemoryStoreResponse,
+    MemoryQueryRequest,
+    MemoryQueryResponse,
+    MemoryDeleteRequest,
+    MemoryDeleteResponse,
+    ConversationStarted,
+    RequestRecentMessages,
+    RequestOlderMessages,
+    MessagesResponse,
+    CreateKnowledgeBase,
+    CreateKnowledgeBaseResponse,
+    AddDocument,
+    AddDocumentResponse,
+    QueryKnowledgeBase,
+    QueryKnowledgeBaseResponse,
+    CreateSubscription,
+    CreateSubscriptionResponse,
+    SyncSubscription,
+    SyncSubscriptionResponse,
+    DeleteSubscription,
+    DeleteSubscriptionResponse,
+    GetKnowledgeBase,
+    GetKnowledgeBaseResponse,
+    ListKnowledgeBases,
+    ListKnowledgeBasesResponse,
+    DeleteKnowledgeBase,
+    DeleteKnowledgeBaseResponse,
+    IndustrialDiscoveryPush,
+    SwitchWorkspace,
+    SwitchWorkspaceResponse,
+    SetClientCwd,
+    PushWorkspaceFiles,
+    PushWorkspaceFilesAck,
+    RequestWorkspaceFiles,
+    WorkspaceReady,
+    RequestNoaHandshake,
+    NoaHandshakeResponse,
+    NoaAuthRequest,
+    NoaAuthResponse,
+    NoaReady,
+    NoaEventSync,
+    NoaEventSyncAck,
+    FileTree,
+    FileRead,
+    BridgeNetwork,
+    BadgeTransition,
+    WebUiControl,
+    WebUiControlResponse,
+    WebUiStatus,
+    RequestWebUiStatus,
+    SubscribeContainerLogs,
+    SubscribeContainerLogsResponse,
+    UnsubscribeContainerLogs,
+    UnsubscribeContainerLogsResponse,
+    SubscribeServerLogs,
+    SubscribeServerLogsResponse,
+    UnsubscribeServerLogs,
+    UnsubscribeServerLogsResponse,
+    ArbiterStatus,
+    ArbiterStatusResponse,
+    ArbiterLockdown,
+    ArbiterLockdownResponse,
+    ArbiterRestore,
+    ArbiterRestoreResponse,
 );
 flat_aliases!(
     Cli,
@@ -774,6 +1082,87 @@ mod tests {
         r.on_response(f["id"].as_str().unwrap(), serde_json::json!({"ok":true}));
         assert_eq!(h.wait().await.unwrap(), serde_json::json!({"ok":true}));
     }
+
+    // ══════════════════════════════════════════════════════════════
+    // Table / flat-alias agreement
+    // ══════════════════════════════════════════════════════════════
+    //
+    // A namespace entry and its `flat_aliases!` line are two hand-written
+    // copies of the same name. Dropping the TABLE entry is a compile error
+    // (`E0599` on `Method::Sync<Variant>`), but dropping only the ALIAS line
+    // compiles clean — nothing names it. This pin reads the file itself so
+    // neither side can shrink alone.
+    //
+    // It lives here, beside the macro that generates the aliases, so the
+    // `include_str!` stays inside one crate: `plana-state-sync` is published,
+    // and a path into a sibling checkout does not exist in a packaged crate.
+    const PENDING_SRC: &str = include_str!("pending.rs");
+
+    /// Names in one `flat_aliases!` block, in declaration order.
+    fn alias_names(src: &str, namespace: &str) -> Vec<String> {
+        // Scan for `flat_aliases!(` then take lines until the first line that
+        // is exactly `);` at column 0. Splitting on the literal `);` instead
+        // would truncate the list at the first comment containing it.
+        let start = src
+            .split("flat_aliases!(")
+            .skip(1)
+            .find(|blk| {
+                // The macro call line ends right after the paren, so the
+                // namespace is the first NON-EMPTY line of the block.
+                blk.lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    // The namespace line carries a trailing comma.
+                    .is_some_and(|first| first.trim_end_matches(',') == namespace)
+            })
+            .unwrap_or_else(|| panic!("no flat_aliases! block for {namespace}"));
+        let mut names = Vec::new();
+        for line in start.lines().skip(1) {
+            if line == ");" {
+                break;
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with("//") {
+                continue;
+            }
+            names.push(trimmed.trim_end_matches(',').to_string());
+        }
+        names
+    }
+
+    #[test]
+    fn every_sync_entry_has_a_flat_alias() {
+        use strum::IntoEnumIterator;
+        // The block opens with the namespace (`Sync`) then the inner enum
+        // (`SyncMethod`); neither is a variant name.
+        let aliased: std::collections::BTreeSet<String> = alias_names(PENDING_SRC, "Sync")
+            .into_iter()
+            .filter(|n| n != "Sync" && n != "SyncMethod")
+            .collect();
+        let tabled: std::collections::BTreeSet<String> = SyncMethod::iter()
+            .map(|m| {
+                m.wire()
+                    .strip_prefix("Sync.")
+                    .expect("every Sync entry carries the Sync. prefix")
+                    .to_string()
+            })
+            .collect();
+        let missing: Vec<&str> = tabled
+            .iter()
+            .map(String::as_str)
+            .filter(|n| !aliased.contains(*n))
+            .collect();
+        let extra: Vec<&String> = aliased.iter().filter(|a| !tabled.contains(*a)).collect();
+        assert!(
+            missing.is_empty(),
+            "these Sync table entries have no flat alias (add them to flat_aliases!): {missing:#?}"
+        );
+        assert!(
+            extra.is_empty(),
+            "these flat aliases have no Sync table entry: {extra:#?}"
+        );
+    }
+
     #[test]
     fn test_prepare_notify() {
         let f =

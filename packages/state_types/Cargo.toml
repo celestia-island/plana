@@ -39,6 +39,12 @@ plana-celestia-types.workspace = true
 regex.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+# `VariantNames` on `SyncMessage`: the pin tests in
+# `gateway/tui_types/message/types/mod.rs` need the variant list as data so
+# `plana`'s `Sync.*` method table can be checked against the enum mechanically
+# (the crate cannot reach the enum from the other side: `plana` is this
+# crate's dependency, so the table's owner cannot name `SyncMessage`).
+strum = { workspace = true }
 thiserror.workspace = true
 toml.workspace = true
 tracing.workspace = true
