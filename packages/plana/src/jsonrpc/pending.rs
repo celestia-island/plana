@@ -254,18 +254,35 @@ namespace!("Sync", Sync, SyncMethod,
     // variant therefore needs an entry here or a downstream consumer cannot
     // `parse::<Method>()` it and silently falls back to "call".
     //
-    // Kind and pairing are derived from the direction statement on each
-    // variant's own doc comment (`gateway/tui_types/message/types/mod.rs`,
-    // `groups.rs`):
-    //   server -> client  => OneWay (a push; nobody waits on it)
-    //   client -> server  => SyncReq / AsyncReq, paired with the reply
-    //                        variant that the doc names.
-    // Three names carry no direction arrow in prose and are pinned from the
-    // sending code instead: `TaskEstimateUpdated` (scepter's task service
-    // broadcasts it), `NoaHandshakeResponse` / `NoaAuthResponse` (the client
-    // halves of the NOA round trip in `celestia-types/src/ws/ui/noa.rs`).
-    // The tests in `plana-state-sync`'s `SyncMessage` module re-derive both
-    // directions and fail if this table drifts from the enum.
+    // Kind and pairing are derived from each variant's own doc comment
+    // (`gateway/tui_types/message/types/mod.rs`, `groups.rs`). The rule is
+    // about WAITING, not about direction:
+    //   OneWay   = the sender does not wait for a reply (a push).
+    //   SyncReq  = the sender blocks on one paired reply variant.
+    //   AsyncReq = the sender waits too, but the reply arrives later
+    //              through the pending-request registry.
+    // Direction is the main EVIDENCE for that, because most frames that
+    // nobody answers are server -> client pushes and most that are answered
+    // go the other way: a doc saying `server -> client` is OneWay, and a doc
+    // saying `client -> server` is SyncReq / AsyncReq paired with the reply
+    // the doc names. Direction is evidence, not the definition: a
+    // `client -> scepter` frame that scepter consumes without answering is
+    // still OneWay (`NoaHandshakeResponse`, `NoaAuthResponse` — the NOA round
+    // trip in `celestia-types/src/ws/ui/noa.rs`, where the next message is a
+    // fresh frame rather than a reply and `noa_handlers.rs` echoes no id).
+    //
+    // One variant has no direction arrow in prose at all:
+    // `TaskEstimateUpdated`, pinned from scepter's task service, which
+    // broadcasts it (`state_machine/task_service.rs`).
+    //
+    // Those three are the tables `plana-state-sync`'s
+    // `sync_method_table_tests` carries as named exceptions; every other
+    // entry is re-derived from prose there, so a doc comment and this table
+    // cannot drift apart silently.
+    //
+    // An entry and its `flat_aliases!` line are a pair: the alias list below
+    // is generated from the same variant names, and dropping one side alone
+    // is a compile error (`E0599` on `Method::Sync<Variant>`), not a warning.
     Layer2AgentToolPrompt as AsyncReq       => Layer2AgentToolPromptResponse,
     Layer2AgentToolPromptResponse as OneWay,
     Layer2AgentSkillPrompt as AsyncReq      => Layer2AgentSkillPromptResponse,

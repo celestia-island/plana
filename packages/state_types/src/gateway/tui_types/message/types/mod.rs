@@ -3456,4 +3456,426 @@ mod sync_method_table_tests {
             "these Sync requests pair with a reply that has no SyncMessage variant: {dangling:?}"
         );
     }
+
+    // ── Prose-derived guards ─────────────────────────────────────
+    //
+    // The tables above are hand-written data, so a pin that only compares them
+    // against themselves cannot catch a wrong entry: `NoaAuthResponse as
+    // SyncReq` and `QueryKnowledgeBase => GetKnowledgeBaseResponse` both stay
+    // green under self-comparison (both were live defects until a reviewer
+    // mutated them). These tests instead RE-DERIVE kind and pairing from the
+    // variant doc comments, so prose and table have to agree.
+
+    const GROUPS_SRC: &str = include_str!("groups.rs");
+    const TYPES_SRC: &str = include_str!("mod.rs");
+
+    /// Which way a variant's doc comment says the frame travels.
+    #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+    enum Direction {
+        ServerToClient,
+        ClientToServer,
+        Bidirectional,
+        Unstated,
+    }
+
+    /// `scepter` is the server side of this protocol, so `scepter -> client`
+    /// counts as server -> client.
+    fn direction_of(prose: &str) -> Direction {
+        let norm = prose.replace('\u{2192}', "->").to_lowercase();
+        if norm.contains("bidirectional") || norm.contains("<->") {
+            return Direction::Bidirectional;
+        }
+        let s2c = norm.contains("server -> client") || norm.contains("scepter -> client");
+        let c2s = norm.contains("client -> server") || norm.contains("client -> scepter");
+        match (s2c, c2s) {
+            (true, false) => Direction::ServerToClient,
+            (false, true) => Direction::ClientToServer,
+            (true, true) => Direction::Bidirectional,
+            (false, false) => Direction::Unstated,
+        }
+    }
+
+    /// Every variant's own doc comment, from both files that carry prose: the
+    /// enum arms in this module and the `groups` constants (which are richer
+    /// for several variants).
+    fn variant_prose() -> std::collections::BTreeMap<String, String> {
+        use regex::Regex;
+        let mut out: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+
+        // `groups.rs`: `/// ...` lines immediately above `pub const _: &str = "Name";`
+        let const_re = Regex::new(r#"pub const [A-Z0-9_]+: &str = "([A-Za-z0-9_]+)";"#).unwrap();
+        let mut pending: Vec<String> = Vec::new();
+        for line in GROUPS_SRC.lines() {
+            let t = line.trim();
+            if let Some(rest) = t.strip_prefix("///") {
+                pending.push(rest.trim().to_string());
+                continue;
+            }
+            if let Some(c) = const_re.captures(t) {
+                let entry = out.entry(c[1].to_string()).or_default();
+                if !entry.is_empty() {
+                    entry.push(' ');
+                }
+                entry.push_str(&pending.join(" "));
+            }
+            if !t.is_empty() {
+                pending.clear();
+            }
+        }
+
+        // `mod.rs`: doc lines at enum-arm indentation, then the variant name.
+        let arm_re = Regex::new(r"^    ([A-Z][A-Za-z0-9_]*)\s*(\{|,|\(|$)").unwrap();
+        let mut pending: Vec<String> = Vec::new();
+        for line in TYPES_SRC.lines() {
+            if let Some(rest) = line.strip_prefix("    ///") {
+                pending.push(rest.trim().to_string());
+                continue;
+            }
+            if line.starts_with("    //") {
+                continue;
+            }
+            if line.trim().is_empty() {
+                continue;
+            }
+            if let Some(c) = arm_re.captures(line) {
+                let entry = out.entry(c[1].to_string()).or_default();
+                if !entry.is_empty() {
+                    entry.push(' ');
+                }
+                entry.push_str(&pending.join(" "));
+                pending.clear();
+            } else {
+                pending.clear();
+            }
+        }
+        out
+    }
+
+    /// Client -> server frames that do NOT wait for a reply, so they are
+    /// `OneWay` despite their direction. Kind follows whether the sender waits,
+    /// not which way the frame travels — these are the cases that prove it.
+    const CLIENT_TO_SERVER_WITHOUT_REPLY: &[(&str, &str)] = &[
+        (
+            "UserMessage",
+            "A client turn is a notification: the server answers with the streaming-chunk / report family on its own schedule, not with one paired reply, so the sender does not wait.",
+        ),
+        (
+            "AgentReportReply",
+            "The client's answer to an `AgentReport` query. It closes an inquiry the SERVER opened; the client has nothing to wait for.",
+        ),
+        (
+            "HumanReviewResponse",
+            "Same shape as `AgentReportReply`: the client's verdict on a `HumanReviewRequest` the server raised, so the sender waits for nothing.",
+        ),
+        (
+            "NoaHandshakeResponse",
+            "NOA round-trip step 2 (client -> scepter). Scepter consumes it and sends the next step as a fresh frame (`NoaAuthRequest`); `noa_handlers.rs` echoes no id, so there is no paired reply.",
+        ),
+        (
+            "NoaAuthResponse",
+            "NOA round-trip step 4 (client -> scepter). Scepter consumes it and answers with `NoaReady`, a separate push, not a reply to this frame.",
+        ),
+    ];
+
+    /// Variants whose doc comment states no direction at all. Each is pinned
+    /// here instead, from the code that sends it.
+    const NO_DIRECTION_IN_PROSE: &[(&str, &str)] = &[
+        (
+            "TaskEstimateUpdated",
+            "Scepter's task service broadcasts it (`state_machine/task_service.rs`).",
+        ),
+        (
+            "DashboardLayoutPush",
+            "Doc says `agent -> webui panel`, a direction the server/client vocabulary does not name; it is a chest push.",
+        ),
+        (
+            "ViewDataPush",
+            "Doc says `widget data push for a dashboard layout` with no direction; a chest push alongside `DashboardLayoutPush`.",
+        ),
+        (
+            "ViewInstancePush",
+            "Doc says `widget create/update/delete on an existing layout` with no direction; a chest push alongside `DashboardLayoutPush`.",
+        ),
+        (
+            "PipelineProgress",
+            "Doc says `media-pipeline progress push from the chest backend`, which is the server side of this link; a chest push.",
+        ),
+        (
+            "PipelineDone",
+            "Doc says `terminal push for a pipeline run` with no direction; the closing half of the `PipelineProgress` pair, a chest push.",
+        ),
+        (
+            "NoaEventSyncAck",
+            "Acknowledges a `NoaEventSync` batch in either direction. The ack is a payload field (`last_event_id`), not a JSON-RPC reply, so nobody waits on an id.",
+        ),
+    ];
+
+    /// Requests whose doc comment never says `Answered by`, so the pairing pin
+    /// has nothing to check them against. Either the reply is a documented
+    /// method with no variant, or the doc deliberately leaves it unpaired.
+    const PAIRING_NOT_IN_PROSE: &[(&str, &str)] = &[
+        (
+            "Ping",
+            "Reply is `Pong`, a payload-free method with no variant here.",
+        ),
+        (
+            "RequestFullSnapshot",
+            "Reply is `FullSnapshot`, a method with no variant here; only the per-domain snapshots carry a payload.",
+        ),
+        (
+            "AskHumanReply",
+            "Doc names `AskHumanReplyResponse` as the async reply, which is a method with no variant here.",
+        ),
+        (
+            "PromptRegistryList",
+            "`PromptRegistryListResponse` doc says `Reply to`.",
+        ),
+        (
+            "PromptRegistryGet",
+            "`PromptRegistryGetResponse` doc says `The served document`.",
+        ),
+        (
+            "MemoryStoreRequest",
+            "`MemoryStoreResponse` doc says `returns the new node_id`.",
+        ),
+        (
+            "MemoryQueryRequest",
+            "`MemoryQueryResponse` doc says `echoes query`.",
+        ),
+        (
+            "MemoryDeleteRequest",
+            "`MemoryDeleteResponse` doc says `deleted reports whether`.",
+        ),
+        (
+            "GetKnowledgeBase",
+            "`GetKnowledgeBaseResponse` doc says `knowledge_base as an optional`.",
+        ),
+        (
+            "ArbiterLockdown",
+            "`ArbiterLockdownResponse` doc says `Outcome of ArbiterLockdown`.",
+        ),
+        (
+            "ArbiterRestore",
+            "`ArbiterRestoreResponse` doc says `Outcome of ArbiterRestore`.",
+        ),
+    ];
+
+    /// Requests the prose pairs with a reply that the table leaves unpaired.
+    /// Pre-existing on master: the doc's `answered by` names a notification
+    /// rather than an id reply, so pairing them would change `response()`.
+    const PROSE_PAIRS_BUT_TABLE_DOES_NOT: &[(&str, &str)] = &[
+        (
+            "HumanReviewRequest",
+            "Doc says `answered by HumanReviewResponse`, but the verdict arrives as its own `OneWay` frame correlated by `review_id`, not as a JSON-RPC id reply — and the request itself is a `server -> client` push (topic `human_review`). Master has always declared both halves `OneWay`; pairing them would make `response()` claim an id correlation the engine does not do.",
+        ),
+        (
+            "ListPolemosDevices",
+            "Doc says `answered by PolemosDeviceList`, but that is a separate roster push, not an id reply; pairing it would make `response()` claim a correlation the engine does not do.",
+        ),
+        (
+            "RequestFileTree",
+            "Doc says `answered by FileTree`; the relay answers on the same channel without an id, so the table leaves it unpaired (master state, unchanged here).",
+        ),
+        (
+            "RequestFileRead",
+            "Doc says `answered by FileRead`; same relay shape as `RequestFileTree` (master state, unchanged here).",
+        ),
+    ];
+
+    fn exception_names<'a>(table: &'a [(&'a str, &'a str)]) -> std::collections::BTreeSet<&'a str> {
+        let names: std::collections::BTreeSet<&str> = table.iter().map(|(n, _)| *n).collect();
+        assert_eq!(
+            names.len(),
+            table.len(),
+            "an exception table repeats a name"
+        );
+        for (name, reason) in table {
+            assert!(!reason.trim().is_empty(), "exception {name} needs a reason");
+        }
+        names
+    }
+
+    #[test]
+    fn kind_matches_the_direction_the_doc_states() {
+        // OneWay = the sender does not wait; SyncReq / AsyncReq = it does.
+        // Direction is the evidence: a `server -> client` frame is a push, and
+        // a `client -> server` frame is a request unless the named exception
+        // table says the receiver never answers it.
+        use strum::IntoEnumIterator;
+        let prose = variant_prose();
+        assert!(
+            prose.len() >= 220,
+            "prose extraction found only {} variants; the parser is broken",
+            prose.len()
+        );
+        let no_reply = exception_names(CLIENT_TO_SERVER_WITHOUT_REPLY);
+        let no_arrow = exception_names(NO_DIRECTION_IN_PROSE);
+        let mut wrong = Vec::new();
+        for method in plana::jsonrpc::pending::SyncMethod::iter() {
+            let wire = method.wire();
+            let name = wire
+                .strip_prefix("Sync.")
+                .expect("every Sync namespace entry carries the Sync. prefix");
+            let Some(prose_text) = prose.get(name) else {
+                continue; // table-only entry, covered by TABLE_ONLY_EXCEPTIONS
+            };
+            let direction = direction_of(prose_text);
+            let one_way = method.is_one_way();
+            match direction {
+                Direction::ServerToClient => {
+                    if !one_way {
+                        wrong.push(format!(
+                            "{name}: doc says server -> client, table says {:?}",
+                            method.kind()
+                        ));
+                    }
+                }
+                Direction::Bidirectional => {
+                    // A batch exchanged both ways carries no id reply.
+                    if !one_way {
+                        wrong.push(format!(
+                            "{name}: doc says bidirectional, table says {:?}",
+                            method.kind()
+                        ));
+                    }
+                }
+                Direction::ClientToServer => {
+                    if one_way && !no_reply.contains(name) {
+                        wrong.push(format!(
+                            "{name}: doc says client -> server but the table says OneWay; if the receiver really does not answer, add it to CLIENT_TO_SERVER_WITHOUT_REPLY with the reason"
+                        ));
+                    }
+                    if !one_way && no_reply.contains(name) {
+                        wrong.push(format!(
+                            "{name}: listed in CLIENT_TO_SERVER_WITHOUT_REPLY but the table waits for a reply; one of the two is stale"
+                        ));
+                    }
+                }
+                Direction::Unstated => {
+                    if !no_arrow.contains(name) {
+                        wrong.push(format!(
+                            "{name}: doc states no direction; pin it in NO_DIRECTION_IN_PROSE with the code that sends it"
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "kind disagrees with the variant prose: {wrong:#?}"
+        );
+    }
+
+    #[test]
+    fn prose_pairings_are_what_the_table_declares() {
+        // If a request's doc says `Answered by `Y'`, the table must pair it with
+        // exactly Y. A wrong pairing (`QueryKnowledgeBase => GetKnowledgeBaseResponse`)
+        // stays green under any self-comparison; only re-reading the prose catches it.
+        use regex::Regex;
+        use strum::IntoEnumIterator;
+        let prose = variant_prose();
+        let answered_by = Regex::new(r"[Aa]nswered by `([A-Za-z0-9_]+)`").unwrap();
+        let not_in_prose = exception_names(PAIRING_NOT_IN_PROSE);
+        let prose_only = exception_names(PROSE_PAIRS_BUT_TABLE_DOES_NOT);
+        let mut wrong = Vec::new();
+        let mut unlisted = Vec::new();
+        for method in plana::jsonrpc::pending::SyncMethod::iter() {
+            let wire = method.wire();
+            let name = wire
+                .strip_prefix("Sync.")
+                .expect("every Sync namespace entry carries the Sync. prefix");
+            let Some(prose_text) = prose.get(name) else {
+                continue;
+            };
+            let declared = method.response().map(|r| {
+                r.wire()
+                    .strip_prefix("Sync.")
+                    .expect("reply carries the Sync. prefix")
+                    .to_string()
+            });
+            match (answered_by.captures(prose_text), declared) {
+                (Some(c), Some(table_reply)) => {
+                    let prose_reply = &c[1];
+                    if prose_reply != table_reply {
+                        wrong.push(format!(
+                            "{name}: doc says answered by {prose_reply}, table pairs {table_reply}"
+                        ));
+                    }
+                }
+                (Some(c), None) => {
+                    if !prose_only.contains(name) {
+                        wrong.push(format!(
+                            "{name}: doc says answered by {} but the table pairs nothing; either add `=> {}` or pin it in PROSE_PAIRS_BUT_TABLE_DOES_NOT",
+                            &c[1], &c[1]
+                        ));
+                    }
+                }
+                (None, Some(_)) => {
+                    if !not_in_prose.contains(name) {
+                        unlisted.push(name.to_string());
+                    }
+                }
+                (None, None) => {}
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "pairings disagree with the prose: {wrong:#?}"
+        );
+        assert!(
+            unlisted.is_empty(),
+            "these entries pair a reply their doc never mentions; write `Answered by` into the doc or pin them in PAIRING_NOT_IN_PROSE: {unlisted:#?}"
+        );
+    }
+
+    #[test]
+    fn exception_tables_cannot_rot() {
+        // Anti-rot: an exception must still describe reality. Once a variant
+        // gains a direction arrow, its no-arrow entry is dead and must go; and
+        // every exception must name a Sync table entry that really exists.
+        let prose = variant_prose();
+        let no_reply = exception_names(CLIENT_TO_SERVER_WITHOUT_REPLY);
+        let no_arrow = exception_names(NO_DIRECTION_IN_PROSE);
+        let not_in_prose = exception_names(PAIRING_NOT_IN_PROSE);
+        let prose_only = exception_names(PROSE_PAIRS_BUT_TABLE_DOES_NOT);
+        let all: Vec<&str> = no_reply
+            .iter()
+            .chain(no_arrow.iter())
+            .chain(not_in_prose.iter())
+            .chain(prose_only.iter())
+            .copied()
+            .collect();
+        for name in &all {
+            assert!(
+                parse_sync_method(name).is_some(),
+                "exception {name} is not in plana's Sync table"
+            );
+        }
+        for name in &no_arrow {
+            if let Some(p) = prose.get(*name) {
+                assert_eq!(
+                    direction_of(p),
+                    Direction::Unstated,
+                    "{name} now states a direction in its doc, so its NO_DIRECTION_IN_PROSE entry is stale"
+                );
+            }
+        }
+        for name in &no_reply {
+            if let Some(p) = prose.get(*name) {
+                assert_eq!(
+                    direction_of(p),
+                    Direction::ClientToServer,
+                    "{name} no longer reads as client -> server, so its CLIENT_TO_SERVER_WITHOUT_REPLY entry is stale"
+                );
+            }
+        }
+        for name in &prose_only {
+            if let Some(p) = prose.get(*name) {
+                assert!(
+                    p.contains("nswered by"),
+                    "{name} no longer declares an answer in prose, so its PROSE_PAIRS_BUT_TABLE_DOES_NOT entry is stale"
+                );
+            }
+        }
+    }
 }
