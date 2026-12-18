@@ -10,7 +10,9 @@ pub struct WorkspaceOriginError(#[from] OriginNodeIdError);
 
 /// One origin node id failed shape validation.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("origin node id must match the fleet node-id grammar ^[a-z0-9-]{{3,64}}$ (evernight registry contract)")]
+#[error(
+    "origin node id must match the fleet node-id grammar ^[a-z0-9-]{{3,64}}$ (evernight registry contract)"
+)]
 pub struct OriginNodeIdError;
 
 /// Shared shape rule for edge-node origin ids (routing/provenance metadata).
@@ -33,7 +35,9 @@ pub fn validate_origin_node_id(raw: &str) -> Result<&str, OriginNodeIdError> {
     let trimmed = raw.trim();
     let len = trimmed.chars().count();
     let shape_ok = (3..=64).contains(&len)
-        && trimmed.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
     if !shape_ok {
         return Err(OriginNodeIdError);
     }
@@ -1186,14 +1190,14 @@ mod tests {
             "\t\n",
             "a\u{0000}b",
             "a\u{001f}b",
-            "ab",       // below the 3-char floor
-            "Node-A",   // uppercase
-            "node_a",   // underscore is not in the grammar
-            "node.a",   // punctuation
+            "ab",                       // below the 3-char floor
+            "Node-A",                   // uppercase
+            "node_a",                   // underscore is not in the grammar
+            "node.a",                   // punctuation
             "\u{8282}\u{70b9}\u{4e00}", // Unicode outside the fleet grammar
-            "nod\u{0435}A", // confusable Cyrillic e + uppercase
-            overlong.as_str(),     // 65 chars, one past the ceiling
-            overlong_50k.as_str(), // grossly overlong
+            "nod\u{0435}A",             // confusable Cyrillic e + uppercase
+            overlong.as_str(),          // 65 chars, one past the ceiling
+            overlong_50k.as_str(),      // grossly overlong
         ] {
             let err = WorkspaceIdentity::local("/proj")
                 .with_origin_node_id(bad)

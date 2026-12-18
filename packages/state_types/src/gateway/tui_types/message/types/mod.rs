@@ -3167,8 +3167,7 @@ mod tests {
         ];
         let nul_slot = vec![Some("n\u{0000}de".to_string()), None];
         assert!(
-            plana_core::validate_aligned_origin_node_ids(Some(&sources), Some(&nul_slot))
-                .is_err(),
+            plana_core::validate_aligned_origin_node_ids(Some(&sources), Some(&nul_slot)).is_err(),
             "NUL inside an aligned slot must fail at the shared rule"
         );
         let blank_slot = vec![Some("   ".to_string()), None];
