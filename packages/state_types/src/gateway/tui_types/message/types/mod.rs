@@ -2986,7 +2986,10 @@ mod tests {
         let Message::Sync(sync) = msg else {
             panic!("expected Sync variant");
         };
-        let SyncMessage::OpenWorkspace { uri, extra_sources, .. } = &*sync else {
+        let SyncMessage::OpenWorkspace {
+            uri, extra_sources, ..
+        } = &*sync
+        else {
             panic!("expected OpenWorkspace variant");
         };
         assert_eq!(uri, "git://https://github.com/org/repo.git");
@@ -3097,7 +3100,9 @@ mod tests {
             "primary origin must survive the round trip"
         );
         assert_eq!(
-            extra_origin_node_ids.as_deref().map(<[Option<String>]>::to_vec),
+            extra_origin_node_ids
+                .as_deref()
+                .map(<[Option<String>]>::to_vec),
             Some(vec![Some("celestia-042".to_string()), None]),
             "per-extra origins must stay aligned and keep the null slot"
         );
@@ -3106,8 +3111,7 @@ mod tests {
         // serde writes the explicit null, keeping the index alignment on wire.
         let stamped_wire = serde_json::to_value(&sync).expect("stamped open must serialize");
         assert_eq!(
-            stamped_wire["origin_node_id"],
-            "celestia-042",
+            stamped_wire["origin_node_id"], "celestia-042",
             "primary origin must serialize on the wire"
         );
         assert_eq!(
@@ -3130,20 +3134,20 @@ mod tests {
         ];
 
         // Aligned shapes pass.
-        assert!(plana_core::validate_aligned_origin_node_ids(
-            Some(&sources),
-            Some(&[Some("celestia-042".to_string()), None]),
-        )
-        .is_ok());
+        assert!(
+            plana_core::validate_aligned_origin_node_ids(
+                Some(&sources),
+                Some(&[Some("celestia-042".to_string()), None]),
+            )
+            .is_ok()
+        );
         assert!(plana_core::validate_aligned_origin_node_ids(Some(&sources), None).is_ok());
 
         // Every mismatch shape fails.
         assert!(plana_core::validate_aligned_origin_node_ids(Some(&sources), Some(&[])).is_err());
-        assert!(plana_core::validate_aligned_origin_node_ids(
-            Some(&sources),
-            Some(&[None]),
-        )
-        .is_err());
+        assert!(
+            plana_core::validate_aligned_origin_node_ids(Some(&sources), Some(&[None]),).is_err()
+        );
         assert!(plana_core::validate_aligned_origin_node_ids(
             Some(&sources),
             Some(&[None, None, None]),

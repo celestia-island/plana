@@ -124,11 +124,23 @@ impl WorkspaceIdentity {
     }
 
     pub fn local(path: impl Into<String>) -> Self {
-        Self::from_parts(path.into(), WorkspaceConnectionKind::LocalFilesystem, None, None, None)
+        Self::from_parts(
+            path.into(),
+            WorkspaceConnectionKind::LocalFilesystem,
+            None,
+            None,
+            None,
+        )
     }
 
     pub fn volume(volume_name: impl Into<String>) -> Self {
-        Self::from_parts(volume_name.into(), WorkspaceConnectionKind::DockerVolume, None, None, None)
+        Self::from_parts(
+            volume_name.into(),
+            WorkspaceConnectionKind::DockerVolume,
+            None,
+            None,
+            None,
+        )
     }
 
     pub fn polemos(
@@ -146,11 +158,23 @@ impl WorkspaceIdentity {
     }
 
     pub fn git_remote(repo_url: impl Into<String>) -> Self {
-        Self::from_parts(repo_url.into(), WorkspaceConnectionKind::GitRemote, None, None, None)
+        Self::from_parts(
+            repo_url.into(),
+            WorkspaceConnectionKind::GitRemote,
+            None,
+            None,
+            None,
+        )
     }
 
     pub fn ephemeral(uuid: Uuid) -> Self {
-        Self::from_parts(uuid.to_string(), WorkspaceConnectionKind::Ephemeral, None, None, None)
+        Self::from_parts(
+            uuid.to_string(),
+            WorkspaceConnectionKind::Ephemeral,
+            None,
+            None,
+            None,
+        )
     }
 
     pub fn noa_remote(remote_name: impl Into<String>, path: impl Into<String>) -> Self {
@@ -179,7 +203,13 @@ impl WorkspaceIdentity {
         Self {
             path,
             connection_kind: WorkspaceConnectionKind::LocalFilesystem,
-            ..Self::from_parts(String::new(), WorkspaceConnectionKind::LocalFilesystem, None, None, None)
+            ..Self::from_parts(
+                String::new(),
+                WorkspaceConnectionKind::LocalFilesystem,
+                None,
+                None,
+                None,
+            )
         }
     }
 
@@ -1061,10 +1091,26 @@ mod tests {
             "existing constructors must default origin to None"
         );
         assert!(WorkspaceIdentity::volume("v").origin_node_id.is_none());
-        assert!(WorkspaceIdentity::polemos("/p", "h", None).origin_node_id.is_none());
-        assert!(WorkspaceIdentity::git_remote("git://x").origin_node_id.is_none());
-        assert!(WorkspaceIdentity::ephemeral(Uuid::now_v7()).origin_node_id.is_none());
-        assert!(WorkspaceIdentity::noa_remote("r", "p").origin_node_id.is_none());
+        assert!(
+            WorkspaceIdentity::polemos("/p", "h", None)
+                .origin_node_id
+                .is_none()
+        );
+        assert!(
+            WorkspaceIdentity::git_remote("git://x")
+                .origin_node_id
+                .is_none()
+        );
+        assert!(
+            WorkspaceIdentity::ephemeral(Uuid::now_v7())
+                .origin_node_id
+                .is_none()
+        );
+        assert!(
+            WorkspaceIdentity::noa_remote("r", "p")
+                .origin_node_id
+                .is_none()
+        );
         Ok(())
     }
 
