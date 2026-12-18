@@ -24,7 +24,10 @@ name = "plana-infra-services"
 # cannot use it (the trait versions are distinct types). 0.9.3 is the same
 # code compiled against the workspace's plana-core 0.9.3 (entelecheia's
 # relay-forward attach is blocked on exactly this; ledger L14369's lesson).
-version = "0.10.0"
+# Own bump: 0.11.0 answers the origin wave (plana #669) — the crate compiles
+# against plana-core 0.12 (a public-field break on WorkspaceIdentity), and
+# its published requirements must stop naming the ^0.11 wave.
+version = "0.11.0"
 edition.workspace = true
 rust-version.workspace = true
 publish = true
