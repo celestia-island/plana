@@ -264,26 +264,32 @@ namespace!("Sync", Sync, SyncMethod,
     //     receives it later through the pending-request registry.
     //
     //   SyncReq WITHOUT `=>`
-    //     Request -> acknowledgement. The sender waits and the server really
-    //     does send a JSON-RPC response, but the result is an untyped object
-    //     (a bare `{devices: [...]}`, a file payload, a `{ok:true}`), so there
-    //     is no `SyncMessage` arm to write after `=>`. These are listed in
-    //     `SYNC_REQ_WITHOUT_TYPED_REPLY`; the pin fails on any SyncReq that
-    //     omits `=>` without an entry there.
+    //     Request -> acknowledgement. The client sends an id, but there is no
+    //     typed reply variant to name, so nothing goes after `=>`. The server
+    //     then either answers that id with an untyped result (a bare
+    //     `{devices: [...]}`, a file payload, a `{ok:true}`) or, for the
+    //     side-effect-only entries, sends no frame at all. Both groups are
+    //     listed in `SYNC_REQ_WITHOUT_TYPED_REPLY` with the reason each one
+    //     has; the pin fails on any SyncReq that omits `=>` without an entry
+    //     there.
     //
     //   OneWay
-    //     Nothing on the wire to pair. Either a server push nobody answers,
-    //     or a client -> server frame whose receiver treats it as a
-    //     notification: it consumes the payload and moves on to a FRESH frame
-    //     rather than replying to this one (`AgentReportReply`,
-    //     `HumanReviewResponse`, the NOA round trip). Those are listed in
-    //     `CLIENT_TO_SERVER_WITHOUT_REPLY`.
+    //     Nothing to pair. Mostly server -> client pushes, where no reply
+    //     exists at all; plus a few client -> server frames that are listed
+    //     in `CLIENT_TO_SERVER_WITHOUT_REPLY`.
     //
-    // The boundary between the last two is what the RECEIVER does, not the
-    // shape of the payload: `SyncReq` without `=>` means a response frame is
-    // sent back to this id; `OneWay` means the receiver answers by starting
-    // the next exchange. Both carry untyped results, which is why neither can
-    // name a variant — but only one of them correlates.
+    // Kind decides how the CLIENT frames the call: `PendingRegistry::request`
+    // sends a UUID id, `PendingRegistry::prepare_notify` sends none. The
+    // second and third shapes therefore differ on the wire, but they are NOT
+    // derivable from one another. A client -> server frame with no `=>` can
+    // be answered with a bare result to its id (`SyncReq` here) or sit in
+    // `OneWay` (`HumanReviewResponse`, `AgentReportReply` — both DO answer
+    // that id, with an untyped `{ok:true}`). The `SyncReq` / `OneWay` split
+    // among those frames is a PRE-EXISTING master inconsistency, kept as-is
+    // and recorded row by row in the two tables above. Collapsing them would
+    // flip 13 master kinds in every manifest derived from `kind()`, so it is
+    // a wire-behaviour change deferred to its own decision — not something
+    // this table derives.
     //
     // Direction is the main EVIDENCE for that rule, because most frames
     // nobody answers are server -> client pushes and most that are answered

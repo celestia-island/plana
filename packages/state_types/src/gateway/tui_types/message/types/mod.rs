@@ -652,11 +652,21 @@ pub struct ActorClaims {
 /// Wire enum of the sync protocol, internally tagged by `action`.
 ///
 /// Variants are grouped below by domain. Pairing and delivery kind are
-/// declared centrally in `plana::jsonrpc::pending`. Kind says whether the
-/// table can name a typed reply variant: `SyncReq` pairs `=> X` and blocks on
-/// it, `AsyncReq` pairs one that arrives later through the pending-request
-/// registry, and `OneWay` has no variant to name — either a server push nobody
-/// answers, or an untyped `{ok}` reply whose sender may still be waiting.
+/// declared centrally in `plana::jsonrpc::pending`, and kind decides how the
+/// CLIENT frames the call: an id-less notification (`OneWay`) or an id-bearing
+/// request (everything else). Three shapes:
+///
+/// - `SyncReq` / `AsyncReq` with `=> X` — the table names a typed reply
+///   variant. `SyncReq` blocks on it; `AsyncReq` receives it later through
+///   the pending-request registry.
+/// - `SyncReq` without `=>` — the client sends an id, but no typed variant
+///   exists to name. The server either answers that id with an untyped result
+///   or sends nothing at all; both groups are listed in
+///   `SYNC_REQ_WITHOUT_TYPED_REPLY`.
+/// - `OneWay` — nothing to pair. Mostly server -> client pushes; a few
+///   client -> server frames sit here too (`CLIENT_TO_SERVER_WITHOUT_REPLY`),
+///   and that split against the previous shape is a pre-existing
+///   inconsistency kept as-is, not derived from this rule.
 #[derive(Debug, Clone, Serialize, Deserialize, strum::VariantNames)]
 #[serde(tag = "action")]
 pub enum SyncMessage {
@@ -3628,8 +3638,8 @@ mod sync_method_table_tests {
         ),
     ];
 
-    /// `SyncReq` entries the table leaves WITHOUT `=>`: the sender waits and
-    /// the wire has no typed reply variant to name. Two groups, both
+    /// `SyncReq` entries the table leaves WITHOUT `=>`: the client sends an id,
+    /// but the wire has no typed reply variant to name. Two groups, both
     /// pre-existing on master except where noted:
     ///
     ///   - answered with an UNTYPED result. The server builds a plain
@@ -3642,11 +3652,12 @@ mod sync_method_table_tests {
     ///   - acknowledged by SIDE EFFECT, with no response frame. Scepter's
     ///     `handle_config` / `handle_chat` arms consume the payload and return
     ///     `true`; the dispatcher has no fallback reply, so nothing is sent.
-    ///     That is the master behaviour for the config-reload / api-key family
-    ///     and for `RetryAgentRequest` / `UndoRequest` / `SetClientCwd`; the
-    ///     12 entries this PR added follow the same shape. Whether those
-    ///     should be `OneWay` instead is a wire-behaviour question deferred to
-    ///     its own change.
+    ///     One behaviour, recorded twice for one reason: scepter has dropped
+    ///     those frames unanswered since master, while on the plana side the
+    ///     config-reload / api-key entries already existed there and the other
+    ///     12 are the ones this PR added. Same shape either way, so whether
+    ///     any of them should be `OneWay` is one wire-behaviour question
+    ///     deferred to its own change — not a difference between the two sets.
     const SYNC_REQ_WITHOUT_TYPED_REPLY: &[(&str, &str)] = &[
         (
             "ListPolemosDevices",
@@ -4061,9 +4072,14 @@ mod sync_method_table_tests {
         let no_arrow: std::collections::BTreeSet<&str> = no_arrow_kinds().into_keys().collect();
         let not_in_prose = exception_names(PAIRING_NOT_IN_PROSE);
         let prose_only = exception_names(PROSE_PAIRS_BUT_TABLE_DOES_NOT);
+        // Every exception table feeds this existence check. A table left out
+        // of the chain lets a phantom row (`NoSuchMethodTypo`) sit green, so
+        // the fifth one belongs here too.
+        let no_typed_reply = exception_names(SYNC_REQ_WITHOUT_TYPED_REPLY);
         let all: Vec<&str> = no_reply
             .iter()
             .chain(no_arrow.iter())
+            .chain(no_typed_reply.iter())
             .chain(not_in_prose.iter())
             .chain(prose_only.iter())
             .copied()
