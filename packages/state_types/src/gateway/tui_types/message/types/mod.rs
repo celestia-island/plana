@@ -3628,6 +3628,128 @@ mod sync_method_table_tests {
         ),
     ];
 
+    /// `SyncReq` entries the table leaves WITHOUT `=>`: the sender waits and
+    /// the wire has no typed reply variant to name. Two groups, both
+    /// pre-existing on master except where noted:
+    ///
+    ///   - answered with an UNTYPED result. The server builds a plain
+    ///     `{"jsonrpc","id","result"}` frame: `ListPolemosDevices`
+    ///     (`workspace_handlers::roster_reply` sends `{devices:[...]}`), the
+    ///     file-manager family and `RequestModelList` /
+    ///     `RequestModelServerAction` (scepter's raw-method arms return a bare
+    ///     `Value`), and `GetUserPreferences` / `SyncPreferences` (chest's
+    ///     proxy answers the id with the preference object).
+    ///   - acknowledged by SIDE EFFECT, with no response frame. Scepter's
+    ///     `handle_config` / `handle_chat` arms consume the payload and return
+    ///     `true`; the dispatcher has no fallback reply, so nothing is sent.
+    ///     That is the master behaviour for the config-reload / api-key family
+    ///     and for `RetryAgentRequest` / `UndoRequest` / `SetClientCwd`; the
+    ///     12 entries this PR added follow the same shape. Whether those
+    ///     should be `OneWay` instead is a wire-behaviour question deferred to
+    ///     its own change.
+    const SYNC_REQ_WITHOUT_TYPED_REPLY: &[(&str, &str)] = &[
+        (
+            "ListPolemosDevices",
+            "Answered with an untyped result: `roster_reply` sends `{devices:[...]}` to the caller's id (or the legacy `PolemosDeviceList` push when there is none).",
+        ),
+        (
+            "RequestFileTree",
+            "Scepter's raw-method arm builds the tree as a bare `Value` and wraps it in an id-bearing response.",
+        ),
+        (
+            "RequestFileRead",
+            "Scepter's raw-method arm returns `{content,size,truncated}` as a bare `Value`.",
+        ),
+        (
+            "RequestFileBytes",
+            "Table-only surface: scepter's raw-method arm returns base64 bytes as a bare `Value`.",
+        ),
+        (
+            "FileWrite",
+            "Table-only surface: scepter's raw-method arm returns `{size}` as a bare `Value`.",
+        ),
+        (
+            "FileMkdir",
+            "Table-only surface: scepter's raw-method arm returns a bare `Value`.",
+        ),
+        (
+            "FileDelete",
+            "Table-only surface: scepter's raw-method arm returns a bare `Value`.",
+        ),
+        (
+            "FileRename",
+            "Table-only surface: scepter's raw-method arm returns a bare `Value`.",
+        ),
+        (
+            "RequestModelList",
+            "Table-only surface: scepter's raw-method arm returns the model catalogue as a bare `Value`.",
+        ),
+        (
+            "RequestModelServerAction",
+            "Table-only surface: scepter's raw-method arm returns a bare `Value`.",
+        ),
+        (
+            "GetUserPreferences",
+            "Table-only surface: chest's proxy answers the id with the preference object, untyped.",
+        ),
+        (
+            "SyncPreferences",
+            "Table-only surface: chest's proxy writes the preferences and answers the id, untyped.",
+        ),
+        (
+            "RequestBridgeNetwork",
+            "Answered with an untyped host/workspace roster; chest forwards it by wire name and the caller reads the raw result.",
+        ),
+        (
+            "RetryAgentRequest",
+            "Acknowledged by side effect: scepter's `handle_chat` refreshes the request pool and sends no response frame (master behaviour, unchanged here).",
+        ),
+        (
+            "UndoRequest",
+            "Acknowledged by side effect: `handle_chat` spawns the undo and sends no response frame (master behaviour, unchanged here).",
+        ),
+        (
+            "ReloadProviderConfig",
+            "Acknowledged by side effect: `handle_config` reloads and sends no response frame (master behaviour, unchanged here).",
+        ),
+        (
+            "ReloadModelConfig",
+            "Acknowledged by side effect: `handle_config` reloads and sends no response frame.",
+        ),
+        (
+            "UpdateUserConfig",
+            "Acknowledged by side effect: `handle_config` reloads the config from disk and sends no response frame.",
+        ),
+        (
+            "ReloadUserConfig",
+            "Acknowledged by side effect: `handle_config` reloads and sends no response frame.",
+        ),
+        (
+            "ReloadAllAgentConfigs",
+            "Acknowledged by side effect: `handle_config` reloads every agent config and sends no response frame.",
+        ),
+        (
+            "ReloadAgentConfig",
+            "Acknowledged by side effect: `handle_config` reloads one agent config and sends no response frame.",
+        ),
+        (
+            "SaveApiKey",
+            "Acknowledged by side effect: `handle_config` stores the key and sends no response frame.",
+        ),
+        (
+            "DeleteApiKey",
+            "Acknowledged by side effect: `handle_config` deletes the key and sends no response frame.",
+        ),
+        (
+            "SetClientCwd",
+            "Acknowledged by side effect: `handle_workspace` records the cwd and may push `RequestWorkspaceFiles` to a file-relay client, but sends no response frame.",
+        ),
+        (
+            "RequestWorkspaceFiles",
+            "Sent by scepter to a file-relay client, which answers with `PushWorkspaceFiles` batches rather than a reply to this id.",
+        ),
+    ];
+
     /// Requests whose doc comment never says `Answered by`, so the pairing pin
     /// has nothing to check them against. Either the reply is a documented
     /// method with no variant, or the doc deliberately leaves it unpaired.
@@ -3885,6 +4007,50 @@ mod sync_method_table_tests {
     }
 
     #[test]
+    fn every_sync_req_without_a_typed_reply_is_classified() {
+        // The third shape the rule names: a SyncReq with no `=>`. It cannot be
+        // told apart from a mistake by looking at the table alone, so every
+        // such entry must be registered in `SYNC_REQ_WITHOUT_TYPED_REPLY` with
+        // the reason it has no variant to name. Adding a SyncReq without `=>`
+        // and forgetting to classify it fails here.
+        use strum::IntoEnumIterator;
+        let classified = exception_names(SYNC_REQ_WITHOUT_TYPED_REPLY);
+        let mut unclassified = Vec::new();
+        let mut stale = Vec::new();
+        for method in plana::jsonrpc::pending::SyncMethod::iter() {
+            let wire = method.wire();
+            let name = wire
+                .strip_prefix("Sync.")
+                .expect("every Sync namespace entry carries the Sync. prefix");
+            let is_sync_req = matches!(method.kind(), plana::jsonrpc::MessageKind::SyncReq);
+            let paired = method.response().is_some();
+            match (is_sync_req, paired) {
+                (true, false) => {
+                    if !classified.contains(name) {
+                        unclassified.push(name);
+                    }
+                }
+                (_, true) => {
+                    // A paired entry has nothing to explain; listing it here
+                    // would hide the very ambiguity this table exists for.
+                    if classified.contains(name) {
+                        stale.push(name);
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            unclassified.is_empty(),
+            "these SyncReq entries name no typed reply and are not registered in SYNC_REQ_WITHOUT_TYPED_REPLY: {unclassified:#?}"
+        );
+        assert!(
+            stale.is_empty(),
+            "these entries pair a reply, so their SYNC_REQ_WITHOUT_TYPED_REPLY row is stale: {stale:#?}"
+        );
+    }
+
+    #[test]
     fn exception_tables_cannot_rot() {
         // Anti-rot: an exception must still describe reality. Once a variant
         // gains a direction arrow, its no-arrow entry is dead and must go; and
@@ -3926,20 +4092,20 @@ mod sync_method_table_tests {
                 );
             }
         }
+        // The staleness tests below use the SAME regex the pairing pin reads
+        // prose with, not a substring: `Ping` says "answered by the payload-free
+        // `Sync.Pong`", which is not a variant pairing and must not count.
+        let answered_by = Regex::new(r"[Aa]nswered by `([A-Za-z0-9_]+)`").unwrap();
         for name in &prose_only {
             if let Some(p) = prose.get(*name) {
                 assert!(
-                    p.contains("nswered by"),
-                    "{name} no longer declares an answer in prose, so its PROSE_PAIRS_BUT_TABLE_DOES_NOT entry is stale"
+                    answered_by.is_match(p),
+                    "{name} no longer declares a parseable answer in prose, so its PROSE_PAIRS_BUT_TABLE_DOES_NOT entry is stale"
                 );
             }
         }
-        // The fourth table, symmetric with the other three: it only lists
-        // requests whose prose never states a PARSEABLE `Answered by `Y'`. The
-        // test is the same regex the pairing pin uses, not a substring: `Ping`
-        // says "answered by the payload-free `Sync.Pong`", which the regex
-        // rightly does not treat as a variant pairing.
-        let answered_by = Regex::new(r"[Aa]nswered by `([A-Za-z0-9_]+)`").unwrap();
+        // The fifth table, symmetric with the others: it only lists requests
+        // whose prose never states a parseable `Answered by `Y'`.
         for name in &not_in_prose {
             if let Some(p) = prose.get(*name) {
                 assert!(

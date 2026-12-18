@@ -255,18 +255,35 @@ namespace!("Sync", Sync, SyncMethod,
     // `parse::<Method>()` it and silently falls back to "call".
     //
     // Kind and pairing are derived from each variant's own doc comment
-    // (`gateway/tui_types/message/types/mod.rs`, `groups.rs`). One rule
-    // covers every entry:
+    // (`gateway/tui_types/message/types/mod.rs`, `groups.rs`). Kind says
+    // whether the table can NAME a typed reply variant, and there are three
+    // shapes:
     //
-    //   Kind says whether the table can NAME a typed reply variant.
-    //   SyncReq  = `=> X` names a reply variant; the sender blocks on it.
-    //   AsyncReq = `=> X` names one too, but it arrives later through the
-    //              pending-request registry.
-    //   OneWay   = no variant to name: either the frame is a server push
-    //              nobody answers, or its reply is an untyped `{ok}` that
-    //              has no `SyncMessage` arm. In the second shape the sender
-    //              MAY still be waiting — the wire just carries no variant
-    //              to pair, which is what `=>` would have to name.
+    //   SyncReq / AsyncReq WITH `=> X`
+    //     The table names a reply variant. SyncReq blocks on it; AsyncReq
+    //     receives it later through the pending-request registry.
+    //
+    //   SyncReq WITHOUT `=>`
+    //     Request -> acknowledgement. The sender waits and the server really
+    //     does send a JSON-RPC response, but the result is an untyped object
+    //     (a bare `{devices: [...]}`, a file payload, a `{ok:true}`), so there
+    //     is no `SyncMessage` arm to write after `=>`. These are listed in
+    //     `SYNC_REQ_WITHOUT_TYPED_REPLY`; the pin fails on any SyncReq that
+    //     omits `=>` without an entry there.
+    //
+    //   OneWay
+    //     Nothing on the wire to pair. Either a server push nobody answers,
+    //     or a client -> server frame whose receiver treats it as a
+    //     notification: it consumes the payload and moves on to a FRESH frame
+    //     rather than replying to this one (`AgentReportReply`,
+    //     `HumanReviewResponse`, the NOA round trip). Those are listed in
+    //     `CLIENT_TO_SERVER_WITHOUT_REPLY`.
+    //
+    // The boundary between the last two is what the RECEIVER does, not the
+    // shape of the payload: `SyncReq` without `=>` means a response frame is
+    // sent back to this id; `OneWay` means the receiver answers by starting
+    // the next exchange. Both carry untyped results, which is why neither can
+    // name a variant — but only one of them correlates.
     //
     // Direction is the main EVIDENCE for that rule, because most frames
     // nobody answers are server -> client pushes and most that are answered
@@ -292,9 +309,10 @@ namespace!("Sync", Sync, SyncMethod,
     //   `NoaEventSyncAck` — a payload-level ack (`last_event_id`).
     //
     // `plana-state-sync`'s `sync_method_table_tests` re-derives this table
-    // from prose and carries four named exception tables, each entry with a
+    // from prose and carries five named exception tables, each entry with a
     // reason: `CLIENT_TO_SERVER_WITHOUT_REPLY` (5), `NO_DIRECTION_IN_PROSE`
-    // (7), `PAIRING_NOT_IN_PROSE` (11), `PROSE_PAIRS_BUT_TABLE_DOES_NOT` (4).
+    // (7), `SYNC_REQ_WITHOUT_TYPED_REPLY` (25), `PAIRING_NOT_IN_PROSE` (11),
+    // `PROSE_PAIRS_BUT_TABLE_DOES_NOT` (4).
     // Entries whose variant has no `SyncMessage` arm at all (22 of them, the
     // chest-only and raw-`Value` surfaces) are listed in
     // `TABLE_ONLY_EXCEPTIONS` instead, and every other entry is checked
@@ -1138,6 +1156,7 @@ mod tests {
             "these flat aliases have no Sync table entry: {extra:#?}"
         );
     }
+
     #[test]
     fn test_prepare_notify() {
         let f =
