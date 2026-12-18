@@ -1,6 +1,101 @@
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 use uuid::Uuid;
+
+/// An `origin_node_id` failed the shared validation rule.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("invalid origin_node_id: {0}")]
+pub struct WorkspaceOriginError(#[from] OriginNodeIdError);
+
+/// One origin node id failed shape validation.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error(
+    "origin node id must match the fleet node-id grammar ^[a-z0-9-]{{3,64}}$ (evernight registry contract)"
+)]
+pub struct OriginNodeIdError;
+
+/// Shared shape rule for edge-node origin ids (routing/provenance metadata).
+///
+/// The id names the node a workspace source came from; it never participates
+/// in the workspace URI or its derived UUID. Callers who need the id anyway
+/// (the gateway, TUI provenance labels) must agree on one spelling, so both
+/// `WorkspaceIdentity::with_origin_node_id` and the
+/// `OpenWorkspace`-aligned-origins helper validate through this function.
+///
+/// Grammar = the family fleet node-id contract `^[a-z0-9-]{3,64}$`, exactly as
+/// enforced by the evernight registry (see evernight
+/// `packages/gateway/src/install_script.sh` "node id contract is 3-64 chars of
+/// [a-z0-9-]", pinned by `tests/install_ps1.rs` and `tests/install_sh.rs`). The
+/// contract is deliberately DNS-safe for systemd units, the relay URL and the
+/// roster; the registry does not additionally require start/end alphanumeric,
+/// so neither do we — mirror, do not widen. Whitespace around a valid id is
+/// trimmed before the grammar check.
+pub fn validate_origin_node_id(raw: &str) -> Result<&str, OriginNodeIdError> {
+    let trimmed = raw.trim();
+    let len = trimmed.chars().count();
+    let shape_ok = (3..=64).contains(&len)
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if !shape_ok {
+        return Err(OriginNodeIdError);
+    }
+    Ok(trimmed)
+}
+
+/// Validate AND canonicalize an aligned `OpenWorkspace` origin set. The
+/// returned slots preserve index positions and `None` holes, but every present
+/// id is the same trimmed spelling returned by `validate_origin_node_id`.
+/// Consumers must persist/route by THIS result, not by the raw wire slots.
+/// `None` extra origins is legal for any `extra_sources` (older senders, or
+/// senders with no origin to report). A present-but-empty origin list matches
+/// only an absent or empty source list, so padding is impossible.
+pub fn canonicalize_aligned_origin_node_ids(
+    extra_sources: Option<&[String]>,
+    extra_origin_node_ids: Option<&[Option<String>]>,
+) -> Result<Option<Vec<Option<String>>>, WorkspaceOriginError> {
+    match (extra_sources, extra_origin_node_ids) {
+        (_, None) => Ok(None),
+        (None, Some(origins)) => {
+            if origins.is_empty() {
+                Ok(Some(Vec::new()))
+            } else {
+                Err(WorkspaceOriginError(OriginNodeIdError))
+            }
+        }
+        (Some(sources), Some(origins)) => {
+            if sources.len() != origins.len() {
+                return Err(WorkspaceOriginError(OriginNodeIdError));
+            }
+            let canonical = origins
+                .iter()
+                .map(|slot| {
+                    slot.as_deref()
+                        .map(validate_origin_node_id)
+                        .transpose()
+                        .map(|id| id.map(str::to_string))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            debug_assert_eq!(
+                canonical.len(),
+                sources.len(),
+                "aligned lists must keep index-for-index length identity"
+            );
+            Ok(Some(canonical))
+        }
+    }
+}
+
+/// Validation-only convenience wrapper. Consumers that will persist or route
+/// by the ids should call `canonicalize_aligned_origin_node_ids` and use its
+/// returned slots instead of retaining the raw wire strings.
+pub fn validate_aligned_origin_node_ids(
+    extra_sources: Option<&[String]>,
+    extra_origin_node_ids: Option<&[Option<String>]>,
+) -> Result<(), WorkspaceOriginError> {
+    canonicalize_aligned_origin_node_ids(extra_sources, extra_origin_node_ids).map(|_| ())
+}
 
 const WORKSPACE_UUID_NAMESPACE: Uuid = Uuid::from_u128(0x3a7bc1d2_e4f56789_0abcdef0_12345678);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -39,27 +134,49 @@ pub struct WorkspaceIdentity {
     pub remote_address: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_id: Option<Uuid>,
+    /// Edge node this workspace source belongs to. Routing/provenance
+    /// metadata only: it never enters `to_uri()` or `compute_uuid()`, so
+    /// existing URIs and derived workspace ids stay stable across origins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_node_id: Option<String>,
 }
 
 impl WorkspaceIdentity {
-    pub fn local(path: impl Into<String>) -> Self {
+    fn from_parts(
+        path: String,
+        connection_kind: WorkspaceConnectionKind,
+        host_id: Option<String>,
+        remote_address: Option<String>,
+        user_id: Option<Uuid>,
+    ) -> Self {
         Self {
-            path: path.into(),
-            connection_kind: WorkspaceConnectionKind::LocalFilesystem,
-            host_id: None,
-            remote_address: None,
-            user_id: None,
+            path,
+            connection_kind,
+            host_id,
+            remote_address,
+            user_id,
+            origin_node_id: None,
         }
     }
 
+    pub fn local(path: impl Into<String>) -> Self {
+        Self::from_parts(
+            path.into(),
+            WorkspaceConnectionKind::LocalFilesystem,
+            None,
+            None,
+            None,
+        )
+    }
+
     pub fn volume(volume_name: impl Into<String>) -> Self {
-        Self {
-            path: volume_name.into(),
-            connection_kind: WorkspaceConnectionKind::DockerVolume,
-            host_id: None,
-            remote_address: None,
-            user_id: None,
-        }
+        Self::from_parts(
+            volume_name.into(),
+            WorkspaceConnectionKind::DockerVolume,
+            None,
+            None,
+            None,
+        )
     }
 
     pub fn polemos(
@@ -67,44 +184,44 @@ impl WorkspaceIdentity {
         host_id: impl Into<String>,
         remote_address: Option<String>,
     ) -> Self {
-        Self {
-            path: path.into(),
-            connection_kind: WorkspaceConnectionKind::PolemosRemote,
-            host_id: Some(host_id.into()),
+        Self::from_parts(
+            path.into(),
+            WorkspaceConnectionKind::PolemosRemote,
+            Some(host_id.into()),
             remote_address,
-            user_id: None,
-        }
+            None,
+        )
     }
 
     pub fn git_remote(repo_url: impl Into<String>) -> Self {
-        Self {
-            path: repo_url.into(),
-            connection_kind: WorkspaceConnectionKind::GitRemote,
-            host_id: None,
-            remote_address: None,
-            user_id: None,
-        }
+        Self::from_parts(
+            repo_url.into(),
+            WorkspaceConnectionKind::GitRemote,
+            None,
+            None,
+            None,
+        )
     }
 
     pub fn ephemeral(uuid: Uuid) -> Self {
-        Self {
-            path: uuid.to_string(),
-            connection_kind: WorkspaceConnectionKind::Ephemeral,
-            host_id: None,
-            remote_address: None,
-            user_id: None,
-        }
+        Self::from_parts(
+            uuid.to_string(),
+            WorkspaceConnectionKind::Ephemeral,
+            None,
+            None,
+            None,
+        )
     }
 
     pub fn noa_remote(remote_name: impl Into<String>, path: impl Into<String>) -> Self {
         let name = remote_name.into();
-        Self {
-            path: format!("{}/{}", name, path.into()),
-            connection_kind: WorkspaceConnectionKind::NoaRemote,
-            host_id: Some(name),
-            remote_address: None,
-            user_id: None,
-        }
+        Self::from_parts(
+            format!("{}/{}", name, path.into()),
+            WorkspaceConnectionKind::NoaRemote,
+            Some(name),
+            None,
+            None,
+        )
     }
 
     pub fn default_workspace() -> Self {
@@ -122,15 +239,34 @@ impl WorkspaceIdentity {
         Self {
             path,
             connection_kind: WorkspaceConnectionKind::LocalFilesystem,
-            host_id: None,
-            remote_address: None,
-            user_id: None,
+            ..Self::from_parts(
+                String::new(),
+                WorkspaceConnectionKind::LocalFilesystem,
+                None,
+                None,
+                None,
+            )
         }
     }
 
     pub fn with_user_id(mut self, user_id: Uuid) -> Self {
         self.user_id = Some(user_id);
         self
+    }
+
+    /// Attach the edge-node origin id (routing/provenance metadata).
+    ///
+    /// The id is trimmed and shape-validated through the shared
+    /// [`validate_origin_node_id`] rule. It does NOT affect `to_uri()` or
+    /// `compute_uuid()`: moving a workspace to another origin reuses the
+    /// existing reroot flow instead of minting new ids.
+    pub fn with_origin_node_id(
+        mut self,
+        origin_node_id: impl AsRef<str>,
+    ) -> Result<Self, WorkspaceOriginError> {
+        let validated = validate_origin_node_id(origin_node_id.as_ref())?;
+        self.origin_node_id = Some(validated.to_string());
+        Ok(self)
     }
 
     pub fn to_uri(&self) -> String {
@@ -250,6 +386,8 @@ impl WorkspaceIdentity {
         };
 
         let mut payload = format!("{}:{}:", kind_str, canonical_path);
+        // origin_node_id is deliberately absent from the payload: the UUID is
+        // the workspace identity, not the route it was discovered through.
         if let Some(ref host) = self.host_id {
             payload.push_str(&format!("host={}", host));
         }
@@ -766,6 +904,7 @@ mod tests {
             host_id: None,
             remote_address: None,
             user_id: None,
+            origin_node_id: None,
         };
         assert_eq!(old_style.compute_uuid(), new_style_explicit.compute_uuid());
         Ok(())
@@ -975,6 +1114,231 @@ mod tests {
         assert_eq!(ws.user_id, Some(uid));
         assert_eq!(ws.host_id.as_deref(), Some("deploy@gpu-node"));
         assert_eq!(ws.remote_address.as_deref(), Some("192.168.1.100:22"));
+        Ok(())
+    }
+
+    // ── origin_node_id: routing/provenance metadata, never URI/UUID input ──
+
+    #[test]
+    fn test_origin_node_id_defaults_to_none() -> Result<()> {
+        let old_style = WorkspaceIdentity::local("/proj");
+        assert!(
+            old_style.origin_node_id.is_none(),
+            "existing constructors must default origin to None"
+        );
+        assert!(WorkspaceIdentity::volume("v").origin_node_id.is_none());
+        assert!(
+            WorkspaceIdentity::polemos("/p", "h", None)
+                .origin_node_id
+                .is_none()
+        );
+        assert!(
+            WorkspaceIdentity::git_remote("git://x")
+                .origin_node_id
+                .is_none()
+        );
+        assert!(
+            WorkspaceIdentity::ephemeral(Uuid::now_v7())
+                .origin_node_id
+                .is_none()
+        );
+        assert!(
+            WorkspaceIdentity::noa_remote("r", "p")
+                .origin_node_id
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_old_payload_without_origin_deserializes_none() -> Result<()> {
+        // Byte-for-byte legacy identity payload: no origin key at all.
+        let json = r#"{"path":"/proj","connection_kind":"local_filesystem"}"#;
+        let restored: WorkspaceIdentity = serde_json::from_str(json)?;
+        assert!(restored.origin_node_id.is_none());
+
+        // The pre-change serialized form of a user-tagged identity.
+        let legacy = r#"{"path":"/proj","connection_kind":"local_filesystem","user_id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}"#;
+        let restored: WorkspaceIdentity = serde_json::from_str(legacy)?;
+        assert!(restored.origin_node_id.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn test_origin_node_id_roundtrip_and_skip_none() -> Result<()> {
+        let ws = WorkspaceIdentity::noa_remote("my-remote", "workspace-1")
+            .with_origin_node_id("celestia-042")?;
+        let json = serde_json::to_string(&ws)?;
+        assert!(
+            json.contains("\"origin_node_id\":\"celestia-042\""),
+            "stamped origin must serialize: {json}"
+        );
+        let restored: WorkspaceIdentity = serde_json::from_str(&json)?;
+        assert_eq!(restored.origin_node_id.as_deref(), Some("celestia-042"));
+
+        // None must not grow the key on the wire at all.
+        let none_wire = serde_json::to_string(&WorkspaceIdentity::local("/proj"))?;
+        assert!(
+            !none_wire.contains("origin_node_id"),
+            "None origin must omit the key entirely: {none_wire}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_with_origin_node_id_trims() -> Result<()> {
+        let ws = WorkspaceIdentity::local("/proj").with_origin_node_id("  node-a  ")?;
+        assert_eq!(ws.origin_node_id.as_deref(), Some("node-a"));
+        Ok(())
+    }
+
+    #[test]
+    fn test_with_origin_node_id_rejects_invalid_shapes() {
+        let overlong = "a".repeat(65);
+        let overlong_50k = "a".repeat(50_000);
+        for bad in [
+            "",
+            "   ",
+            "\t\n",
+            "a\u{0000}b",
+            "a\u{001f}b",
+            "ab",                       // below the 3-char floor
+            "Node-A",                   // uppercase
+            "node_a",                   // underscore is not in the grammar
+            "node.a",                   // punctuation
+            "\u{8282}\u{70b9}\u{4e00}", // Unicode outside the fleet grammar
+            "nod\u{0435}A",             // confusable Cyrillic e + uppercase
+            overlong.as_str(),          // 65 chars, one past the ceiling
+            overlong_50k.as_str(),      // grossly overlong
+        ] {
+            let err = WorkspaceIdentity::local("/proj")
+                .with_origin_node_id(bad)
+                .expect_err("invalid origin must be rejected");
+            assert!(
+                err.to_string().contains("invalid origin_node_id"),
+                "error must carry the shared rule text: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_origin_node_id_does_not_change_uri_or_uuid() -> Result<()> {
+        for base in [
+            WorkspaceIdentity::noa_remote("my-remote", "workspace-1"),
+            WorkspaceIdentity::git_remote("https://github.com/org/repo.git"),
+            WorkspaceIdentity::local("/opt/entelecheia"),
+            WorkspaceIdentity::polemos("/opt/proj", "gpu-node", None),
+        ] {
+            let plain_uri = base.to_uri();
+            let plain_uuid = base.compute_uuid();
+            let routed = base.clone().with_origin_node_id("celestia-042")?;
+            assert_eq!(
+                routed.to_uri(),
+                plain_uri,
+                "origin must not enter the URI ({plain_uri})"
+            );
+            assert_eq!(
+                routed.compute_uuid(),
+                plain_uuid,
+                "origin must not enter the UUID ({plain_uuid})"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_origin_node_id_accepts_fleet_shapes() -> Result<()> {
+        // Real fleet shapes plus the exact grammar boundary. The evernight
+        // registry contract is ^[a-z0-9-]{3,64}$ and does NOT pin start/end
+        // alphanumeric, so a leading/trailing hyphen is accepted here too —
+        // mirror, not widen.
+        for good in [
+            "celestia-042",
+            "ev-0123456789ab",
+            "node-abc",
+            "abc",
+            "12-345",
+            "-edge-",
+            &"a".repeat(64),
+        ] {
+            let ws = WorkspaceIdentity::local("/proj").with_origin_node_id(good)?;
+            assert_eq!(ws.origin_node_id.as_deref(), Some(good));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_aligned_origins_length_must_match_sources() {
+        let sources = || vec!["noa://r/ws".to_string(), "git://x/repo".to_string()];
+        let origins = || vec![Some("node-a".to_string()), None];
+
+        // Aligned shapes are accepted.
+        assert!(validate_aligned_origin_node_ids(Some(&sources()), Some(&origins())).is_ok());
+        assert!(validate_aligned_origin_node_ids(None, None).is_ok());
+        assert!(validate_aligned_origin_node_ids(Some(&sources()), None).is_ok());
+        assert!(validate_aligned_origin_node_ids(None, Some(&[])).is_ok());
+
+        // Real fleet shapes align cleanly; null slots stay legal.
+        assert!(
+            validate_aligned_origin_node_ids(
+                Some(&sources()),
+                Some(&[Some("celestia-042".to_string()), None]),
+            )
+            .is_ok()
+        );
+
+        // Per-slot grammar: even at matching lengths, a malformed Some fails
+        // at the shared rule; only None slots are exempt.
+        let malformed: Vec<Option<String>> = vec![
+            Some("celestia-042".to_string()),
+            Some("n\u{0000}de".to_string()),
+        ];
+        assert!(
+            validate_aligned_origin_node_ids(Some(&sources()), Some(&malformed)).is_err(),
+            "NUL inside a slot must fail at the shared rule"
+        );
+        let blank: Vec<Option<String>> = vec![Some("   ".to_string()), None];
+        assert!(
+            validate_aligned_origin_node_ids(Some(&sources()), Some(&blank)).is_err(),
+            "a blank slot must fail even when lengths match"
+        );
+        let uppercase: Vec<Option<String>> = vec![Some("Node-A".to_string()), None];
+        assert!(validate_aligned_origin_node_ids(Some(&sources()), Some(&uppercase)).is_err());
+        let overlong: Vec<Option<String>> = vec![Some("a".repeat(50_000)), None];
+        assert!(validate_aligned_origin_node_ids(Some(&sources()), Some(&overlong)).is_err());
+
+        // Mismatched lengths are rejected, never silently padded or truncated.
+        assert!(validate_aligned_origin_node_ids(Some(&sources()), Some(&[])).is_err());
+        assert!(validate_aligned_origin_node_ids(Some(&sources()), Some(&[None])).is_err());
+        assert!(
+            validate_aligned_origin_node_ids(Some(&sources()), Some(&[None, None, None])).is_err(),
+            "longer origin list must fail, not be truncated"
+        );
+        assert!(
+            validate_aligned_origin_node_ids(None, Some(&[None])).is_err(),
+            "origins without any sources must fail"
+        );
+        // Length identity, not merely boundedness: a truncating (min-len)
+        // implementation would pass the bounded check above but break the
+        // index-for-index contract the engine boundary relies on.
+        assert!(
+            validate_aligned_origin_node_ids(Some(&sources()), Some(&[None, None, None]))
+                .unwrap_err()
+                .to_string()
+                .contains("invalid origin_node_id"),
+            "mismatch must surface as the shared origin rule, not a silent pass"
+        );
+    }
+
+    #[test]
+    fn test_old_descriptor_payload_without_origin_deserializes_none() -> Result<()> {
+        let desc = WorkspaceDescriptor::from_identity(WorkspaceIdentity::local("/tmp/old"));
+        let json = serde_json::to_string(&desc)?;
+        let restored: WorkspaceDescriptor = serde_json::from_str(&json)?;
+        assert!(
+            restored.identity.origin_node_id.is_none(),
+            "descriptor must carry origin through identity, no duplicate field"
+        );
         Ok(())
     }
 }
