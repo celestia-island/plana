@@ -271,18 +271,27 @@ namespace!("Sync", Sync, SyncMethod,
     // trip in `celestia-types/src/ws/ui/noa.rs`, where the next message is a
     // fresh frame rather than a reply and `noa_handlers.rs` echoes no id).
     //
-    // One variant has no direction arrow in prose at all:
-    // `TaskEstimateUpdated`, pinned from scepter's task service, which
-    // broadcasts it (`state_machine/task_service.rs`).
+    // Seven variants state no direction at all in prose:
+    // `TaskEstimateUpdated` (scepter's task service broadcasts it),
+    // `DashboardLayoutPush` / `ViewDataPush` / `ViewInstancePush`
+    // (chest panel pushes), `PipelineProgress` / `PipelineDone` (chest
+    // pipeline lane) and `NoaEventSyncAck` (a payload-level ack). Their kind
+    // cannot come from prose, so the pin table carries it explicitly.
     //
-    // Those three are the tables `plana-state-sync`'s
-    // `sync_method_table_tests` carries as named exceptions; every other
-    // entry is re-derived from prose there, so a doc comment and this table
-    // cannot drift apart silently.
+    // `plana-state-sync`'s `sync_method_table_tests` re-derives this table
+    // from prose and carries four named exception tables, each entry with a
+    // reason: `CLIENT_TO_SERVER_WITHOUT_REPLY` (5), `NO_DIRECTION_IN_PROSE`
+    // (7), `PAIRING_NOT_IN_PROSE` (11), `PROSE_PAIRS_BUT_TABLE_DOES_NOT` (4).
+    // Entries whose variant has no `SyncMessage` arm at all (22 of them, the
+    // chest-only and raw-`Value` surfaces) are listed in
+    // `TABLE_ONLY_EXCEPTIONS` instead, and every other entry is checked
+    // against its own doc comment there.
     //
-    // An entry and its `flat_aliases!` line are a pair: the alias list below
-    // is generated from the same variant names, and dropping one side alone
-    // is a compile error (`E0599` on `Method::Sync<Variant>`), not a warning.
+    // An entry and its `flat_aliases!` line are a pair, but only one side
+    // fails loudly: dropping the TABLE entry is a compile error (`E0599` on
+    // `Method::Sync<Variant>`), while dropping the ALIAS line compiles clean.
+    // `every_sync_entry_has_a_flat_alias` reads both lists out of this file
+    // and refuses either kind of shrinkage, so do not delete one side alone.
     Layer2AgentToolPrompt as AsyncReq       => Layer2AgentToolPromptResponse,
     Layer2AgentToolPromptResponse as OneWay,
     Layer2AgentSkillPrompt as AsyncReq      => Layer2AgentSkillPromptResponse,

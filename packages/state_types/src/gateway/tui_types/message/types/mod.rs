@@ -3468,6 +3468,9 @@ mod sync_method_table_tests {
 
     const GROUPS_SRC: &str = include_str!("groups.rs");
     const TYPES_SRC: &str = include_str!("mod.rs");
+    /// The table itself, read as text so the flat-alias list can be compared
+    /// against it. Sibling workspace member, so the path is stable.
+    const PENDING_SRC: &str = include_str!("../../../../../../plana/src/jsonrpc/pending.rs");
 
     /// Which way a variant's doc comment says the frame travels.
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -3551,9 +3554,14 @@ mod sync_method_table_tests {
         out
     }
 
-    /// Client -> server frames that do NOT wait for a reply, so they are
-    /// `OneWay` despite their direction. Kind follows whether the sender waits,
-    /// not which way the frame travels — these are the cases that prove it.
+    /// Client -> server frames the table declares `OneWay` despite their
+    /// direction. Kind follows whether there is a TYPED REPLY to name, not which
+    /// way the frame travels. Two shapes land here:
+    ///   - the sender genuinely does not wait (`UserMessage`, and the NOA round
+    ///     trip where scepter answers with a fresh frame);
+    ///   - the sender DOES wait, but the reply is a bare `{ok:true}` with no
+    ///     variant to pair, so there is nothing to write after `=>`
+    ///     (`AgentReportReply`, `HumanReviewResponse`).
     const CLIENT_TO_SERVER_WITHOUT_REPLY: &[(&str, &str)] = &[
         (
             "UserMessage",
@@ -3561,11 +3569,11 @@ mod sync_method_table_tests {
         ),
         (
             "AgentReportReply",
-            "The client's answer to an `AgentReport` query. It closes an inquiry the SERVER opened; the client has nothing to wait for.",
+            "The client's answer to an `AgentReport` query. It closes an inquiry the SERVER opened, and the answer comes back as a bare `{ok:true}` with no typed reply variant to pair — so the table has nothing to name in `=>`. Marking it a request would need a `*Response` arm the enum does not carry. The sender does wait: chest's proxy answers the id (`chest-app/src/proxy/dispatch.rs`, the `Sync.AgentReportReply` arm) and `ReportInquiryForm.tsx` awaits `wsCall`. Same `OneWay` on master; unchanged here.",
         ),
         (
             "HumanReviewResponse",
-            "Same shape as `AgentReportReply`: the client's verdict on a `HumanReviewRequest` the server raised, so the sender waits for nothing.",
+            "Same shape as `AgentReportReply` and for the same reason: scepter's fast-path resolves the review AND sends a JSON-RPC response (`scepter/src/tui_connection/mod.rs`, the `Sync.HumanReviewResponse` arm, whose comment says wsCall would hang otherwise), and chest's `stores/review.ts` awaits `wsCall`. The reply is a bare `{ok:true}` with no variant to pair, so `OneWay` records that there is nothing to name in `=>`, not that the caller is fire-and-forget. Same `OneWay` on master; unchanged here.",
         ),
         (
             "NoaHandshakeResponse",
@@ -3577,36 +3585,46 @@ mod sync_method_table_tests {
         ),
     ];
 
-    /// Variants whose doc comment states no direction at all. Each is pinned
-    /// here instead, from the code that sends it.
-    const NO_DIRECTION_IN_PROSE: &[(&str, &str)] = &[
+    /// Variants whose doc comment states no direction at all, so the kind pin
+    /// cannot read it from prose. Each entry carries the kind the table must
+    /// declare plus the code that settles it — without the kind column the pin
+    /// would skip these seven entirely, and flipping one to a request would go
+    /// unnoticed.
+    const NO_DIRECTION_IN_PROSE: &[(&str, plana::jsonrpc::MessageKind, &str)] = &[
         (
             "TaskEstimateUpdated",
-            "Scepter's task service broadcasts it (`state_machine/task_service.rs`).",
+            plana::jsonrpc::MessageKind::OneWay,
+            "Scepter's task service broadcasts it, never waits (`scepter/src/state_machine/task_service.rs`, `update_task_estimate` calls `self.broadcast`).",
         ),
         (
             "DashboardLayoutPush",
-            "Doc says `agent -> webui panel`, a direction the server/client vocabulary does not name; it is a chest push.",
+            plana::jsonrpc::MessageKind::OneWay,
+            "Doc says `agent -> webui panel`, a direction the server/client vocabulary does not name. Sent by chest's proxy, not the runtime (`shittim-chest/packages/webui/src/rpc.ts` carries the name; the panel consumes it as a push).",
         ),
         (
             "ViewDataPush",
-            "Doc says `widget data push for a dashboard layout` with no direction; a chest push alongside `DashboardLayoutPush`.",
+            plana::jsonrpc::MessageKind::OneWay,
+            "Doc says `widget data push for a dashboard layout` with no direction. A chest push alongside `DashboardLayoutPush`; no caller awaits it.",
         ),
         (
             "ViewInstancePush",
-            "Doc says `widget create/update/delete on an existing layout` with no direction; a chest push alongside `DashboardLayoutPush`.",
+            plana::jsonrpc::MessageKind::OneWay,
+            "Doc says `widget create/update/delete on an existing layout` with no direction. A chest push alongside `DashboardLayoutPush`; no caller awaits it.",
         ),
         (
             "PipelineProgress",
-            "Doc says `media-pipeline progress push from the chest backend`, which is the server side of this link; a chest push.",
+            plana::jsonrpc::MessageKind::OneWay,
+            "Doc says `media-pipeline progress push from the chest backend`, which is the server side of this link. Emitted by chest's pipeline lane as a push, never awaited.",
         ),
         (
             "PipelineDone",
-            "Doc says `terminal push for a pipeline run` with no direction; the closing half of the `PipelineProgress` pair, a chest push.",
+            plana::jsonrpc::MessageKind::OneWay,
+            "Doc says `terminal push for a pipeline run` with no direction. The closing half of the `PipelineProgress` pair, likewise never awaited.",
         ),
         (
             "NoaEventSyncAck",
-            "Acknowledges a `NoaEventSync` batch in either direction. The ack is a payload field (`last_event_id`), not a JSON-RPC reply, so nobody waits on an id.",
+            plana::jsonrpc::MessageKind::OneWay,
+            "Acknowledges a `NoaEventSync` batch in either direction. The ack is a payload field (`last_event_id`), not a JSON-RPC reply; scepter's `noa_handlers.rs` only logs the frame.",
         ),
     ];
 
@@ -3666,7 +3684,7 @@ mod sync_method_table_tests {
     const PROSE_PAIRS_BUT_TABLE_DOES_NOT: &[(&str, &str)] = &[
         (
             "HumanReviewRequest",
-            "Doc says `answered by HumanReviewResponse`, but the verdict arrives as its own `OneWay` frame correlated by `review_id`, not as a JSON-RPC id reply — and the request itself is a `server -> client` push (topic `human_review`). Master has always declared both halves `OneWay`; pairing them would make `response()` claim an id correlation the engine does not do.",
+            "Doc says `answered by HumanReviewResponse`, and that verdict IS answered by id (scepter's fast-path sends a JSON-RPC response; chest awaits `wsCall`). What is missing is a typed reply VARIANT: the answer is a bare `{ok:true}`, so there is nothing to write after `=>`. The request itself is also a `server -> client` push on topic `human_review`. Master has always declared both halves `OneWay`; unchanged here.",
         ),
         (
             "ListPolemosDevices",
@@ -3695,6 +3713,26 @@ mod sync_method_table_tests {
         names
     }
 
+    /// Same contract for the no-arrow table, which also carries the kind the
+    /// table must declare (a variant with no prose direction has nothing else
+    /// to check its kind against).
+    fn no_arrow_kinds() -> std::collections::BTreeMap<&'static str, plana::jsonrpc::MessageKind> {
+        let names: std::collections::BTreeSet<&str> =
+            NO_DIRECTION_IN_PROSE.iter().map(|(n, _, _)| *n).collect();
+        assert_eq!(
+            names.len(),
+            NO_DIRECTION_IN_PROSE.len(),
+            "NO_DIRECTION_IN_PROSE repeats a name"
+        );
+        for (name, _, reason) in NO_DIRECTION_IN_PROSE {
+            assert!(!reason.trim().is_empty(), "exception {name} needs a reason");
+        }
+        NO_DIRECTION_IN_PROSE
+            .iter()
+            .map(|(n, k, _)| (*n, *k))
+            .collect()
+    }
+
     #[test]
     fn kind_matches_the_direction_the_doc_states() {
         // OneWay = the sender does not wait; SyncReq / AsyncReq = it does.
@@ -3709,7 +3747,7 @@ mod sync_method_table_tests {
             prose.len()
         );
         let no_reply = exception_names(CLIENT_TO_SERVER_WITHOUT_REPLY);
-        let no_arrow = exception_names(NO_DIRECTION_IN_PROSE);
+        let no_arrow = no_arrow_kinds();
         let mut wrong = Vec::new();
         for method in plana::jsonrpc::pending::SyncMethod::iter() {
             let wire = method.wire();
@@ -3752,10 +3790,19 @@ mod sync_method_table_tests {
                     }
                 }
                 Direction::Unstated => {
-                    if !no_arrow.contains(name) {
-                        wrong.push(format!(
-                            "{name}: doc states no direction; pin it in NO_DIRECTION_IN_PROSE with the code that sends it"
-                        ));
+                    // Nothing in prose to read, so the table carries the
+                    // expected kind explicitly; flipping one to a request
+                    // without prose evidence would otherwise go unnoticed.
+                    match no_arrow.get(name) {
+                        Some(expected) if *expected == method.kind() => {}
+                        Some(expected) => wrong.push(format!(
+                            "{name}: NO_DIRECTION_IN_PROSE pins {:?} but the table says {:?}",
+                            expected,
+                            method.kind()
+                        )),
+                        None => wrong.push(format!(
+                            "{name}: doc states no direction; pin its kind in NO_DIRECTION_IN_PROSE with the code that sends it"
+                        )),
                     }
                 }
             }
@@ -3794,6 +3841,15 @@ mod sync_method_table_tests {
                     .to_string()
             });
             match (answered_by.captures(prose_text), declared) {
+                // The table's own side of PROSE_PAIRS_BUT_TABLE_DOES_NOT: it
+                // only describes requests the table really leaves unpaired.
+                // This arm must precede the general paired arm, or adding an
+                // already-paired request to that table stays green.
+                (_, Some(_)) if prose_only.contains(name) => {
+                    wrong.push(format!(
+                        "{name}: listed in PROSE_PAIRS_BUT_TABLE_DOES_NOT but the table does pair a reply; drop the entry"
+                    ));
+                }
                 (Some(c), Some(table_reply)) => {
                     let prose_reply = &c[1];
                     if prose_reply != table_reply {
@@ -3829,13 +3885,63 @@ mod sync_method_table_tests {
     }
 
     #[test]
+    fn every_sync_entry_has_a_flat_alias() {
+        // The table and `flat_aliases!` are two hand-written lists of the same
+        // names. Dropping a table entry is a compile error (E0599 on
+        // `Method::Sync<Variant>`), but dropping only the alias is SILENT —
+        // nothing names it. This pin reads `pending.rs` itself and compares the
+        // two lists, so neither side can shrink alone.
+        // The Sync alias block is the one whose first entry is `Sync,`.
+        let alias_block = PENDING_SRC
+            .split("flat_aliases!(")
+            .skip(1)
+            .map(|blk| blk.split(");").next().unwrap_or_default())
+            .find(|blk| blk.trim_start().starts_with("Sync,"))
+            .expect("the Sync flat_aliases! block must exist");
+        let aliased: std::collections::BTreeSet<&str> = alias_block
+            .lines()
+            .map(str::trim)
+            // The first two entries are the macro arguments (namespace, inner
+            // enum), not variant names.
+            .filter(|l| {
+                !l.is_empty() && !l.starts_with("//") && *l != "SyncMethod," && *l != "Sync,"
+            })
+            .map(|l| l.trim_end_matches(','))
+            .collect();
+        use strum::IntoEnumIterator;
+        let tabled: std::collections::BTreeSet<String> =
+            plana::jsonrpc::pending::SyncMethod::iter()
+                .map(|m| {
+                    m.wire()
+                        .strip_prefix("Sync.")
+                        .expect("every Sync entry carries the prefix")
+                        .to_string()
+                })
+                .collect();
+        let missing: Vec<&str> = tabled
+            .iter()
+            .map(String::as_str)
+            .filter(|n| !aliased.contains(n))
+            .collect();
+        let extra: Vec<&&str> = aliased.iter().filter(|a| !tabled.contains(**a)).collect();
+        assert!(
+            missing.is_empty(),
+            "these Sync table entries have no flat alias (add them to flat_aliases!): {missing:#?}"
+        );
+        assert!(
+            extra.is_empty(),
+            "these flat aliases have no Sync table entry: {extra:#?}"
+        );
+    }
+
+    #[test]
     fn exception_tables_cannot_rot() {
         // Anti-rot: an exception must still describe reality. Once a variant
         // gains a direction arrow, its no-arrow entry is dead and must go; and
         // every exception must name a Sync table entry that really exists.
         let prose = variant_prose();
         let no_reply = exception_names(CLIENT_TO_SERVER_WITHOUT_REPLY);
-        let no_arrow = exception_names(NO_DIRECTION_IN_PROSE);
+        let no_arrow: std::collections::BTreeSet<&str> = no_arrow_kinds().into_keys().collect();
         let not_in_prose = exception_names(PAIRING_NOT_IN_PROSE);
         let prose_only = exception_names(PROSE_PAIRS_BUT_TABLE_DOES_NOT);
         let all: Vec<&str> = no_reply
