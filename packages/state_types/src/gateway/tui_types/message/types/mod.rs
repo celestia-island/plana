@@ -652,9 +652,9 @@ pub struct ActorClaims {
 /// Wire enum of the sync protocol, internally tagged by `action`.
 ///
 /// Variants are grouped below by domain. Pairing and delivery kind are
-/// declared centrally in `plana::jsonrpc::pending`, and kind decides how the
-/// CLIENT frames the call when it sends one: an id-less notification (`OneWay`)
-/// or an id-bearing request (everything else). Three shapes:
+/// declared centrally in `plana::jsonrpc::pending`, and kind says what there
+/// is to pair: `OneWay` = no typed reply (a server push, or a client call with
+/// nothing to await); everything else = an id-bearing request. Three shapes:
 ///
 /// - `SyncReq` / `AsyncReq` with `=> X` — the table names a typed reply
 ///   variant. `SyncReq` blocks on it; `AsyncReq` receives it later through
@@ -3564,9 +3564,9 @@ mod sync_method_table_tests {
     }
 
     /// Client -> server frames the table declares `OneWay` despite their
-    /// direction. Kind decides how the client frames the call when it sends
-    /// one (an id-less notification), not which way the frame travels and not
-    /// whether the sender waits. Two shapes land here:
+    /// direction. Kind says what there is to pair, not which way the frame
+    /// travels and not whether the sender waits: these carry no typed reply,
+    /// so nothing can follow `=>`. Two shapes land here:
     ///   - the sender genuinely does not wait (`UserMessage`, and the NOA round
     ///     trip where scepter answers with a fresh frame);
     ///   - the sender DOES wait, but the reply is a bare `{ok:true}` with no
@@ -3867,12 +3867,13 @@ mod sync_method_table_tests {
 
     #[test]
     fn kind_matches_the_direction_the_doc_states() {
-        // OneWay = the client sends it as an id-less notification; SyncReq /
-        // AsyncReq = as an id-bearing request (with `=> X` naming a typed reply,
-        // or without one — see SYNC_REQ_WITHOUT_TYPED_REPLY). Direction is the
-        // evidence: a `server -> client` frame is a push, and a `client ->
-        // server` frame is a request unless the named exception table says
-        // otherwise.
+        // OneWay = nothing for the client to pair: the frame is a server push
+        // the client never sends, or a client call with no typed reply to
+        // await (see CLIENT_TO_SERVER_WITHOUT_REPLY). SyncReq / AsyncReq = an
+        // id-bearing request (with `=> X` naming a typed reply, or without
+        // one — see SYNC_REQ_WITHOUT_TYPED_REPLY). Direction is the evidence:
+        // a `server -> client` frame is a push, and a `client -> server`
+        // frame is a request unless the named exception table says otherwise.
         use strum::IntoEnumIterator;
         let prose = variant_prose();
         assert!(
