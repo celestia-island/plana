@@ -255,9 +255,9 @@ namespace!("Sync", Sync, SyncMethod,
     // `parse::<Method>()` it and silently falls back to "call".
     //
     // Kind and pairing are derived from each variant's own doc comment
-    // (`gateway/tui_types/message/types/mod.rs`, `groups.rs`). Kind says
-    // whether the table can NAME a typed reply variant, and there are three
-    // shapes:
+    // (`gateway/tui_types/message/types/mod.rs`, `groups.rs`). Kind decides
+    // how the CLIENT frames the call (`request` sends a UUID id and expects
+    // a reply; `prepare_notify` sends none), and there are three shapes:
     //
     //   SyncReq / AsyncReq WITH `=> X`
     //     The table names a reply variant. SyncReq blocks on it; AsyncReq

@@ -3564,9 +3564,9 @@ mod sync_method_table_tests {
     }
 
     /// Client -> server frames the table declares `OneWay` despite their
-    /// direction. Kind says whether the table can NAME a typed reply variant,
-    /// not which way the frame travels and not whether the sender waits. Two
-    /// shapes land here:
+    /// direction. Kind decides how the client frames the call (an id-less
+    /// notification), not which way the frame travels and not whether the
+    /// sender waits. Two shapes land here:
     ///   - the sender genuinely does not wait (`UserMessage`, and the NOA round
     ///     trip where scepter answers with a fresh frame);
     ///   - the sender DOES wait, but the reply is a bare `{ok:true}` with no
@@ -3652,12 +3652,11 @@ mod sync_method_table_tests {
     ///   - acknowledged by SIDE EFFECT, with no response frame. Scepter's
     ///     `handle_config` / `handle_chat` arms consume the payload and return
     ///     `true`; the dispatcher has no fallback reply, so nothing is sent.
-    ///     One behaviour, recorded twice for one reason: scepter has dropped
-    ///     those frames unanswered since master, while on the plana side the
-    ///     config-reload / api-key entries already existed there and the other
-    ///     12 are the ones this PR added. Same shape either way, so whether
-    ///     any of them should be `OneWay` is one wire-behaviour question
-    ///     deferred to its own change — not a difference between the two sets.
+    ///     Scepter has dropped these frames unanswered since master; the 12
+    ///     of them this table adds are new to plana's side only (master's
+    ///     table carried none of them), the other 13 were already here. Same
+    ///     shape either way, so whether any of them should be `OneWay` is
+    ///     one wire-behaviour question deferred to its own change.
     const SYNC_REQ_WITHOUT_TYPED_REPLY: &[(&str, &str)] = &[
         (
             "ListPolemosDevices",
