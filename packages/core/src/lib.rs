@@ -75,7 +75,7 @@ pub use utils::{
 pub use version::{VERSION, check_version_compatibility, is_compatible};
 pub use workspace::{
     OriginNodeIdError, WorkspaceConnectionKind, WorkspaceDescriptor, WorkspaceIdentity,
-    WorkspaceOriginError, WorkspaceRegistry, WritebackMode, validate_aligned_origin_node_ids,
-    validate_origin_node_id,
+    WorkspaceOriginError, WorkspaceRegistry, WritebackMode, canonicalize_aligned_origin_node_ids,
+    validate_aligned_origin_node_ids, validate_origin_node_id,
 };
 pub use workspace_ref::{WorkspaceRef, WorkspaceScopedBadge, WorkspaceScopedSessionId};

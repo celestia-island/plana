@@ -44,20 +44,22 @@ pub fn validate_origin_node_id(raw: &str) -> Result<&str, OriginNodeIdError> {
     Ok(trimmed)
 }
 
-/// Validate an aligned `OpenWorkspace` origin set: the optional per-extra
-/// origin list must have the same length as the extra sources it annotates.
+/// Validate AND canonicalize an aligned `OpenWorkspace` origin set. The
+/// returned slots preserve index positions and `None` holes, but every present
+/// id is the same trimmed spelling returned by `validate_origin_node_id`.
+/// Consumers must persist/route by THIS result, not by the raw wire slots.
 /// `None` extra origins is legal for any `extra_sources` (older senders, or
-/// senders with no origin to report). An present-but-empty origin list
-/// matches only an absent or empty source list, so padding is impossible.
-pub fn validate_aligned_origin_node_ids(
+/// senders with no origin to report). A present-but-empty origin list matches
+/// only an absent or empty source list, so padding is impossible.
+pub fn canonicalize_aligned_origin_node_ids(
     extra_sources: Option<&[String]>,
     extra_origin_node_ids: Option<&[Option<String>]>,
-) -> Result<(), WorkspaceOriginError> {
+) -> Result<Option<Vec<Option<String>>>, WorkspaceOriginError> {
     match (extra_sources, extra_origin_node_ids) {
-        (_, None) => Ok(()),
+        (_, None) => Ok(None),
         (None, Some(origins)) => {
             if origins.is_empty() {
-                Ok(())
+                Ok(Some(Vec::new()))
             } else {
                 Err(WorkspaceOriginError(OriginNodeIdError))
             }
@@ -66,21 +68,33 @@ pub fn validate_aligned_origin_node_ids(
             if sources.len() != origins.len() {
                 return Err(WorkspaceOriginError(OriginNodeIdError));
             }
-            // Length alone is not enough: every PRESENT slot must itself pass
-            // the shared node-id grammar. `None` slots stay legal (that source
-            // simply has no origin); whitespace/NUL/malformed `Some` values
-            // fail here, at the shared rule, not per-consumer.
-            for id in origins.iter().flatten() {
-                validate_origin_node_id(id)?;
-            }
+            let canonical = origins
+                .iter()
+                .map(|slot| {
+                    slot.as_deref()
+                        .map(validate_origin_node_id)
+                        .transpose()
+                        .map(|id| id.map(str::to_string))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
             debug_assert_eq!(
-                origins.len(),
+                canonical.len(),
                 sources.len(),
                 "aligned lists must keep index-for-index length identity"
             );
-            Ok(())
+            Ok(Some(canonical))
         }
     }
+}
+
+/// Validation-only convenience wrapper. Consumers that will persist or route
+/// by the ids should call `canonicalize_aligned_origin_node_ids` and use its
+/// returned slots instead of retaining the raw wire strings.
+pub fn validate_aligned_origin_node_ids(
+    extra_sources: Option<&[String]>,
+    extra_origin_node_ids: Option<&[Option<String>]>,
+) -> Result<(), WorkspaceOriginError> {
+    canonicalize_aligned_origin_node_ids(extra_sources, extra_origin_node_ids).map(|_| ())
 }
 
 const WORKSPACE_UUID_NAMESPACE: Uuid = Uuid::from_u128(0x3a7bc1d2_e4f56789_0abcdef0_12345678);

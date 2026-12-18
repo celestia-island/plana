@@ -1655,8 +1655,9 @@ pub enum SyncMessage {
         /// a mixed git/noa/polemos source list needs no empty-string sentinel
         /// for the sources that have no origin. Length alignment against
         /// `extra_sources` is enforced by
-        /// `plana_core::validate_aligned_origin_node_ids` at the consuming
-        /// engine boundary — never silently padded or truncated.
+        /// `plana_core::canonicalize_aligned_origin_node_ids` at the consuming
+        /// engine boundary — never silently padded or truncated. The engine
+        /// persists/routes by the returned trimmed slots, not these raw strings.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         extra_origin_node_ids: Option<Vec<Option<String>>>,
     },
@@ -3124,8 +3125,8 @@ mod tests {
     /// The aligned-origins rule is shared, not per-consumer: a mismatched
     /// `extra_origin_node_ids` / `extra_sources` length must fail at the
     /// consuming engine boundary through
-    /// `plana_core::validate_aligned_origin_node_ids`, never silently padded
-    /// or truncated.
+    /// `plana_core::canonicalize_aligned_origin_node_ids`, never silently
+    /// padded or truncated; returned present slots are trimmed for routing.
     #[test]
     fn open_workspace_aligned_origins_reject_length_mismatch() {
         let sources = vec![
@@ -3196,6 +3197,16 @@ mod tests {
             )
             .is_ok(),
             "aligned fleet-shaped slots must pass"
+        );
+        let padded = vec![Some("  celestia-042  ".to_string()), None];
+        let canonical =
+            plana_core::canonicalize_aligned_origin_node_ids(Some(&sources), Some(&padded))
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            canonical,
+            vec![Some("celestia-042".to_string()), None],
+            "the consumer must receive trimmed slots, not merely validation of raw strings"
         );
     }
 
