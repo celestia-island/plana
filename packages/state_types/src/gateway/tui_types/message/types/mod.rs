@@ -654,7 +654,7 @@ pub struct ActorClaims {
 /// Variants are grouped below by domain. Pairing and delivery kind are
 /// declared centrally in `plana::jsonrpc::pending`, and kind says what there
 /// is to pair: `OneWay` = no typed reply (a server push, or a client call with
-/// nothing to await); everything else = an id-bearing request. Three shapes:
+/// nothing typed to await); everything else = an id-bearing request. Three shapes:
 ///
 /// - `SyncReq` / `AsyncReq` with `=> X` — the table names a typed reply
 ///   variant. `SyncReq` blocks on it; `AsyncReq` receives it later through
