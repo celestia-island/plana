@@ -10,7 +10,7 @@ pub struct WorkspaceOriginError(#[from] OriginNodeIdError);
 
 /// One origin node id failed shape validation.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("origin node id must be a non-empty trimmed string of visible, non-control characters")]
+#[error("origin node id must match the fleet node-id grammar ^[a-z0-9-]{{3,64}}$ (evernight registry contract)")]
 pub struct OriginNodeIdError;
 
 /// Shared shape rule for edge-node origin ids (routing/provenance metadata).
@@ -20,10 +20,21 @@ pub struct OriginNodeIdError;
 /// (the gateway, TUI provenance labels) must agree on one spelling, so both
 /// `WorkspaceIdentity::with_origin_node_id` and the
 /// `OpenWorkspace`-aligned-origins helper validate through this function.
-/// Rejected: empty/whitespace-only input (control-shaped ids of any kind).
+///
+/// Grammar = the family fleet node-id contract `^[a-z0-9-]{3,64}$`, exactly as
+/// enforced by the evernight registry (see evernight
+/// `packages/gateway/src/install_script.sh` "node id contract is 3-64 chars of
+/// [a-z0-9-]", pinned by `tests/install_ps1.rs` and `tests/install_sh.rs`). The
+/// contract is deliberately DNS-safe for systemd units, the relay URL and the
+/// roster; the registry does not additionally require start/end alphanumeric,
+/// so neither do we — mirror, do not widen. Whitespace around a valid id is
+/// trimmed before the grammar check.
 pub fn validate_origin_node_id(raw: &str) -> Result<&str, OriginNodeIdError> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+    let len = trimmed.chars().count();
+    let shape_ok = (3..=64).contains(&len)
+        && trimmed.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if !shape_ok {
         return Err(OriginNodeIdError);
     }
     Ok(trimmed)
@@ -50,6 +61,15 @@ pub fn validate_aligned_origin_node_ids(
         (Some(sources), Some(origins)) => {
             if sources.len() != origins.len() {
                 return Err(WorkspaceOriginError(OriginNodeIdError));
+            }
+            // Length alone is not enough: every PRESENT slot must itself pass
+            // the shared node-id grammar. `None` slots stay legal (that source
+            // simply has no origin); whitespace/NUL/malformed `Some` values
+            // fail here, at the shared rule, not per-consumer.
+            for origin in origins {
+                if let Some(id) = origin {
+                    validate_origin_node_id(id)?;
+                }
             }
             debug_assert_eq!(
                 origins.len(),
@@ -1158,7 +1178,23 @@ mod tests {
 
     #[test]
     fn test_with_origin_node_id_rejects_invalid_shapes() {
-        for bad in ["", "   ", "\t\n", "a\u{0000}b", "a\u{001f}b"] {
+        let overlong = "a".repeat(65);
+        let overlong_50k = "a".repeat(50_000);
+        for bad in [
+            "",
+            "   ",
+            "\t\n",
+            "a\u{0000}b",
+            "a\u{001f}b",
+            "ab",       // below the 3-char floor
+            "Node-A",   // uppercase
+            "node_a",   // underscore is not in the grammar
+            "node.a",   // punctuation
+            "\u{8282}\u{70b9}\u{4e00}", // Unicode outside the fleet grammar
+            "nod\u{0435}A", // confusable Cyrillic e + uppercase
+            overlong.as_str(),     // 65 chars, one past the ceiling
+            overlong_50k.as_str(), // grossly overlong
+        ] {
             let err = WorkspaceIdentity::local("/proj")
                 .with_origin_node_id(bad)
                 .expect_err("invalid origin must be rejected");
@@ -1195,6 +1231,27 @@ mod tests {
     }
 
     #[test]
+    fn test_origin_node_id_accepts_fleet_shapes() -> Result<()> {
+        // Real fleet shapes plus the exact grammar boundary. The evernight
+        // registry contract is ^[a-z0-9-]{3,64}$ and does NOT pin start/end
+        // alphanumeric, so a leading/trailing hyphen is accepted here too —
+        // mirror, not widen.
+        for good in [
+            "celestia-042",
+            "ev-0123456789ab",
+            "node-abc",
+            "abc",
+            "12-345",
+            "-edge-",
+            &"a".repeat(64),
+        ] {
+            let ws = WorkspaceIdentity::local("/proj").with_origin_node_id(good)?;
+            assert_eq!(ws.origin_node_id.as_deref(), Some(good));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn test_aligned_origins_length_must_match_sources() {
         let sources = || vec!["noa://r/ws".to_string(), "git://x/repo".to_string()];
         let origins = || vec![Some("node-a".to_string()), None];
@@ -1204,6 +1261,35 @@ mod tests {
         assert!(validate_aligned_origin_node_ids(None, None).is_ok());
         assert!(validate_aligned_origin_node_ids(Some(&sources()), None).is_ok());
         assert!(validate_aligned_origin_node_ids(None, Some(&[])).is_ok());
+
+        // Real fleet shapes align cleanly; null slots stay legal.
+        assert!(
+            validate_aligned_origin_node_ids(
+                Some(&sources()),
+                Some(&[Some("celestia-042".to_string()), None]),
+            )
+            .is_ok()
+        );
+
+        // Per-slot grammar: even at matching lengths, a malformed Some fails
+        // at the shared rule; only None slots are exempt.
+        let malformed: Vec<Option<String>> = vec![
+            Some("celestia-042".to_string()),
+            Some("n\u{0000}de".to_string()),
+        ];
+        assert!(
+            validate_aligned_origin_node_ids(Some(&sources()), Some(&malformed)).is_err(),
+            "NUL inside a slot must fail at the shared rule"
+        );
+        let blank: Vec<Option<String>> = vec![Some("   ".to_string()), None];
+        assert!(
+            validate_aligned_origin_node_ids(Some(&sources()), Some(&blank)).is_err(),
+            "a blank slot must fail even when lengths match"
+        );
+        let uppercase: Vec<Option<String>> = vec![Some("Node-A".to_string()), None];
+        assert!(validate_aligned_origin_node_ids(Some(&sources()), Some(&uppercase)).is_err());
+        let overlong: Vec<Option<String>> = vec![Some("a".repeat(50_000)), None];
+        assert!(validate_aligned_origin_node_ids(Some(&sources()), Some(&overlong)).is_err());
 
         // Mismatched lengths are rejected, never silently padded or truncated.
         assert!(validate_aligned_origin_node_ids(Some(&sources()), Some(&[])).is_err());

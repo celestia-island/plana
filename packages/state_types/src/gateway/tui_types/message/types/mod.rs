@@ -3156,6 +3156,50 @@ mod tests {
         assert!(plana_core::validate_aligned_origin_node_ids(None, Some(&[None])).is_err());
     }
 
+    /// Per-slot grammar pins: length alignment is necessary but not
+    /// sufficient — every PRESENT slot must pass the shared node-id grammar;
+    /// only None slots are exempt.
+    #[test]
+    fn open_workspace_per_slot_origin_grammar_enforced() {
+        let sources = vec![
+            "git://https://github.com/org/sub.git".to_string(),
+            "noa://remote-b/data".to_string(),
+        ];
+        let nul_slot = vec![Some("n\u{0000}de".to_string()), None];
+        assert!(
+            plana_core::validate_aligned_origin_node_ids(Some(&sources), Some(&nul_slot))
+                .is_err(),
+            "NUL inside an aligned slot must fail at the shared rule"
+        );
+        let blank_slot = vec![Some("   ".to_string()), None];
+        assert!(
+            plana_core::validate_aligned_origin_node_ids(Some(&sources), Some(&blank_slot))
+                .is_err(),
+            "a blank slot must fail even when lengths match"
+        );
+        let uppercase_slot = vec![Some("Node-A".to_string()), None];
+        assert!(
+            plana_core::validate_aligned_origin_node_ids(Some(&sources), Some(&uppercase_slot))
+                .is_err()
+        );
+        let overlong_slot = vec![Some("a".repeat(50_000)), None];
+        assert!(
+            plana_core::validate_aligned_origin_node_ids(Some(&sources), Some(&overlong_slot))
+                .is_err()
+        );
+        assert!(
+            plana_core::validate_aligned_origin_node_ids(
+                Some(&sources),
+                Some(&[
+                    Some("celestia-042".to_string()),
+                    Some("ev-0123456789ab".to_string()),
+                ]),
+            )
+            .is_ok(),
+            "aligned fleet-shaped slots must pass"
+        );
+    }
+
     /// `AgentReport.provenance` is an additive provenance struct: every
     /// pre-existing emitter's payload (no such key) must deserialize with
     /// `None`, and a YOLO-tick payload must round-trip origin + title map
