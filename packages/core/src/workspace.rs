@@ -70,10 +70,8 @@ pub fn validate_aligned_origin_node_ids(
             // the shared node-id grammar. `None` slots stay legal (that source
             // simply has no origin); whitespace/NUL/malformed `Some` values
             // fail here, at the shared rule, not per-consumer.
-            for origin in origins {
-                if let Some(id) = origin {
-                    validate_origin_node_id(id)?;
-                }
+            for id in origins.iter().flatten() {
+                validate_origin_node_id(id)?;
             }
             debug_assert_eq!(
                 origins.len(),
