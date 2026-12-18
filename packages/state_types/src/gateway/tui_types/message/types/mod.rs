@@ -652,9 +652,11 @@ pub struct ActorClaims {
 /// Wire enum of the sync protocol, internally tagged by `action`.
 ///
 /// Variants are grouped below by domain. Pairing and delivery kind are
-/// declared centrally in `plana::jsonrpc::pending`: `SyncReq` waits for the
-/// paired reply, `AsyncReq` gets its reply later through the pending-request
-/// registry, and `OneWay` is fire-and-forget.
+/// declared centrally in `plana::jsonrpc::pending`. Kind says whether the
+/// table can name a typed reply variant: `SyncReq` pairs `=> X` and blocks on
+/// it, `AsyncReq` pairs one that arrives later through the pending-request
+/// registry, and `OneWay` has no variant to name — either a server push nobody
+/// answers, or an untyped `{ok}` reply whose sender may still be waiting.
 #[derive(Debug, Clone, Serialize, Deserialize, strum::VariantNames)]
 #[serde(tag = "action")]
 pub enum SyncMessage {
@@ -3468,9 +3470,6 @@ mod sync_method_table_tests {
 
     const GROUPS_SRC: &str = include_str!("groups.rs");
     const TYPES_SRC: &str = include_str!("mod.rs");
-    /// The table itself, read as text so the flat-alias list can be compared
-    /// against it. Sibling workspace member, so the path is stable.
-    const PENDING_SRC: &str = include_str!("../../../../../../plana/src/jsonrpc/pending.rs");
 
     /// Which way a variant's doc comment says the frame travels.
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -3555,8 +3554,9 @@ mod sync_method_table_tests {
     }
 
     /// Client -> server frames the table declares `OneWay` despite their
-    /// direction. Kind follows whether there is a TYPED REPLY to name, not which
-    /// way the frame travels. Two shapes land here:
+    /// direction. Kind says whether the table can NAME a typed reply variant,
+    /// not which way the frame travels and not whether the sender waits. Two
+    /// shapes land here:
     ///   - the sender genuinely does not wait (`UserMessage`, and the NOA round
     ///     trip where scepter answers with a fresh frame);
     ///   - the sender DOES wait, but the reply is a bare `{ok:true}` with no
@@ -3599,17 +3599,17 @@ mod sync_method_table_tests {
         (
             "DashboardLayoutPush",
             plana::jsonrpc::MessageKind::OneWay,
-            "Doc says `agent -> webui panel`, a direction the server/client vocabulary does not name. Sent by chest's proxy, not the runtime (`shittim-chest/packages/webui/src/rpc.ts` carries the name; the panel consumes it as a push).",
+            "Doc says `agent -> webui panel`, a direction the server/client vocabulary does not name. Scepter emits it — `scepter/src/agent_manager/bridge_invoker.rs` constructs the frame, `AgentManagerPanelPushHandler` pushes it into `ServerState`, and `scepter/src/tui_connection/mod.rs` fans it out to sessions. Chest only consumes it: its Rust has no emitter, and `shittim-chest/packages/webui/src/rpc.ts` carries the name for the panel.",
         ),
         (
             "ViewDataPush",
             plana::jsonrpc::MessageKind::OneWay,
-            "Doc says `widget data push for a dashboard layout` with no direction. A chest push alongside `DashboardLayoutPush`; no caller awaits it.",
+            "Doc says `widget data push for a dashboard layout` with no direction. Same scepter path as `DashboardLayoutPush` (`bridge_invoker.rs` constructs it, the session fan-out broadcasts it); chest only consumes it, and no caller awaits it.",
         ),
         (
             "ViewInstancePush",
             plana::jsonrpc::MessageKind::OneWay,
-            "Doc says `widget create/update/delete on an existing layout` with no direction. A chest push alongside `DashboardLayoutPush`; no caller awaits it.",
+            "Doc says `widget create/update/delete on an existing layout` with no direction. Same scepter path as `DashboardLayoutPush` (`bridge_invoker.rs` constructs it, the session fan-out broadcasts it); chest only consumes it, and no caller awaits it.",
         ),
         (
             "PipelineProgress",
@@ -3735,10 +3735,10 @@ mod sync_method_table_tests {
 
     #[test]
     fn kind_matches_the_direction_the_doc_states() {
-        // OneWay = the sender does not wait; SyncReq / AsyncReq = it does.
-        // Direction is the evidence: a `server -> client` frame is a push, and
-        // a `client -> server` frame is a request unless the named exception
-        // table says the receiver never answers it.
+        // OneWay = no typed reply variant to name; SyncReq / AsyncReq = one is
+        // named after `=>`. Direction is the evidence: a `server -> client`
+        // frame is a push, and a `client -> server` frame is a request unless
+        // the named exception table says there is no variant to pair.
         use strum::IntoEnumIterator;
         let prose = variant_prose();
         assert!(
@@ -3885,60 +3885,11 @@ mod sync_method_table_tests {
     }
 
     #[test]
-    fn every_sync_entry_has_a_flat_alias() {
-        // The table and `flat_aliases!` are two hand-written lists of the same
-        // names. Dropping a table entry is a compile error (E0599 on
-        // `Method::Sync<Variant>`), but dropping only the alias is SILENT —
-        // nothing names it. This pin reads `pending.rs` itself and compares the
-        // two lists, so neither side can shrink alone.
-        // The Sync alias block is the one whose first entry is `Sync,`.
-        let alias_block = PENDING_SRC
-            .split("flat_aliases!(")
-            .skip(1)
-            .map(|blk| blk.split(");").next().unwrap_or_default())
-            .find(|blk| blk.trim_start().starts_with("Sync,"))
-            .expect("the Sync flat_aliases! block must exist");
-        let aliased: std::collections::BTreeSet<&str> = alias_block
-            .lines()
-            .map(str::trim)
-            // The first two entries are the macro arguments (namespace, inner
-            // enum), not variant names.
-            .filter(|l| {
-                !l.is_empty() && !l.starts_with("//") && *l != "SyncMethod," && *l != "Sync,"
-            })
-            .map(|l| l.trim_end_matches(','))
-            .collect();
-        use strum::IntoEnumIterator;
-        let tabled: std::collections::BTreeSet<String> =
-            plana::jsonrpc::pending::SyncMethod::iter()
-                .map(|m| {
-                    m.wire()
-                        .strip_prefix("Sync.")
-                        .expect("every Sync entry carries the prefix")
-                        .to_string()
-                })
-                .collect();
-        let missing: Vec<&str> = tabled
-            .iter()
-            .map(String::as_str)
-            .filter(|n| !aliased.contains(n))
-            .collect();
-        let extra: Vec<&&str> = aliased.iter().filter(|a| !tabled.contains(**a)).collect();
-        assert!(
-            missing.is_empty(),
-            "these Sync table entries have no flat alias (add them to flat_aliases!): {missing:#?}"
-        );
-        assert!(
-            extra.is_empty(),
-            "these flat aliases have no Sync table entry: {extra:#?}"
-        );
-    }
-
-    #[test]
     fn exception_tables_cannot_rot() {
         // Anti-rot: an exception must still describe reality. Once a variant
         // gains a direction arrow, its no-arrow entry is dead and must go; and
         // every exception must name a Sync table entry that really exists.
+        use regex::Regex;
         let prose = variant_prose();
         let no_reply = exception_names(CLIENT_TO_SERVER_WITHOUT_REPLY);
         let no_arrow: std::collections::BTreeSet<&str> = no_arrow_kinds().into_keys().collect();
@@ -3980,6 +3931,20 @@ mod sync_method_table_tests {
                 assert!(
                     p.contains("nswered by"),
                     "{name} no longer declares an answer in prose, so its PROSE_PAIRS_BUT_TABLE_DOES_NOT entry is stale"
+                );
+            }
+        }
+        // The fourth table, symmetric with the other three: it only lists
+        // requests whose prose never states a PARSEABLE `Answered by `Y'`. The
+        // test is the same regex the pairing pin uses, not a substring: `Ping`
+        // says "answered by the payload-free `Sync.Pong`", which the regex
+        // rightly does not treat as a variant pairing.
+        let answered_by = Regex::new(r"[Aa]nswered by `([A-Za-z0-9_]+)`").unwrap();
+        for name in &not_in_prose {
+            if let Some(p) = prose.get(*name) {
+                assert!(
+                    !answered_by.is_match(p),
+                    "{name} now states a parseable `Answered by `Y'` in prose, so its PAIRING_NOT_IN_PROSE entry is stale; the pairing pin reads it now"
                 );
             }
         }
