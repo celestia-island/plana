@@ -653,8 +653,8 @@ pub struct ActorClaims {
 ///
 /// Variants are grouped below by domain. Pairing and delivery kind are
 /// declared centrally in `plana::jsonrpc::pending`, and kind decides how the
-/// CLIENT frames the call: an id-less notification (`OneWay`) or an id-bearing
-/// request (everything else). Three shapes:
+/// CLIENT frames the call when it sends one: an id-less notification (`OneWay`)
+/// or an id-bearing request (everything else). Three shapes:
 ///
 /// - `SyncReq` / `AsyncReq` with `=> X` — the table names a typed reply
 ///   variant. `SyncReq` blocks on it; `AsyncReq` receives it later through
@@ -3564,9 +3564,9 @@ mod sync_method_table_tests {
     }
 
     /// Client -> server frames the table declares `OneWay` despite their
-    /// direction. Kind decides how the client frames the call (an id-less
-    /// notification), not which way the frame travels and not whether the
-    /// sender waits. Two shapes land here:
+    /// direction. Kind decides how the client frames the call when it sends
+    /// one (an id-less notification), not which way the frame travels and not
+    /// whether the sender waits. Two shapes land here:
     ///   - the sender genuinely does not wait (`UserMessage`, and the NOA round
     ///     trip where scepter answers with a fresh frame);
     ///   - the sender DOES wait, but the reply is a bare `{ok:true}` with no
@@ -3639,8 +3639,7 @@ mod sync_method_table_tests {
     ];
 
     /// `SyncReq` entries the table leaves WITHOUT `=>`: the client sends an id,
-    /// but the wire has no typed reply variant to name. Two groups, both
-    /// pre-existing on master except where noted:
+    /// but the wire has no typed reply variant to name. Two groups:
     ///
     ///   - answered with an UNTYPED result. The server builds a plain
     ///     `{"jsonrpc","id","result"}` frame: `ListPolemosDevices`
@@ -3652,11 +3651,12 @@ mod sync_method_table_tests {
     ///   - acknowledged by SIDE EFFECT, with no response frame. Scepter's
     ///     `handle_config` / `handle_chat` arms consume the payload and return
     ///     `true`; the dispatcher has no fallback reply, so nothing is sent.
-    ///     Scepter has dropped these frames unanswered since master; the 12
-    ///     of them this table adds are new to plana's side only (master's
-    ///     table carried none of them), the other 13 were already here. Same
-    ///     shape either way, so whether any of them should be `OneWay` is
-    ///     one wire-behaviour question deferred to its own change.
+    ///
+    /// Provenance: the first group's 13 rows were already on master; the
+    /// second group's 12 rows are new to plana's side (master's table carried
+    /// none of them) — scepter has dropped those frames unanswered since
+    /// master either way. Whether any row here should be `OneWay` is one
+    /// wire-behaviour question deferred to its own change.
     const SYNC_REQ_WITHOUT_TYPED_REPLY: &[(&str, &str)] = &[
         (
             "ListPolemosDevices",
@@ -3867,10 +3867,12 @@ mod sync_method_table_tests {
 
     #[test]
     fn kind_matches_the_direction_the_doc_states() {
-        // OneWay = no typed reply variant to name; SyncReq / AsyncReq = one is
-        // named after `=>`. Direction is the evidence: a `server -> client`
-        // frame is a push, and a `client -> server` frame is a request unless
-        // the named exception table says there is no variant to pair.
+        // OneWay = the client sends it as an id-less notification; SyncReq /
+        // AsyncReq = as an id-bearing request (with `=> X` naming a typed reply,
+        // or without one — see SYNC_REQ_WITHOUT_TYPED_REPLY). Direction is the
+        // evidence: a `server -> client` frame is a push, and a `client ->
+        // server` frame is a request unless the named exception table says
+        // otherwise.
         use strum::IntoEnumIterator;
         let prose = variant_prose();
         assert!(
