@@ -209,12 +209,14 @@ jobs:
           publish_crate plana-llm-provider packages/llm_provider/Cargo.toml
           publish_crate plana-core packages/core/Cargo.toml
           publish_crate plana packages/plana/Cargo.toml
-          # wire release wave (#655–#663): rpc-server and rpc-client both take
-          # `plana = { workspace = true }` = ^0.11, so crates.io must hold the
-          # umbrella before either verifies; tauri additionally takes
-          # plana-rpc-client ^0.3 and so sorts after it. The previous wave
-          # left all three at the top of this list and survived only because
-          # their versions had not moved and is_published skipped them.
+          # rpc-server and rpc-client take `plana = { workspace = true }`
+          # = ^0.12, so crates.io must hold the umbrella before either
+          # verifies; tauri additionally takes plana-rpc-client ^0.4 and so
+          # sorts after it. All three sat at the top of this list from #477
+          # until #664 (the wire wave's version PR) moved them here — earlier
+          # waves survived that order only because these versions had not
+          # moved and is_published skipped them. This wave ships a new version
+          # of each, so the order is load-bearing now.
           publish_crate plana-rpc-server packages/rpc-server/Cargo.toml
           publish_crate plana-rpc-client packages/rpc-client/Cargo.toml
           # --no-verify: the default bridge feature pulls the GTK/WebKit
