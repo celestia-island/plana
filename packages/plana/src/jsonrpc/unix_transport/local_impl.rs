@@ -228,12 +228,12 @@ impl JsonRpcTransport {
                 }
                 Ok(None) => {
                     bail!(
-                        "Unix socket closed while waiting for response to {}",
+                        "local socket closed while waiting for response to {}",
                         method
                     );
                 }
                 Err(e) => {
-                    bail!("Unix socket read error waiting for {}: {}", method, e);
+                    bail!("local socket read error waiting for {}: {}", method, e);
                 }
             }
         }
@@ -281,12 +281,12 @@ impl JsonRpcTransport {
                 }
                 Ok(Ok(None)) => {
                     bail!(
-                        "Unix socket closed while waiting for response to {}",
+                        "local socket closed while waiting for response to {}",
                         method
                     );
                 }
                 Ok(Err(e)) => {
-                    bail!("Unix socket read error waiting for {}: {}", method, e);
+                    bail!("local socket read error waiting for {}: {}", method, e);
                 }
                 Err(_) => {
                     let elapsed = started_at.elapsed();
@@ -339,11 +339,24 @@ impl JsonRpcTransport {
         Ok(())
     }
 
+    /// Flush the write half.
+    ///
+    /// This is **not** a half-close of the peer's read side on every backend:
+    /// `interprocess` implements `AsyncWrite::poll_shutdown` as a successful
+    /// no-op on both its `Unix` and `Windows` streams (`"Flushing and shutdown
+    /// are always successful no-ops"` in `local_socket/tokio/stream`), so a
+    /// peer reading a local socket will not observe EOF after this call. Drop
+    /// the transport to close the connection.
     pub async fn shutdown(&mut self) -> Result<()> {
         self.write.shutdown().await?;
         Ok(())
     }
 
+    /// Read one non-blank line, for callers that frame the stream themselves.
+    ///
+    /// Convenience only: nothing in this crate or its dependants calls it, so it
+    /// carries no test. A blank line reads as `None` — the framing is one JSON
+    /// object per line, and a trailing newline is not a payload.
     pub async fn read_line(&mut self) -> Result<Option<String>> {
         match self.lines.next_line().await {
             Ok(Some(line)) => {

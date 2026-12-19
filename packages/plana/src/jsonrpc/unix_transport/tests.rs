@@ -138,33 +138,184 @@ async fn a_closed_peer_reports_the_method_it_was_waiting_on() -> Result<()> {
     Ok(())
 }
 
-/// A stale Unix socket file is cleared before binding so a crashed server does
-/// not block the next one. A named pipe has no such file, and on Windows the
-/// same path may be an unrelated file: binding must not delete it.
+/// Binding over a path clears a leftover Unix socket file so a crashed server
+/// does not block the next one, and leaves an ordinary file alone on a target
+/// where the socket has no filesystem entry.
 ///
-/// MUT:stale-removal-unconditional (removing the `cfg(unix)` gate would delete
-/// a real file on Windows that happens to share the socket path).
-#[test]
-fn binding_over_a_path_clears_only_a_unix_socket_file() {
+/// The bind goes through `JsonRpcServer::bind_local`, not the helper: the claim
+/// is about what binding does, so the test must exercise binding.
+///
+/// MUT:stale-removal-dropped (removing the `remove_stale_socket` call from
+/// `bind_interprocess_tokio` leaves a Unix bind failing on the leftover file);
+/// MUT:stale-removal-unconditional (on Windows it would delete a real file).
+#[tokio::test]
+async fn binding_over_a_path_clears_only_a_unix_socket_file() {
     let dir = TempDir::new().unwrap();
+    // A channel that only exists on a filesystem: the parent directory is real,
+    // the file is a plain file, and a Unix bind over it must fail until the
+    // stale entry is cleared.
     let path = dir.path().join("stale.sock");
     std::fs::write(&path, b"not a socket").unwrap();
-    assert!(path.exists());
+
+    let server = JsonRpcServer::bind_local(&path).expect("binding over a stale entry");
+    assert_eq!(server.backend(), ListenerBackend::Interprocess);
+    drop(server);
 
     #[cfg(unix)]
-    {
-        crate::jsonrpc::unix_socket::platform::remove_stale_socket(&path);
-        assert!(
-            !path.exists(),
-            "a leftover socket file must be cleared on Unix"
-        );
-    }
+    assert!(
+        !path.exists(),
+        "a leftover socket file must be cleared so the bind can take the name"
+    );
     #[cfg(not(unix))]
-    {
-        crate::jsonrpc::unix_socket::platform::remove_stale_socket(&path);
-        assert!(
-            path.exists(),
-            "a named pipe has no file to clear, and an unrelated file must survive"
+    assert!(
+        path.exists(),
+        "a named pipe has no file to clear, and an unrelated file must survive"
+    );
+}
+
+/// `bind_local` creates the parent directory chain, so a socket path three
+/// levels below an empty temp dir binds like one at its root. Nothing else
+/// would create those directories for it.
+///
+/// MUT:ensure-dir-dropped (without `create_dir_all` the bind fails with
+/// `ENOENT`, which the flat-directory tests never reach).
+#[tokio::test]
+async fn binding_creates_the_parent_directory_chain() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("a").join("b").join("deep.sock");
+    let server = JsonRpcServer::bind_local(&path).expect("binding under a missing parent chain");
+    assert_eq!(server.backend(), ListenerBackend::Interprocess);
+}
+
+/// A response whose id differs from the request's must be skipped: the client
+/// returns the response that actually answers its id. Without this, a constant
+/// `true` in the id check is indistinguishable from a correct one, because the
+/// echo server always answers with the request's own id.
+///
+/// MUT:id-match-ignored (returning the first response regardless of its id
+/// passes this test only if the server answers the wrong id first).
+#[tokio::test]
+async fn a_response_with_another_id_is_skipped() -> Result<()> {
+    let dir = TempDir::new()?;
+    let socket_path = dir.path().join("ids.sock");
+    let server = JsonRpcServer::bind_local(&socket_path)?;
+
+    let server_handle = tokio::spawn(async move {
+        let mut transport = server.accept().await?;
+        let msg = transport.receive().await?.context("expected message")?;
+        let req = match msg {
+            IncomingMessage::Request(req) => req,
+            other => bail!("expected a request, got {other:?}"),
+        };
+        // First answer a different id, then answer the real one.
+        let wrong =
+            JsonRpcResponse::success(Id::Number(999_999), serde_json::json!({ "which": "wrong" }));
+        transport.send_response(&wrong).await?;
+        let right = JsonRpcResponse::success(
+            req.id.clone().unwrap_or(Id::Null),
+            serde_json::json!({ "which": "right" }),
         );
-    }
+        transport.send_response(&right).await?;
+        Ok::<_, Error>(())
+    });
+
+    let mut client = JsonRpcTransport::connect_local(&socket_path).await?;
+    let request = JsonRpcRequest::new_raw("test.ids", None);
+    let response = client.send(&request, TimeoutPolicy::Default).await?;
+    assert_eq!(
+        response.result,
+        Some(serde_json::json!({ "which": "right" })),
+        "the client must wait for its own id, not take the first line"
+    );
+
+    server_handle.await??;
+    Ok(())
+}
+
+/// One notification is exactly one line: a second, ordinary message after it
+/// arrives as that message, not as a stray blank line or a merged payload.
+///
+/// MUT:notification-extra-newline (an extra newline splits the stream and the
+/// follow-up request is read as empty); MUT:notification-no-flush (an
+/// unflushed notification can lose the follow-up's framing on a shared buffer).
+#[tokio::test]
+async fn a_notification_is_one_line_and_the_next_message_survives() -> Result<()> {
+    let dir = TempDir::new()?;
+    let socket_path = dir.path().join("framing.sock");
+    let server = JsonRpcServer::bind_local(&socket_path)?;
+
+    let server_handle = tokio::spawn(async move {
+        let mut transport = server.accept().await?;
+        let first = transport
+            .receive()
+            .await?
+            .context("expected notification")?;
+        match first {
+            IncomingMessage::Notification(n) => assert_eq!(n.method, "event.first"),
+            other => bail!("expected a notification, got {other:?}"),
+        }
+        let second = transport
+            .receive()
+            .await?
+            .context("expected follow-up request")?;
+        let req = match second {
+            IncomingMessage::Request(req) => req,
+            other => bail!("expected a request, got {other:?}"),
+        };
+        assert_eq!(req.method, "test.follow-up");
+        let resp = JsonRpcResponse::success(
+            req.id.clone().unwrap_or(Id::Null),
+            serde_json::json!({ "ok": true }),
+        );
+        transport.send_response(&resp).await?;
+        Ok::<_, Error>(())
+    });
+
+    let mut client = JsonRpcTransport::connect_local(&socket_path).await?;
+    client
+        .send_notification(&JsonRpcNotification::new_raw("event.first", None))
+        .await?;
+    let request = JsonRpcRequest::new_raw("test.follow-up", None);
+    let response = client.send(&request, TimeoutPolicy::Default).await?;
+    assert!(response.result.is_some());
+
+    server_handle.await??;
+    Ok(())
+}
+
+/// A deadline that has already passed is reported as a timeout whose message
+/// names the method, without waiting for anything.
+///
+/// MUT:timeout-message-drops-method (removing the method from the timeout error
+/// leaves this test green only if it never reaches that branch).
+#[tokio::test]
+async fn an_expired_deadline_names_the_method() -> Result<()> {
+    let dir = TempDir::new()?;
+    let socket_path = dir.path().join("expired.sock");
+    let server = JsonRpcServer::bind_local(&socket_path)?;
+
+    let server_handle = tokio::spawn(async move {
+        let mut transport = server.accept().await?;
+        // Read the request, never answer it.
+        let _ = transport.receive().await?;
+        // Keep the connection alive until the client gives up.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        Ok::<_, Error>(())
+    });
+
+    let mut client = JsonRpcTransport::connect_local(&socket_path).await?;
+    let request = JsonRpcRequest::new_raw("test.expired", None);
+    let deadline = tokio::time::Instant::now();
+    let error = client
+        .send(&request, TimeoutPolicy::Deadline(deadline))
+        .await
+        .expect_err("an expired deadline cannot succeed");
+    let text = error.to_string();
+    assert!(
+        text.contains("test.expired"),
+        "the timeout error names the method: {text}"
+    );
+
+    server_handle.await??;
+    Ok(())
 }
