@@ -12,7 +12,9 @@ pub use interprocess::local_socket::{
     traits::Listener as InterprocessAccept, Listener as InterprocessListener,
     ListenerNonblockingMode, Stream as InterprocessStream,
 };
-use tracing::{info, warn};
+use tracing::info;
+#[cfg(unix)]
+use tracing::warn;
 
 const SOCKET_PERMS: u32 = 0o777;
 
@@ -26,6 +28,12 @@ pub fn ensure_socket_dir(socket_path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Remove a leftover socket **file** before binding over the same name.
+///
+/// Only a Unix-domain socket leaves a filesystem entry; a named pipe does not,
+/// and removing `socket_path` on Windows would delete an unrelated file that
+/// merely shares the path. So the removal is Unix-only.
+#[cfg(unix)]
 pub fn remove_stale_socket(socket_path: &Path) {
     if socket_path.exists() {
         if let Err(e) = std::fs::remove_file(socket_path) {
@@ -37,6 +45,10 @@ pub fn remove_stale_socket(socket_path: &Path) {
         }
     }
 }
+
+/// A named pipe has no filesystem entry to clean up; see the Unix version.
+#[cfg(not(unix))]
+pub fn remove_stale_socket(_socket_path: &Path) {}
 
 pub fn chmod_socket(socket_path: &Path) {
     chmod_recursive(socket_path, SOCKET_PERMS);

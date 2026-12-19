@@ -137,3 +137,34 @@ async fn a_closed_peer_reports_the_method_it_was_waiting_on() -> Result<()> {
     server_handle.await??;
     Ok(())
 }
+
+/// A stale Unix socket file is cleared before binding so a crashed server does
+/// not block the next one. A named pipe has no such file, and on Windows the
+/// same path may be an unrelated file: binding must not delete it.
+///
+/// MUT:stale-removal-unconditional (removing the `cfg(unix)` gate would delete
+/// a real file on Windows that happens to share the socket path).
+#[test]
+fn binding_over_a_path_clears_only_a_unix_socket_file() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("stale.sock");
+    std::fs::write(&path, b"not a socket").unwrap();
+    assert!(path.exists());
+
+    #[cfg(unix)]
+    {
+        crate::jsonrpc::unix_socket::platform::remove_stale_socket(&path);
+        assert!(
+            !path.exists(),
+            "a leftover socket file must be cleared on Unix"
+        );
+    }
+    #[cfg(not(unix))]
+    {
+        crate::jsonrpc::unix_socket::platform::remove_stale_socket(&path);
+        assert!(
+            path.exists(),
+            "a named pipe has no file to clear, and an unrelated file must survive"
+        );
+    }
+}
