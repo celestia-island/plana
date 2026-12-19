@@ -109,7 +109,7 @@ hmac = "^0.12"
 http = "^1"
 http-body-util = "^0.1"
 include_dir = { version = "^0.7", features = ["glob"] }
-interprocess = "^2"
+interprocess = { version = "^2", features = ["tokio"] }
 # lacrymira: the family data access layer (SQL and KV under one Command
 # surface) — infra_services speaks it instead of an ORM.
 lacrymira = { version = "^0.2" }

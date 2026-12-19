@@ -1,22 +1,29 @@
-//! Newline-delimited JSON-RPC transport over a Unix-domain socket.
+//! Newline-delimited JSON-RPC transport over a **local socket**.
 //!
-//! On Unix this re-exports the real [`unix_impl`] implementation built on
-//! `tokio::net::UnixStream`. On non-Unix targets (Windows) the socket transport
-//! is unused — the scriptum TUI talks to the backend over a WebSocket instead —
-//! so we provide a `stub_impl` with the same public surface that returns a
-//! runtime error if anything is ever called. This keeps the crate compilable on
-//! `x86_64-pc-windows-msvc` without dragging in a Unix-only code path.
+//! One implementation, two backends, chosen by which constructor the caller
+//! uses:
+//!
+//! - [`JsonRpcTransport::connect`] / [`JsonRpcServer::bind`] — the platform's
+//!   local socket. On Unix that is `tokio`'s Unix-domain socket directly; on
+//!   Windows it forwards to the explicit pair below.
+//! - [`JsonRpcTransport::connect_local`] / [`JsonRpcServer::bind_local`] —
+//!   `interprocess` directly: a Unix-domain socket on Unix and a **named pipe
+//!   on Windows**. Use this pair when the caller wants to say so explicitly.
+//!
+//! The framing, correlation, timeout and notification logic is shared; the
+//! backends differ only in the byte stream they hand over, through
+//! [`LocalStream`]. Before this existed the module had no Windows leg at all:
+//! `unix_transport` re-exported a stub whose every constructor returned an
+//! error, because the only Windows consumer (the scriptum TUI) used a
+//! WebSocket instead. A second consumer with no WebSocket to fall back on
+//! needs the pipe, so the stub is gone.
 
-#[cfg(unix)]
-pub mod unix_impl;
-#[cfg(unix)]
-pub use unix_impl::{
-    IncomingMessage, JsonRpcReceiver, JsonRpcSender, JsonRpcServer, JsonRpcTransport, TimeoutPolicy,
+pub mod local_impl;
+pub use local_impl::{
+    IncomingMessage, JsonRpcReceiver, JsonRpcSender, JsonRpcServer, JsonRpcTransport,
+    ListenerBackend, LocalStream, ReadHalf, SharedLocal, SharedRead, SharedWrite, TimeoutPolicy,
+    WriteHalf,
 };
 
-#[cfg(not(unix))]
-pub mod stub_impl;
-#[cfg(not(unix))]
-pub use stub_impl::{
-    IncomingMessage, JsonRpcReceiver, JsonRpcSender, JsonRpcServer, JsonRpcTransport, TimeoutPolicy,
-};
+#[cfg(test)]
+mod tests;
