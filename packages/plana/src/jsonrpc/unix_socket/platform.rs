@@ -47,13 +47,26 @@ fn socket_name(path: &Path) -> Result<interprocess::local_socket::Name<'_>> {
             .with_context(|| format!("failed to convert path to pipe name: {}", path.display()))
     }
 }
+/// Prepare the directory a Unix-domain socket will live in.
+///
+/// A named pipe lives in NPFS, not on a filesystem, so there is no directory to
+/// create on Windows — and the workspace's socket paths are Unix-shaped
+/// (`/run/entelecheia/…`), which on Windows would only create a stray
+/// drive-root directory. The Windows arm therefore does nothing.
 pub fn ensure_socket_dir(socket_path: &Path) -> Result<()> {
-    if let Some(parent) = socket_path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create socket dir {}", parent.display()))?;
+    #[cfg(unix)]
+    {
+        if let Some(parent) = socket_path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create socket dir {}", parent.display()))?;
 
-        chmod_recursive(parent, SOCKET_PERMS);
+            chmod_recursive(parent, SOCKET_PERMS);
+        }
     }
+
+    #[cfg(not(unix))]
+    let _ = socket_path;
+
     Ok(())
 }
 
