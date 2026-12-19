@@ -4,10 +4,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use interprocess::local_socket::traits::tokio::Stream as TokioLocalStreamTrait;
-use interprocess::local_socket::{
-    prelude::*,
-    {GenericFilePath, ListenerOptions, Stream as LocalSocketStream},
-};
+#[cfg(unix)]
+use interprocess::local_socket::GenericFilePath;
+#[cfg(not(unix))]
+use interprocess::local_socket::GenericNamespaced;
+use interprocess::local_socket::{prelude::*, ListenerOptions, Stream as LocalSocketStream};
 pub use interprocess::local_socket::{
     traits::Listener as InterprocessAccept, Listener as InterprocessListener,
     ListenerNonblockingMode, Stream as InterprocessStream,
@@ -18,6 +19,34 @@ use tracing::warn;
 
 const SOCKET_PERMS: u32 = 0o777;
 
+/// Convert a socket path into a local-socket name for this platform.
+///
+/// On Unix a local socket **is** a filesystem path, so the path is used as-is.
+///
+/// On Windows a local socket is a **named pipe**, which lives in NPFS, not on a
+/// filesystem. `GenericFilePath` refuses anything that is not already
+/// `\\HOSTNAME\pipe\NAME`: `NamedPipe::map` returns `Unsupported: not a named
+/// pipe path` otherwise, so a filesystem-looking path such as
+/// `/run/entelecheia/x.sock` can never be mapped with it. The pipe name is
+/// therefore derived from the path's file name and handed to
+/// `GenericNamespaced`, which prepends `\\.\pipe\`.
+fn socket_name(path: &Path) -> Result<interprocess::local_socket::Name<'_>> {
+    #[cfg(unix)]
+    {
+        path.to_fs_name::<GenericFilePath>()
+            .with_context(|| format!("failed to convert path to socket name: {}", path.display()))
+    }
+
+    #[cfg(not(unix))]
+    {
+        let leaf = path
+            .file_name()
+            .ok_or_else(|| anyhow::anyhow!("socket path has no file name: {}", path.display()))?;
+
+        leaf.to_ns_name::<GenericNamespaced>()
+            .with_context(|| format!("failed to convert path to pipe name: {}", path.display()))
+    }
+}
 pub fn ensure_socket_dir(socket_path: &Path) -> Result<()> {
     if let Some(parent) = socket_path.parent() {
         std::fs::create_dir_all(parent)
@@ -78,14 +107,7 @@ pub fn bind_interprocess_tokio(
     ensure_socket_dir(socket_path)?;
     remove_stale_socket(socket_path);
 
-    let name = socket_path
-        .to_fs_name::<GenericFilePath>()
-        .with_context(|| {
-            format!(
-                "failed to convert path to socket name: {}",
-                socket_path.display()
-            )
-        })?;
+    let name = socket_name(socket_path)?;
 
     let listener = ListenerOptions::new()
         .name(name)
@@ -108,14 +130,7 @@ pub fn bind_interprocess_tokio(
 pub async fn connect_interprocess_tokio(
     socket_path: &Path,
 ) -> Result<interprocess::local_socket::tokio::Stream> {
-    let name = socket_path
-        .to_fs_name::<GenericFilePath>()
-        .with_context(|| {
-            format!(
-                "failed to convert path to socket name: {}",
-                socket_path.display()
-            )
-        })?;
+    let name = socket_name(socket_path)?;
 
     let stream = interprocess::local_socket::tokio::Stream::connect(name)
         .await
@@ -138,14 +153,7 @@ pub fn bind_interprocess(socket_path: &Path) -> Result<interprocess::local_socke
     ensure_socket_dir(socket_path)?;
     remove_stale_socket(socket_path);
 
-    let name = socket_path
-        .to_fs_name::<GenericFilePath>()
-        .with_context(|| {
-            format!(
-                "failed to convert path to socket name: {}",
-                socket_path.display()
-            )
-        })?;
+    let name = socket_name(socket_path)?;
 
     let listener = ListenerOptions::new()
         .name(name)
@@ -164,20 +172,76 @@ pub fn bind_interprocess(socket_path: &Path) -> Result<interprocess::local_socke
 }
 
 pub fn connect_interprocess(socket_path: &Path) -> Result<interprocess::local_socket::Stream> {
-    let name = socket_path
-        .to_fs_name::<GenericFilePath>()
-        .with_context(|| {
-            format!(
-                "failed to convert path to socket name: {}",
-                socket_path.display()
-            )
-        })?;
+    let name = socket_name(socket_path)?;
 
     let stream = LocalSocketStream::connect(name)
         .with_context(|| format!("failed to connect to {}", socket_path.display()))?;
 
     info!(path = %socket_path.display(), "Connected to local socket (interprocess)");
     Ok(stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The name mapping is the one part of the Windows leg that a Linux bench
+    /// can check: it is a pure function over a path, and the two platforms map
+    /// the same path differently on purpose.
+    ///
+    /// On Unix the socket is the path itself. On Windows it is a pipe name
+    /// derived from the file name — `GenericFilePath` would refuse the path
+    /// outright (`Unsupported: not a named pipe path`), which is why the
+    /// mapping is split at all.
+    ///
+    /// MUT:pipe-name-from-full-path (mapping the whole path instead of its
+    /// leaf yields a pipe name containing `/` and drive punctuation);
+    /// MUT:generic-file-path-on-windows (the pre-fix code, which errors for
+    /// every filesystem path on Windows).
+    #[test]
+    fn a_socket_path_maps_to_the_platform_name() {
+        let path = Path::new("/run/entelecheia/entelecheia-log.sock");
+
+        #[cfg(unix)]
+        {
+            let name = socket_name(path).expect("a Unix socket path maps to itself");
+            assert!(name.is_path(), "on Unix the socket is a filesystem path");
+            assert!(
+                !name.is_namespaced(),
+                "the path namespace is not used on Unix"
+            );
+        }
+
+        #[cfg(not(unix))]
+        {
+            let name = socket_name(path).expect("a filesystem-looking path maps to a pipe name");
+            assert!(
+                name.is_namespaced(),
+                "on Windows the socket is a pipe in the namespaced NPFS, got {name:?}"
+            );
+            // The leaf survives; the Unix directory prefix is not part of a pipe name.
+            let rendered = format!("{name:?}");
+            assert!(
+                rendered.contains("entelecheia-log.sock"),
+                "the pipe name keeps the path's leaf: {rendered}"
+            );
+        }
+    }
+    /// A path with no file name cannot become a pipe name on Windows; on Unix
+    /// it is a perfectly good relative path, so the refusal is platform-scoped.
+    #[test]
+    fn a_socket_path_without_a_leaf_is_refused_only_where_it_must_be() {
+        let path = Path::new("/");
+
+        #[cfg(unix)]
+        assert!(socket_name(path).is_ok(), "`/` is a valid Unix socket path");
+
+        #[cfg(not(unix))]
+        assert!(
+            socket_name(path).is_err(),
+            "a path with no file name has no pipe name to derive"
+        );
+    }
 }
 
 #[cfg(unix)]
