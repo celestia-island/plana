@@ -181,6 +181,27 @@ pub fn connect_interprocess(socket_path: &Path) -> Result<interprocess::local_so
     Ok(stream)
 }
 
+#[cfg(unix)]
+fn chmod_recursive(path: &Path, mode: u32) {
+    if let Ok(metadata) = std::fs::metadata(path) {
+        let mut perms = metadata.permissions();
+        perms.set_mode(mode);
+        if let Err(e) = std::fs::set_permissions(path, perms) {
+            warn!(
+                path = %path.display(),
+                error = %e,
+                mode = format!("{:#o}", mode),
+                "failed to set permissions"
+            );
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn chmod_recursive(_path: &Path, _mode: u32) {
+    // A named pipe has no file mode; its access control is the pipe's own ACL,
+    // which `interprocess` applies when the listener is created. Nothing to do.
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,26 +263,4 @@ mod tests {
             "a path with no file name has no pipe name to derive"
         );
     }
-}
-
-#[cfg(unix)]
-fn chmod_recursive(path: &Path, mode: u32) {
-    if let Ok(metadata) = std::fs::metadata(path) {
-        let mut perms = metadata.permissions();
-        perms.set_mode(mode);
-        if let Err(e) = std::fs::set_permissions(path, perms) {
-            warn!(
-                path = %path.display(),
-                error = %e,
-                mode = format!("{:#o}", mode),
-                "failed to set permissions"
-            );
-        }
-    }
-}
-
-#[cfg(not(unix))]
-fn chmod_recursive(_path: &Path, _mode: u32) {
-    // A named pipe has no file mode; its access control is the pipe's own ACL,
-    // which `interprocess` applies when the listener is created. Nothing to do.
 }
