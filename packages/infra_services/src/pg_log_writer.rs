@@ -345,10 +345,9 @@ mod cleanup_tests {
             return;
         };
         // Single-connection pool (same discipline as the persistence
-        // TIMESTAMPTZ test): the pglite bridge multiplexes one session, and
-        // pool rotation across connections collides prepared-statement
-        // names inside it. Real PG is unaffected either way — the
-        // statements stay sequential.
+        // TIMESTAMPTZ test): the statements stay sequential, and pool
+        // rotation across connections would let prepared-statement names
+        // collide.
         let conn = PgExecutor::connect_with(
             &url,
             sqlx::postgres::PgPoolOptions::new().max_connections(1),

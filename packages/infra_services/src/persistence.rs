@@ -304,13 +304,10 @@ mod persistence_tests {
                 return Ok(());
             }
         };
-        // The pglite bridge multiplexes ONE in-memory session: cap the pool
-        // to one connection and keep the fixture a single multi-statement
+        // One connection for the fixture, and a single multi-statement
         // round-trip via the raw pool (the `Command::Sql` surface is
-        // prepared-statement single-statement only) — multiple pool
-        // round-trips degrade the bridge mid-test (ledger known-env 坑①/坑②
-        // family). Idempotent (IF NOT EXISTS + DELETE) so re-runs within
-        // one bridge lifetime work.
+        // prepared-statement single-statement only). Idempotent
+        // (IF NOT EXISTS + DELETE) so re-runs work.
         let conn = PgExecutor::connect_with(
             &url,
             sqlx::postgres::PgPoolOptions::new().max_connections(1),
