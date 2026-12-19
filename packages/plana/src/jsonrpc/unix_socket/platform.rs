@@ -27,9 +27,14 @@ const SOCKET_PERMS: u32 = 0o777;
 /// filesystem. `GenericFilePath` refuses anything that is not already
 /// `\\HOSTNAME\pipe\NAME`: `NamedPipe::map` returns `Unsupported: not a named
 /// pipe path` otherwise, so a filesystem-looking path such as
-/// `/run/entelecheia/x.sock` can never be mapped with it. The pipe name is
-/// therefore derived from the path's file name and handed to
-/// `GenericNamespaced`, which prepends `\\.\pipe\`.
+/// `/run/entelecheia/x.sock` can never be mapped with it.
+///
+/// The pipe name is derived from **the whole path**, not just its file name:
+/// two sockets that differ only in their directory (`/run/a/x.sock` and
+/// `/run/b/x.sock`) are distinct sockets on Unix and must stay distinct here,
+/// or two instances sharing a constant leaf name would race for one pipe. The
+/// leaf is kept for readability and an eight-hex digest of the full path is
+/// appended to keep them apart. `GenericNamespaced` prepends `\\.\pipe\`.
 fn socket_name(path: &Path) -> Result<interprocess::local_socket::Name<'_>> {
     #[cfg(unix)]
     {
@@ -39,11 +44,23 @@ fn socket_name(path: &Path) -> Result<interprocess::local_socket::Name<'_>> {
 
     #[cfg(not(unix))]
     {
+        use sha2::{Digest, Sha256};
+
         let leaf = path
             .file_name()
             .ok_or_else(|| anyhow::anyhow!("socket path has no file name: {}", path.display()))?;
 
-        leaf.to_ns_name::<GenericNamespaced>()
+        let digest = Sha256::digest(path.as_os_str().as_encoded_bytes());
+        let mut tag = String::with_capacity(8);
+        for byte in &digest[..4] {
+            use std::fmt::Write as _;
+            let _ = write!(tag, "{byte:02x}");
+        }
+
+        let leaf = leaf.to_string_lossy();
+        let pipe = format!("{leaf}-{tag}");
+
+        pipe.to_ns_name::<GenericNamespaced>()
             .with_context(|| format!("failed to convert path to pipe name: {}", path.display()))
     }
 }
@@ -113,8 +130,9 @@ pub async fn bind_tokio(socket_path: &Path) -> Result<tokio::net::UnixListener> 
 /// Bind a local socket with the async `interprocess` backend and return its
 /// listener. This is the one path that works on every target: Unix-domain
 /// sockets on Unix, named pipes on Windows. The same filesystem-looking path is
-/// accepted on both; [`socket_name`] is what turns it into the right kind of
-/// name per platform (`to_fs_name` alone rejects every such path on Windows).
+/// accepted on both; `socket_name` is what turns it into the right kind of
+/// name per platform (mapping the path through `to_fs_name` alone would reject
+/// every such path on Windows).
 pub fn bind_interprocess_tokio(
     socket_path: &Path,
 ) -> Result<interprocess::local_socket::tokio::Listener> {
@@ -254,13 +272,31 @@ mod tests {
                 name.is_namespaced(),
                 "on Windows the socket is a pipe in the namespaced NPFS, got {name:?}"
             );
-            // The leaf survives; the Unix directory prefix is not part of a pipe name.
             let rendered = format!("{name:?}");
             assert!(
                 rendered.contains("entelecheia-log.sock"),
-                "the pipe name keeps the path's leaf: {rendered}"
+                "the pipe name keeps the path's leaf for readability: {rendered}"
             );
         }
+    }
+
+    /// Two paths that differ only in their directory are distinct sockets, and
+    /// must stay distinct on Windows too. The workspace's socket files use
+    /// constant leaf names (`entelecheia-log.sock`), so collapsing the directory
+    /// would make two instances race for one pipe.
+    ///
+    /// MUT:leaf-only-pipe-name (deriving the name from `file_name` alone maps
+    /// both paths to one name).
+    #[test]
+    fn sockets_in_different_directories_do_not_share_a_name() {
+        let a = Path::new("/run/entelecheia/entelecheia-log.sock");
+        let b = Path::new("/run/other/entelecheia-log.sock");
+        let name_a = socket_name(a).expect("first path maps");
+        let name_b = socket_name(b).expect("second path maps");
+        assert_ne!(
+            name_a, name_b,
+            "distinct paths must not collapse to one socket"
+        );
     }
     /// A path with no file name cannot become a pipe name on Windows; on Unix
     /// it is a perfectly good relative path, so the refusal is platform-scoped.

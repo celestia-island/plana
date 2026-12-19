@@ -3,11 +3,12 @@
 //! One implementation, two backends, chosen by which constructor the caller
 //! uses:
 //!
-//! - [`JsonRpcTransport::connect`] / [`JsonRpcServer::bind`] — `tokio`'s
-//!   Unix-domain socket. Unix only.
+//! - [`JsonRpcTransport::connect`] / [`JsonRpcServer::bind`] — the platform's
+//!   local socket: `tokio`'s Unix-domain socket on Unix, a named pipe on
+//!   Windows (both dispatch to the explicit pair below).
 //! - [`JsonRpcTransport::connect_local`] / [`JsonRpcServer::bind_local`] —
-//!   `interprocess`, which is a Unix-domain socket on Unix and a **named pipe
-//!   on Windows**. This is the pair that works on every target.
+//!   `interprocess` directly: a Unix-domain socket on Unix and a **named pipe
+//!   on Windows**. Use this pair when the caller wants to say so explicitly.
 //!
 //! The framing, correlation, timeout and notification logic is shared; the
 //! backends differ only in the byte stream they hand over, through

@@ -147,8 +147,8 @@ impl JsonRpcTransport {
     }
 
     /// Connect over an `interprocess` local socket: a Unix-domain socket on
-    /// Unix, a named pipe on Windows. This is the one connect that works on
-    /// every target.
+    /// Unix, a named pipe on Windows. Prefer this over [`JsonRpcTransport::connect`]
+    /// when the caller means "the local socket, whatever the platform calls it".
     pub async fn connect_local(socket_path: &Path) -> Result<Self> {
         let stream = platform::connect_interprocess_tokio(socket_path).await?;
         Ok(Self::new(stream))
@@ -423,6 +423,9 @@ impl JsonRpcSender {
         self.send_raw(&json).await
     }
 
+    /// Flush the write half; see [`JsonRpcTransport::shutdown`] for why this is
+    /// not a half-close of the peer's read side on every backend (it is a no-op
+    /// in `interprocess`, so drop the sender to close the connection).
     pub async fn shutdown(&mut self) -> Result<()> {
         self.write.shutdown().await?;
         Ok(())
@@ -476,8 +479,6 @@ enum ServerListener {
 }
 
 impl JsonRpcServer {
-    /// Bind a Unix-domain socket. Unix only; on Windows use
-    /// [`JsonRpcServer::bind_local`].
     /// Bind the platform's local socket for this path.
     ///
     /// Kept on every target so a caller that names `bind` still compiles on
@@ -497,8 +498,9 @@ impl JsonRpcServer {
         }
     }
 
-    /// Bind an `interprocess` local socket (named pipe on Windows). This is
-    /// the one bind that works on every target.
+    /// Bind an `interprocess` local socket (named pipe on Windows). Prefer this
+    /// over [`JsonRpcServer::bind`] when the caller means "the local socket,
+    /// whatever the platform calls it".
     pub fn bind_local(socket_path: &Path) -> Result<Self> {
         let listener = platform::bind_interprocess_tokio(socket_path)?;
         Ok(Self {
