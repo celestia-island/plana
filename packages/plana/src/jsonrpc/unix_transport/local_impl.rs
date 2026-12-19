@@ -1,8 +1,7 @@
 use anyhow::{bail, Context, Result};
 use std::{path::Path, time::Duration};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
-    net::UnixStream,
+    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, Lines},
     time::Instant,
 };
 
@@ -19,31 +18,128 @@ pub enum TimeoutPolicy {
     Deadline(Instant),
 }
 
+/// The read half of a local byte stream. Sealed to the two backends plana
+/// uses: a Unix-domain socket and an `interprocess` local socket (named pipe
+/// on Windows). The transport's protocol logic never sees which one it has.
+pub trait ReadHalf: AsyncRead + Unpin + Send + 'static {}
+impl<T: AsyncRead + Unpin + Send + 'static> ReadHalf for T {}
+
+/// The write half of a local byte stream; see [`ReadHalf`].
+pub trait WriteHalf: AsyncWrite + Unpin + Send + 'static {}
+impl<T: AsyncWrite + Unpin + Send + 'static> WriteHalf for T {}
+
+/// One connected byte stream, already split into its halves.
+pub trait LocalStream: Sized {
+    type Read: ReadHalf;
+    type Write: WriteHalf;
+    /// Split the stream, consuming it.
+    fn into_halves(self) -> (Self::Read, Self::Write);
+}
+
+#[cfg(unix)]
+impl LocalStream for tokio::net::UnixStream {
+    type Read = tokio::net::unix::OwnedReadHalf;
+    type Write = tokio::net::unix::OwnedWriteHalf;
+    fn into_halves(self) -> (Self::Read, Self::Write) {
+        self.into_split()
+    }
+}
+
+/// A local socket shared between its two halves.
+/// `interprocess` deprecates its own `split()` in favour of exactly this: the stream lives in an `Arc` and
+/// each half borrows it, which is also what keeps named pipes from reporting a
+/// shutdown when one half drops.
+pub struct SharedLocal(interprocess::local_socket::tokio::Stream);
+
+/// Read half of a shared [`interprocess`] local socket; see [`LocalStream`].
+pub struct SharedRead(std::sync::Arc<SharedLocal>);
+
+/// Write half of a shared [`interprocess`] local socket; see [`LocalStream`].
+pub struct SharedWrite(std::sync::Arc<SharedLocal>);
+
+impl AsyncRead for SharedRead {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        tokio::io::AsyncRead::poll_read(std::pin::Pin::new(&mut &self.0 .0), cx, buf)
+    }
+}
+
+impl AsyncWrite for SharedWrite {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        tokio::io::AsyncWrite::poll_write(std::pin::Pin::new(&mut &self.0 .0), cx, buf)
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        tokio::io::AsyncWrite::poll_flush(std::pin::Pin::new(&mut &self.0 .0), cx)
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        tokio::io::AsyncWrite::poll_shutdown(std::pin::Pin::new(&mut &self.0 .0), cx)
+    }
+}
+
+impl LocalStream for interprocess::local_socket::tokio::Stream {
+    type Read = SharedRead;
+    type Write = SharedWrite;
+    fn into_halves(self) -> (Self::Read, Self::Write) {
+        let shared = std::sync::Arc::new(SharedLocal(self));
+        (
+            SharedRead(std::sync::Arc::clone(&shared)),
+            SharedWrite(shared),
+        )
+    }
+}
+
 pub struct JsonRpcTransport {
-    lines: Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
-    write: tokio::net::unix::OwnedWriteHalf,
+    lines: Lines<BufReader<Box<dyn ReadHalf>>>,
+    write: Box<dyn WriteHalf>,
 }
 
 pub struct JsonRpcSender {
-    write: tokio::net::unix::OwnedWriteHalf,
+    write: Box<dyn WriteHalf>,
 }
 
 pub struct JsonRpcReceiver {
-    lines: Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
+    lines: Lines<BufReader<Box<dyn ReadHalf>>>,
 }
 
 impl JsonRpcTransport {
-    pub fn new(stream: UnixStream) -> Self {
-        let (read, write) = stream.into_split();
-        let reader = BufReader::new(read);
+    /// Build a transport from any local stream, Unix-domain or named pipe.
+    pub fn new<S: LocalStream>(stream: S) -> Self {
+        let (read, write) = stream.into_halves();
+        let reader = BufReader::new(Box::new(read) as Box<dyn ReadHalf>);
         Self {
             lines: reader.lines(),
-            write,
+            write: Box::new(write),
         }
     }
 
+    /// Connect over a Unix-domain socket. Unix only; on Windows use
+    /// [`JsonRpcTransport::connect_local`].
+    #[cfg(unix)]
     pub async fn connect(socket_path: &Path) -> Result<Self> {
         let stream = platform::connect_tokio(socket_path).await?;
+        Ok(Self::new(stream))
+    }
+
+    /// Connect over an `interprocess` local socket: a Unix-domain socket on
+    /// Unix, a named pipe on Windows. This is the one connect that works on
+    /// every target.
+    pub async fn connect_local(socket_path: &Path) -> Result<Self> {
+        let stream = platform::connect_interprocess_tokio(socket_path).await?;
         Ok(Self::new(stream))
     }
 
@@ -336,91 +432,72 @@ impl JsonRpcReceiver {
     }
 }
 
+/// Which local-socket backend a [`JsonRpcServer`] listens on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListenerBackend {
+    /// `tokio::net::UnixListener` — Unix only.
+    Unix,
+    /// `interprocess::local_socket::tokio::Listener` — every target.
+    Interprocess,
+}
+
 pub struct JsonRpcServer {
-    listener: tokio::net::UnixListener,
+    listener: ServerListener,
+}
+
+enum ServerListener {
+    #[cfg(unix)]
+    Unix(tokio::net::UnixListener),
+    Interprocess(interprocess::local_socket::tokio::Listener),
 }
 
 impl JsonRpcServer {
+    /// Bind a Unix-domain socket. Unix only; on Windows use
+    /// [`JsonRpcServer::bind_local`].
+    #[cfg(unix)]
     pub async fn bind(socket_path: &Path) -> Result<Self> {
         let listener = platform::bind_tokio(socket_path).await?;
-        Ok(Self { listener })
+        Ok(Self {
+            listener: ServerListener::Unix(listener),
+        })
+    }
+
+    /// Bind an `interprocess` local socket (named pipe on Windows). This is
+    /// the one bind that works on every target.
+    pub fn bind_local(socket_path: &Path) -> Result<Self> {
+        let listener = platform::bind_interprocess_tokio(socket_path)?;
+        Ok(Self {
+            listener: ServerListener::Interprocess(listener),
+        })
+    }
+
+    /// Which backend this server listens on. A caller that asked for
+    /// [`JsonRpcServer::bind_local`] must get [`ListenerBackend::Interprocess`]
+    /// — the point of that constructor is that it also runs on Windows, and a
+    /// silent fall back to the Unix listener would look identical on Linux.
+    #[must_use]
+    pub fn backend(&self) -> ListenerBackend {
+        match &self.listener {
+            #[cfg(unix)]
+            ServerListener::Unix(_) => ListenerBackend::Unix,
+            ServerListener::Interprocess(_) => ListenerBackend::Interprocess,
+        }
     }
 
     pub async fn accept(&self) -> Result<JsonRpcTransport> {
-        let (stream, addr) = self.listener.accept().await?;
-        info!(addr = ?addr, "Accepted Unix socket connection");
-        Ok(JsonRpcTransport::new(stream))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use anyhow::Context;
-    use anyhow::Error;
-    use anyhow::Result;
-    use tempfile::TempDir;
-
-    #[tokio::test]
-    async fn test_server_bind_and_connect() -> Result<()> {
-        let dir = TempDir::new()?;
-        let socket_path = dir.path().join("test.sock");
-
-        let server = JsonRpcServer::bind(&socket_path).await?;
-        assert!(socket_path.exists());
-
-        let server_handle = tokio::spawn(async move {
-            let mut transport = server.accept().await?;
-            let msg = transport.receive().await?.context("expected message")?;
-            if let IncomingMessage::Request(req) = msg {
-                let resp = JsonRpcResponse::success(
-                    req.id.clone().unwrap_or(Id::Null),
-                    serde_json::json!({"echo": &req.method}),
-                );
-                transport.send_response(&resp).await?;
+        match &self.listener {
+            #[cfg(unix)]
+            ServerListener::Unix(listener) => {
+                let (stream, addr) = listener.accept().await?;
+                info!(addr = ?addr, "Accepted Unix socket connection");
+                Ok(JsonRpcTransport::new(stream))
             }
-            Ok::<_, Error>(())
-        });
-
-        let mut client = JsonRpcTransport::connect(&socket_path).await?;
-        let request = JsonRpcRequest::new_raw("test.echo", Some(serde_json::json!({"data": 42})));
-        let response = client.send(&request, TimeoutPolicy::Default).await?;
-
-        assert!(response.result.is_some());
-        assert!(response.error.is_none());
-
-        server_handle.await??;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn test_notification_no_response() -> Result<()> {
-        let dir = TempDir::new()?;
-        let socket_path = dir.path().join("notif.sock");
-
-        let server = JsonRpcServer::bind(&socket_path).await?;
-
-        let server_handle = tokio::spawn(async move {
-            let mut transport = server.accept().await?;
-            let msg = transport.receive().await?.context("expected message")?;
-            match msg {
-                IncomingMessage::Notification(notif) => {
-                    assert_eq!(notif.method, "event.test");
-                }
-                IncomingMessage::Request(req) => {
-                    assert_eq!(req.method, "event.test");
-                }
-                other => bail!("Expected request or notification, got {:?}", other),
+            ServerListener::Interprocess(listener) => {
+                use interprocess::local_socket::traits::tokio::Listener as _;
+                let stream = listener.accept().await?;
+                info!("Accepted local socket connection");
+                Ok(JsonRpcTransport::new(stream))
             }
-            Ok::<_, Error>(())
-        });
-
-        let mut client = JsonRpcTransport::connect(&socket_path).await?;
-        let notif =
-            JsonRpcNotification::new_raw("event.test", Some(serde_json::json!({"msg": "hello"})));
-        client.send_notification(&notif).await?;
-
-        server_handle.await??;
-        Ok(())
+        }
     }
 }

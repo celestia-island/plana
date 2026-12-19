@@ -3,6 +3,7 @@ use anyhow::{Context, Result};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+use interprocess::local_socket::traits::tokio::Stream as TokioLocalStreamTrait;
 use interprocess::local_socket::{
     prelude::*,
     {GenericFilePath, ListenerOptions, Stream as LocalSocketStream},
@@ -55,6 +56,63 @@ pub async fn bind_tokio(socket_path: &Path) -> Result<tokio::net::UnixListener> 
     Ok(listener)
 }
 
+/// Bind a local socket with the async `interprocess` backend and return its
+/// listener. This is the one path that works on every target: Unix-domain
+/// sockets on Unix, named pipes on Windows. The name is a filesystem path on
+/// both — `to_fs_name` maps it to the pipe namespace on Windows.
+pub fn bind_interprocess_tokio(
+    socket_path: &Path,
+) -> Result<interprocess::local_socket::tokio::Listener> {
+    ensure_socket_dir(socket_path)?;
+    remove_stale_socket(socket_path);
+
+    let name = socket_path
+        .to_fs_name::<GenericFilePath>()
+        .with_context(|| {
+            format!(
+                "failed to convert path to socket name: {}",
+                socket_path.display()
+            )
+        })?;
+
+    let listener = ListenerOptions::new()
+        .name(name)
+        .create_tokio()
+        .with_context(|| {
+            format!(
+                "failed to create LocalSocket listener at {}",
+                socket_path.display()
+            )
+        })?;
+
+    chmod_socket(socket_path);
+
+    info!(path = %socket_path.display(), "Local socket bound (interprocess, tokio)");
+    Ok(listener)
+}
+
+/// Connect to a local socket with the async `interprocess` backend. Works on
+/// every target; see [`bind_interprocess_tokio`].
+pub async fn connect_interprocess_tokio(
+    socket_path: &Path,
+) -> Result<interprocess::local_socket::tokio::Stream> {
+    let name = socket_path
+        .to_fs_name::<GenericFilePath>()
+        .with_context(|| {
+            format!(
+                "failed to convert path to socket name: {}",
+                socket_path.display()
+            )
+        })?;
+
+    let stream = interprocess::local_socket::tokio::Stream::connect(name)
+        .await
+        .with_context(|| format!("failed to connect to {}", socket_path.display()))?;
+
+    info!(path = %socket_path.display(), "Connected to local socket (interprocess, tokio)");
+    Ok(stream)
+}
+
 #[cfg(unix)]
 pub async fn connect_tokio(socket_path: &Path) -> Result<tokio::net::UnixStream> {
     let stream = tokio::net::UnixStream::connect(socket_path)
@@ -89,7 +147,7 @@ pub fn bind_interprocess(socket_path: &Path) -> Result<interprocess::local_socke
 
     chmod_socket(socket_path);
 
-    info!(path = %socket_path.display(), "Unix socket bound (interprocess)");
+    info!(path = %socket_path.display(), "Local socket bound (interprocess)");
     Ok(listener)
 }
 
@@ -106,7 +164,7 @@ pub fn connect_interprocess(socket_path: &Path) -> Result<interprocess::local_so
     let stream = LocalSocketStream::connect(name)
         .with_context(|| format!("failed to connect to {}", socket_path.display()))?;
 
-    info!(path = %socket_path.display(), "Connected to Unix socket (interprocess)");
+    info!(path = %socket_path.display(), "Connected to local socket (interprocess)");
     Ok(stream)
 }
 
@@ -127,4 +185,7 @@ fn chmod_recursive(path: &Path, mode: u32) {
 }
 
 #[cfg(not(unix))]
-fn chmod_recursive(_path: &Path, _mode: u32) {}
+fn chmod_recursive(_path: &Path, _mode: u32) {
+    // A named pipe has no file mode; its access control is the pipe's own ACL,
+    // which `interprocess` applies when the listener is created. Nothing to do.
+}

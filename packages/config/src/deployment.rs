@@ -321,7 +321,7 @@ fn the_key_table_and_the_readers_agree() {
         "src/model_preference.rs",
         "../plana/src/rpc_server/network.rs",
         "../plana/src/rpc_server/geo.rs",
-        "../plana/src/jsonrpc/unix_transport/unix_impl.rs",
+        "../plana/src/jsonrpc/unix_transport/local_impl.rs",
         "../plana/src/jsonrpc/unix_socket/log_socket.rs",
         "../plana/src/jsonrpc/unix_socket/cosmos_socket.rs",
         "../rpc-client/src/relay/proxy.rs",

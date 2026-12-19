@@ -11,7 +11,8 @@ pub use cosmos_socket::{
 pub use ipc::{bind_log_socket, connect_log_socket};
 pub use log_socket::{log_socket_dir, log_socket_path, DEFAULT_SOCKET_DIR, LOG_SOCKET_FILENAME};
 pub use platform::{
-    bind_interprocess, chmod_socket, connect_interprocess, ensure_socket_dir, remove_stale_socket,
-    InterprocessAccept, InterprocessListener, InterprocessStream, ListenerNonblockingMode,
+    bind_interprocess, bind_interprocess_tokio, chmod_socket, connect_interprocess,
+    connect_interprocess_tokio, ensure_socket_dir, remove_stale_socket, InterprocessAccept,
+    InterprocessListener, InterprocessStream, ListenerNonblockingMode,
 };
 pub use tui_socket::tui_socket_path;
