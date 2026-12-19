@@ -173,18 +173,29 @@ async fn binding_over_a_path_clears_only_a_unix_socket_file() {
     );
 }
 
-/// `bind_local` creates the parent directory chain, so a socket path three
-/// levels below an empty temp dir binds like one at its root. Nothing else
-/// would create those directories for it.
+/// On Unix `bind_local` creates the parent directory chain, so a socket path
+/// three levels below an empty temp dir binds like one at its root. Nothing
+/// else would create those directories for it.
 ///
-/// MUT:ensure-dir-dropped (without `create_dir_all` the bind fails with
-/// `ENOENT`, which the flat-directory tests never reach).
+/// On Windows there is no directory to create (a named pipe lives in NPFS), so
+/// the bind succeeds with or without parents — the test asserts the bind still
+/// works, but only the Unix half is what the `create_dir_all` removal would
+/// break. That asymmetry is why the case is only a useful pin on Unix.
+///
+/// MUT:ensure-dir-dropped (on Unix, without `create_dir_all` the bind fails
+/// with `ENOENT`, which the flat-directory tests never reach).
 #[tokio::test]
 async fn binding_creates_the_parent_directory_chain() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("a").join("b").join("deep.sock");
     let server = JsonRpcServer::bind_local(&path).expect("binding under a missing parent chain");
     assert_eq!(server.backend(), ListenerBackend::Interprocess);
+
+    #[cfg(unix)]
+    assert!(
+        path.parent().is_some_and(|p| p.is_dir()),
+        "on Unix the bind created the parent chain"
+    );
 }
 
 /// A response whose id differs from the request's must be skipped: the client
@@ -318,4 +329,24 @@ async fn an_expired_deadline_names_the_method() -> Result<()> {
 
     server_handle.await??;
     Ok(())
+}
+
+/// `JsonRpcTransport` and its halves were `Sync` before the `LocalStream`
+/// refactor and must stay so: the fields went from concrete owned halves to
+/// `Box<dyn …>`, which drops every auto-trait the trait object does not name.
+/// Adding the bound later would break callers that hold one behind an `Arc`.
+///
+/// This is a compile-time assertion, not a runtime one — it fails the build if
+/// `Sync` is dropped from `ReadHalf`/`WriteHalf`.
+///
+/// MUT:sync-dropped (removing `Sync` from either trait bound makes this module
+/// fail to compile with three `E0277`s).
+#[test]
+fn the_transport_and_its_halves_stay_sync() {
+    fn need_sync<T: Sync>() {}
+
+    need_sync::<JsonRpcTransport>();
+    need_sync::<JsonRpcSender>();
+    need_sync::<JsonRpcReceiver>();
+    need_sync::<JsonRpcServer>();
 }
