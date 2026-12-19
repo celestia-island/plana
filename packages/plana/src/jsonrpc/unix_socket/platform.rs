@@ -112,8 +112,9 @@ pub async fn bind_tokio(socket_path: &Path) -> Result<tokio::net::UnixListener> 
 
 /// Bind a local socket with the async `interprocess` backend and return its
 /// listener. This is the one path that works on every target: Unix-domain
-/// sockets on Unix, named pipes on Windows. The name is a filesystem path on
-/// both — `to_fs_name` maps it to the pipe namespace on Windows.
+/// sockets on Unix, named pipes on Windows. The same filesystem-looking path is
+/// accepted on both; [`socket_name`] is what turns it into the right kind of
+/// name per platform (`to_fs_name` alone rejects every such path on Windows).
 pub fn bind_interprocess_tokio(
     socket_path: &Path,
 ) -> Result<interprocess::local_socket::tokio::Listener> {

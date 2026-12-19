@@ -127,12 +127,23 @@ impl JsonRpcTransport {
         }
     }
 
-    /// Connect over a Unix-domain socket. Unix only; on Windows use
-    /// [`JsonRpcTransport::connect_local`].
-    #[cfg(unix)]
+    /// Connect to the platform's local socket for this path.
+    ///
+    /// The name is kept on every target because callers use it without a `cfg`
+    /// gate: on Unix it is `tokio`'s Unix-domain socket, on Windows a named pipe
+    /// derived from the path. [`JsonRpcTransport::connect_local`] is the explicit
+    /// form of the same call.
     pub async fn connect(socket_path: &Path) -> Result<Self> {
-        let stream = platform::connect_tokio(socket_path).await?;
-        Ok(Self::new(stream))
+        #[cfg(unix)]
+        {
+            let stream = platform::connect_tokio(socket_path).await?;
+            Ok(Self::new(stream))
+        }
+
+        #[cfg(not(unix))]
+        {
+            Self::connect_local(socket_path).await
+        }
     }
 
     /// Connect over an `interprocess` local socket: a Unix-domain socket on
@@ -467,12 +478,23 @@ enum ServerListener {
 impl JsonRpcServer {
     /// Bind a Unix-domain socket. Unix only; on Windows use
     /// [`JsonRpcServer::bind_local`].
-    #[cfg(unix)]
+    /// Bind the platform's local socket for this path.
+    ///
+    /// Kept on every target so a caller that names `bind` still compiles on
+    /// Windows; see [`JsonRpcServer::bind_local`] for the explicit form.
     pub async fn bind(socket_path: &Path) -> Result<Self> {
-        let listener = platform::bind_tokio(socket_path).await?;
-        Ok(Self {
-            listener: ServerListener::Unix(listener),
-        })
+        #[cfg(unix)]
+        {
+            let listener = platform::bind_tokio(socket_path).await?;
+            Ok(Self {
+                listener: ServerListener::Unix(listener),
+            })
+        }
+
+        #[cfg(not(unix))]
+        {
+            Self::bind_local(socket_path)
+        }
     }
 
     /// Bind an `interprocess` local socket (named pipe on Windows). This is
