@@ -18,15 +18,23 @@ pub enum TimeoutPolicy {
     Deadline(Instant),
 }
 
-/// The read half of a local byte stream. Sealed to the two backends plana
-/// uses: a Unix-domain socket and an `interprocess` local socket (named pipe
-/// on Windows). The transport's protocol logic never sees which one it has.
-pub trait ReadHalf: AsyncRead + Unpin + Send + 'static {}
-impl<T: AsyncRead + Unpin + Send + 'static> ReadHalf for T {}
+/// The read half of a local byte stream.
+///
+/// A blanket trait: any `AsyncRead + Unpin + Send + Sync + 'static` is a
+/// `ReadHalf`, which covers the two backends plana uses (a Unix-domain socket's
+/// owned half and an `interprocess` local socket) and nothing else has to opt
+/// in. The transport's protocol logic never sees which one it has.
+///
+/// `Sync` is part of the bound so that `JsonRpcTransport` / `JsonRpcReceiver`
+/// keep the `Sync` the pre-`LocalStream` versions had; the bound cannot be
+/// added to the trait object afterwards without breaking every caller that
+/// holds one behind an `Arc`.
+pub trait ReadHalf: AsyncRead + Unpin + Send + Sync + 'static {}
+impl<T: AsyncRead + Unpin + Send + Sync + 'static> ReadHalf for T {}
 
 /// The write half of a local byte stream; see [`ReadHalf`].
-pub trait WriteHalf: AsyncWrite + Unpin + Send + 'static {}
-impl<T: AsyncWrite + Unpin + Send + 'static> WriteHalf for T {}
+pub trait WriteHalf: AsyncWrite + Unpin + Send + Sync + 'static {}
+impl<T: AsyncWrite + Unpin + Send + Sync + 'static> WriteHalf for T {}
 
 /// One connected byte stream, already split into its halves.
 pub trait LocalStream: Sized {

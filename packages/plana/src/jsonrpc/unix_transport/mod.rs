@@ -4,8 +4,8 @@
 //! uses:
 //!
 //! - [`JsonRpcTransport::connect`] / [`JsonRpcServer::bind`] — the platform's
-//!   local socket: `tokio`'s Unix-domain socket on Unix, a named pipe on
-//!   Windows (both dispatch to the explicit pair below).
+//!   local socket. On Unix that is `tokio`'s Unix-domain socket directly; on
+//!   Windows it forwards to the explicit pair below.
 //! - [`JsonRpcTransport::connect_local`] / [`JsonRpcServer::bind_local`] —
 //!   `interprocess` directly: a Unix-domain socket on Unix and a **named pipe
 //!   on Windows**. Use this pair when the caller wants to say so explicitly.
