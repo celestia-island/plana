@@ -6723,7 +6723,10 @@ version = "0.6.0"
 dependencies = [
  "async-trait",
  "hex",
+ "hmac 0.12.1",
+ "interprocess",
  "plana",
+ "rand 0.8.8",
  "serde",
  "serde_json",
  "sha2 0.10.9",

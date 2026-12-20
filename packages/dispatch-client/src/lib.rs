@@ -43,16 +43,21 @@ pub mod client;
 pub mod envelope;
 pub mod guard;
 pub mod idempotency;
+pub mod shell;
 pub mod transport;
 
 pub use auth::{
-    token_from_env, AUTH_PARAM_KEY, ENV_TOKEN_VAR, METHOD_COMMAND_EXEC, METHOD_SYSTEM_PING,
+    token_from_env, AUTH_PARAM_KEY, ENV_SOCK_VAR, ENV_TOKEN_VAR, ENV_UUID_VAR, METHOD_COMMAND_EXEC,
+    METHOD_SYSTEM_INFO, METHOD_SYSTEM_PING,
 };
 pub use classify::{classify_rpc, classify_transport, ClassifiedError, ErrorKind};
 pub use client::{EvernightClient, EvernightClientConfig, ExecOutput, MAX_OUTPUT_BYTES};
 pub use envelope::{DispatchEnvelope, TargetScope, MAX_EXEC_TIMEOUT_SECS};
 pub use guard::{Endpoint, TargetScopeGuard};
 pub use idempotency::{IdempotencyWindow, DEFAULT_WINDOW_CAPACITY, DEFAULT_WINDOW_TTL};
+pub use shell::{
+    new_nonce, proof, Secret, Shell, ShellEnv, ShellError, ShellHandle, ShellStatus, BIND_TIMEOUT,
+};
 #[cfg(feature = "ws")]
 pub use transport::WsTransport;
 pub use transport::{IpcSocketTransport, Transport, TransportError};

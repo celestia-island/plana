@@ -29,7 +29,9 @@ ws = ["dep:tokio-tungstenite"]
 
 async-trait = { workspace = true }
 hex = { workspace = true }
+hmac = { workspace = true }
 plana = { workspace = true }
+rand = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -40,6 +42,7 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 
+interprocess = { workspace = true }
 tempfile = { workspace = true }
 
 [package.metadata.docs.rs]
