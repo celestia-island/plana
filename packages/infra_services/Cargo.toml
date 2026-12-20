@@ -27,7 +27,7 @@ name = "plana-infra-services"
 # Own bump: 0.11.0 answers the origin wave (plana #669) — the crate compiles
 # against plana-core 0.12 (a public-field break on WorkspaceIdentity), and
 # its published requirements must stop naming the ^0.11 wave.
-version = "0.11.0"
+version = "0.12.0"
 edition.workspace = true
 rust-version.workspace = true
 publish = true
