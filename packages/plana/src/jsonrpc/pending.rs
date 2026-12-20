@@ -140,7 +140,7 @@ namespace!("Sync", Sync, SyncMethod,
     AgentStreamingChunk        as OneWay,
     AgentThinkingStep          as OneWay,
     AgentReport                as OneWay,
-    AgentReportReply           as OneWay,
+    AgentReportReply           as SyncReq,
     AgentToolCall              as OneWay,
     AgentTransfer              as OneWay,
     AgentPatch                 as OneWay,
@@ -158,7 +158,7 @@ namespace!("Sync", Sync, SyncMethod,
     AskHumanReply              as AsyncReq  => AskHumanReplyResponse,
     AskHumanReplyResponse      as OneWay,
     HumanReviewRequest         as OneWay,
-    HumanReviewResponse        as OneWay,
+    HumanReviewResponse        as SyncReq,
     SkillChainStart            as OneWay,
     SkillChainStep             as OneWay,
     SkillChainComplete         as OneWay,
@@ -255,51 +255,54 @@ namespace!("Sync", Sync, SyncMethod,
     // `parse::<Method>()` it and silently falls back to "call".
     //
     // Kind and pairing are derived from each variant's own doc comment
-    // (`gateway/tui_types/message/types/mod.rs`, `groups.rs`). Kind decides
-    // how the CLIENT frames the call (`request` sends a UUID id and expects
-    // a reply; `prepare_notify` sends none), and there are three shapes:
+    // (`gateway/tui_types/message/types/mod.rs`, `groups.rs`).
+    //
+    // KIND ANSWERS ONE QUESTION: does the server send a frame back on THIS
+    // frame's own id? Not "does a related frame exist elsewhere" and not
+    // "which way does it travel". So there are three shapes:
     //
     //   SyncReq / AsyncReq WITH `=> X`
-    //     The table names a reply variant. SyncReq blocks on it; AsyncReq
-    //     receives it later through the pending-request registry.
+    //     A frame comes back on this id and it has a typed variant to name.
+    //     SyncReq blocks on it; AsyncReq receives it later through the
+    //     pending-request registry.
     //
     //   SyncReq WITHOUT `=>`
-    //     Request -> acknowledgement. The client sends an id, but there is no
-    //     typed reply variant to name, so nothing goes after `=>`. The server
-    //     then either answers that id with an untyped result (a bare
-    //     `{devices: [...]}`, a file payload, a `{ok:true}`) or, for the
-    //     side-effect-only entries, sends no frame at all. Both groups are
-    //     listed in `SYNC_REQ_WITHOUT_TYPED_REPLY` with the reason each one
-    //     has; the pin fails on any SyncReq that omits `=>` without an entry
-    //     there.
+    //     A frame comes back on this id, but as an untyped result — a bare
+    //     `{devices: [...]}`, a file payload, a `{ok:true}`, a raw `Value`
+    //     from a raw-method arm — so there is no variant to write after `=>`.
+    //     Every such row is listed in `SYNC_REQ_WITHOUT_TYPED_REPLY` with what
+    //     comes back; the pin fails on any SyncReq that omits `=>` without an
+    //     entry there. A frame the server consumes WITHOUT answering on its
+    //     id is not this shape: nothing ever comes back on that id, so it is
+    //     `OneWay`.
     //
     //   OneWay
-    //     Nothing to pair. Mostly server -> client pushes, where no reply
-    //     exists at all; plus a few client -> server frames that are listed
-    //     in `CLIENT_TO_SERVER_WITHOUT_REPLY`.
+    //     Nothing ever comes back on this id, so there is nothing to wait
+    //     for: server -> client pushes (no reply exists), plus the 15
+    //     client -> server frames the receiver consumes without answering on
+    //     their id, listed with the code that settles each one in
+    //     `CLIENT_TO_SERVER_WITHOUT_REPLY`.
     //
     // Kind decides how the CLIENT frames the call: `PendingRegistry::request`
-    // sends a UUID id, `PendingRegistry::prepare_notify` sends none. The
-    // second and third shapes therefore differ on the wire, but they are NOT
-    // derivable from one another. A client -> server frame with no `=>` can
-    // be answered with a bare result to its id (`SyncReq` here) or sit in
-    // `OneWay` (`HumanReviewResponse`, `AgentReportReply` — both DO answer
-    // that id, with an untyped `{ok:true}`). The `SyncReq` / `OneWay` split
-    // among those frames is a PRE-EXISTING master inconsistency, kept as-is
-    // and recorded row by row in the two tables above. Collapsing them would
-    // flip 13 master kinds in every manifest derived from `kind()`, so it is
-    // a wire-behaviour change deferred to its own decision — not something
-    // this table derives.
+    // sends a UUID id, `PendingRegistry::prepare_notify` sends none. A frame
+    // answered on its id is a request (with or without a typed reply to
+    // name); a frame that never gets one is a notification.
     //
     // Direction is the main EVIDENCE for that rule, because most frames
     // nobody answers are server -> client pushes and most that are answered
     // go the other way: a doc saying `server -> client` is OneWay, and a doc
-    // saying `client -> server` is SyncReq / AsyncReq paired with the reply
-    // the doc names. Direction is evidence, not the definition: a
-    // `client -> scepter` frame that scepter consumes without answering is
-    // still OneWay (`NoaHandshakeResponse`, `NoaAuthResponse` — the NOA round
-    // trip in `celestia-types/src/ws/ui/noa.rs`, where the next message is a
-    // fresh frame rather than a reply and `noa_handlers.rs` echoes no id).
+    // saying `client -> server` is SyncReq / AsyncReq. Direction is evidence,
+    // not the definition — a `client -> server` frame the server consumes
+    // without answering on its id is still OneWay (`NoaHandshakeResponse`,
+    // `NoaAuthResponse`: the NOA round trip in
+    // `celestia-types/src/ws/ui/noa.rs`, where the next message is a fresh
+    // frame rather than a reply and `noa_handlers.rs` echoes no id; plus the
+    // side-effect-only config/chat/workspace frames listed in
+    // `CLIENT_TO_SERVER_WITHOUT_REPLY`), and a `client -> server` frame an
+    // endpoint answers on its id with a bare `{ok}` is SyncReq without `=>`
+    // (`HumanReviewResponse` answered by scepter's raw fast-path,
+    // `AgentReportReply` answered by chest's proxy — both in
+    // `SYNC_REQ_WITHOUT_TYPED_REPLY`).
     //
     // Seven variants state no direction at all in prose. Their kind cannot
     // come from the doc, so the pin table carries it explicitly:
@@ -315,10 +318,10 @@ namespace!("Sync", Sync, SyncMethod,
     //   `NoaEventSyncAck` — a payload-level ack (`last_event_id`).
     //
     // `plana-state-sync`'s `sync_method_table_tests` re-derives this table
-    // from prose and carries five named exception tables, each entry with a
-    // reason: `CLIENT_TO_SERVER_WITHOUT_REPLY` (5), `NO_DIRECTION_IN_PROSE`
-    // (7), `SYNC_REQ_WITHOUT_TYPED_REPLY` (25), `PAIRING_NOT_IN_PROSE` (11),
-    // `PROSE_PAIRS_BUT_TABLE_DOES_NOT` (4).
+    // from prose and carries four named exception tables, each entry with a
+    // reason: `CLIENT_TO_SERVER_WITHOUT_REPLY` (15),
+    // `NO_DIRECTION_IN_PROSE` (7), `SYNC_REQ_WITHOUT_TYPED_REPLY` (15),
+    // `PAIRING_NOT_IN_PROSE` (11).
     // Entries whose variant has no `SyncMessage` arm at all (22 of them, the
     // chest-only and raw-`Value` surfaces) are listed in
     // `TABLE_ONLY_EXCEPTIONS` instead, and every other entry is checked
@@ -361,18 +364,18 @@ namespace!("Sync", Sync, SyncMethod,
     ValidateEndpoint                        => EndpointValidated,
     EndpointValidated as OneWay,
     UsagePeriodUpdate as OneWay,
-    RetryAgentRequest,
-    UndoRequest,
-    ReloadProviderConfig,
-    ReloadModelConfig,
-    UpdateUserConfig,
-    ReloadUserConfig,
-    ReloadAllAgentConfigs,
-    ReloadAgentConfig,
+    RetryAgentRequest as OneWay,
+    UndoRequest as OneWay,
+    ReloadProviderConfig as OneWay,
+    ReloadModelConfig as OneWay,
+    UpdateUserConfig as OneWay,
+    ReloadUserConfig as OneWay,
+    ReloadAllAgentConfigs as OneWay,
+    ReloadAgentConfig as OneWay,
     ListKeys                                => KeysListResponse,
     KeysListResponse as OneWay,
-    SaveApiKey,
-    DeleteApiKey,
+    SaveApiKey as OneWay,
+    DeleteApiKey as OneWay,
     GetApiKeyInfo                           => ApiKeyInfoResponse,
     ApiKeyInfoResponse as OneWay,
     SearchRequest                           => SearchResponse,
@@ -408,10 +411,10 @@ namespace!("Sync", Sync, SyncMethod,
     IndustrialDiscoveryPush as OneWay,
     SwitchWorkspace                         => SwitchWorkspaceResponse,
     SwitchWorkspaceResponse as OneWay,
-    SetClientCwd,
+    SetClientCwd as OneWay,
     PushWorkspaceFiles                      => PushWorkspaceFilesAck,
     PushWorkspaceFilesAck as OneWay,
-    RequestWorkspaceFiles,
+    RequestWorkspaceFiles as OneWay,
     WorkspaceReady as OneWay,
     RequestNoaHandshake as OneWay,
     NoaHandshakeResponse as OneWay,
