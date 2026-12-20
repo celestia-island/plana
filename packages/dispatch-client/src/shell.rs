@@ -771,6 +771,32 @@ mod tests {
         ));
     }
 
+    /// The read order is a real order: an earlier missing variable wins over a
+    /// later non-UTF-8 one, exactly as the contract states.
+    #[cfg(unix)]
+    #[test]
+    fn missing_earlier_variable_beats_a_later_non_utf8_one() {
+        use std::os::unix::ffi::OsStringExt as _;
+        let _guard = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            std::env::remove_var(ENV_UUID_VAR);
+            std::env::set_var(ENV_SOCK_VAR, std::ffi::OsString::from_vec(vec![0xff]));
+            std::env::set_var(ENV_TOKEN_VAR, TOKEN);
+        }
+        assert!(matches!(ShellEnv::from_env(), Err(ShellError::MissingUuid)));
+        unsafe {
+            std::env::set_var(ENV_UUID_VAR, UUID);
+            std::env::set_var(ENV_SOCK_VAR, "   ");
+            std::env::set_var(ENV_TOKEN_VAR, std::ffi::OsString::from_vec(vec![0xff]));
+        }
+        assert!(matches!(ShellEnv::from_env(), Err(ShellError::MissingSock)));
+        unsafe {
+            std::env::remove_var(ENV_UUID_VAR);
+            std::env::remove_var(ENV_SOCK_VAR);
+            std::env::remove_var(ENV_TOKEN_VAR);
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn every_variable_names_itself_when_not_utf8() {
@@ -1112,6 +1138,25 @@ mod tests {
         }
     }
 
+    /// The id check runs before an error answer: an error under another id is
+    /// malformed, never mistaken for an auth refusal.
+    #[tokio::test]
+    async fn an_error_under_another_id_is_malformed() {
+        assert!(matches!(
+            bind_against(immediate(|_| {
+                Ok(JsonRpcResponse::error(
+                    Id::Null,
+                    plana::jsonrpc::JsonRpcError::new(
+                        error_codes::AUTH_ERROR,
+                        "dispatch authentication required",
+                    ),
+                ))
+            }))
+            .await,
+            Err(ShellError::PeerMalformed { what, .. }) if what.contains("response id")
+        ));
+    }
+
     #[tokio::test]
     async fn a_refused_credential_is_unauthorized() {
         assert!(matches!(
@@ -1178,7 +1223,10 @@ mod tests {
         let error = bind_against(immediate(|request| {
             Ok(JsonRpcResponse::error(
                 request.id.clone().unwrap_or_default(),
-                plana::jsonrpc::JsonRpcError::new(error_codes::METHOD_NOT_FOUND, "x".repeat(1000)),
+                plana::jsonrpc::JsonRpcError::new(
+                    error_codes::METHOD_NOT_FOUND,
+                    format!("bad\u{1b}[31m\u{7}{}", "x".repeat(1000)),
+                ),
             ))
         }))
         .await
@@ -1186,7 +1234,12 @@ mod tests {
         match error {
             ShellError::PeerError { code, message, .. } => {
                 assert_eq!(code, error_codes::METHOD_NOT_FOUND);
-                assert_eq!(message.chars().count(), MAX_PEER_MESSAGE_LEN);
+                assert!(
+                    !message.chars().any(char::is_control),
+                    "control characters must not reach logs: {message:?}"
+                );
+                assert!(message.chars().count() <= MAX_PEER_MESSAGE_LEN);
+                assert!(message.starts_with("bad[31m"), "{message:?}");
             }
             other => panic!("expected PeerError, got {other:?}"),
         }
