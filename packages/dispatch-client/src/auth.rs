@@ -28,9 +28,25 @@ pub const METHOD_SYSTEM_PING: &str = "System.Ping";
 /// [`crate::envelope::DispatchEnvelope::wire_params`] itself.
 pub const AUTH_PARAM_KEY: &str = "auth";
 
+/// JSON-RPC method the outer-shell handshake rides (`System.Info`). It is
+/// the identity method that requires credentials, so it is the one a binding
+/// service challenges; the credential-free `System.Ping` proves only that
+/// *something* listens on the path.
+pub const METHOD_SYSTEM_INFO: &str = "System.Info";
+
 /// Environment variable through which the deployment injects the static
 /// shared token (spec §3.2 / §7 decision two).
 pub const ENV_TOKEN_VAR: &str = "EVERNIGHT_TOKEN";
+
+/// Environment variable carrying the outer evernight shell's instance UUID.
+/// The one and only source of "who controls this host": a service reads it
+/// here and nowhere else (see [`crate::shell`]).
+pub const ENV_UUID_VAR: &str = "EVERNIGHT_UUID";
+
+/// Environment variable carrying the outer shell's local JSON-RPC endpoint
+/// (a Unix socket path, or the path-like string plana maps to a named pipe
+/// on Windows). This is the IPC address; there is no second variable for it.
+pub const ENV_SOCK_VAR: &str = "EVERNIGHT_SOCK";
 
 /// Reads the static token from the process environment.
 ///
@@ -58,14 +74,29 @@ mod tests {
     }
 
     #[test]
-    fn env_var_name_is_the_documented_convention() {
+    fn env_var_names_are_the_documented_convention() {
         assert_eq!(ENV_TOKEN_VAR, "EVERNIGHT_TOKEN");
+        assert_eq!(ENV_UUID_VAR, "EVERNIGHT_UUID");
+        assert_eq!(ENV_SOCK_VAR, "EVERNIGHT_SOCK");
+        // The shell's contract is exactly these three names; a fourth would be
+        // a fourth knob, and the contract rules one out.
+        assert_ne!(ENV_UUID_VAR, ENV_SOCK_VAR);
+        assert_ne!(ENV_SOCK_VAR, ENV_TOKEN_VAR);
+    }
+
+    #[test]
+    fn system_info_is_the_credentialed_identity_method() {
+        assert_eq!(METHOD_SYSTEM_INFO, "System.Info");
+        assert_ne!(METHOD_SYSTEM_INFO, METHOD_SYSTEM_PING);
     }
 
     #[test]
     fn token_from_env_reads_and_filters_empty() {
         // Use a variable name we fully control: ENV_TOKEN_VAR is a compile-time
         // constant, so mutate the real one and restore it afterwards.
+        let _guard = crate::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         unsafe {
             std::env::set_var(ENV_TOKEN_VAR, "<your-evernight-token>");
         }

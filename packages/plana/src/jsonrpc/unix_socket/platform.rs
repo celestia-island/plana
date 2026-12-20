@@ -13,9 +13,9 @@ pub use interprocess::local_socket::{
     traits::Listener as InterprocessAccept, Listener as InterprocessListener,
     ListenerNonblockingMode, Stream as InterprocessStream,
 };
-use tracing::info;
 #[cfg(unix)]
 use tracing::warn;
+use tracing::{debug, info};
 
 const SOCKET_PERMS: u32 = 0o777;
 
@@ -168,7 +168,9 @@ pub async fn connect_interprocess_tokio(
         .await
         .with_context(|| format!("failed to connect to {}", socket_path.display()))?;
 
-    info!(path = %socket_path.display(), "Connected to local socket (interprocess, tokio)");
+    // A per-call path for the dispatch client (one connect per request): a
+    // log line per connect would be noise at INFO on every command execution.
+    debug!(path = %socket_path.display(), "Connected to local socket (interprocess, tokio)");
     Ok(stream)
 }
 
@@ -177,7 +179,7 @@ pub async fn connect_tokio(socket_path: &Path) -> Result<tokio::net::UnixStream>
     let stream = tokio::net::UnixStream::connect(socket_path)
         .await
         .with_context(|| format!("failed to connect to Unix socket {}", socket_path.display()))?;
-    info!(path = %socket_path.display(), "Connected to Unix socket (tokio)");
+    debug!(path = %socket_path.display(), "Connected to Unix socket (tokio)");
     Ok(stream)
 }
 
@@ -209,7 +211,7 @@ pub fn connect_interprocess(socket_path: &Path) -> Result<interprocess::local_so
     let stream = LocalSocketStream::connect(name)
         .with_context(|| format!("failed to connect to {}", socket_path.display()))?;
 
-    info!(path = %socket_path.display(), "Connected to local socket (interprocess)");
+    debug!(path = %socket_path.display(), "Connected to local socket (interprocess)");
     Ok(stream)
 }
 

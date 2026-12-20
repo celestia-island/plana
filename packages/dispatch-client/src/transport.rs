@@ -12,11 +12,9 @@
 //! `timeout` param (see [`IpcSocketTransport::effective_io_timeout_secs`])
 //! instead of a fixed 30 seconds.
 
-#[cfg(unix)]
 use std::time::Duration;
 
 use plana::jsonrpc::{JsonRpcRequest, JsonRpcResponse};
-#[cfg(unix)]
 use serde_json::Value;
 
 /// Evernight's documented default execution timeout for `Command.Exec`
@@ -131,7 +129,6 @@ impl IpcSocketTransport {
     }
 
     /// Extracts the `timeout` param from a `Command.Exec` request.
-    #[cfg(unix)]
     fn wire_timeout(req: &JsonRpcRequest) -> Option<u64> {
         req.params
             .as_ref()
@@ -140,7 +137,6 @@ impl IpcSocketTransport {
     }
 }
 
-#[cfg(unix)]
 #[async_trait::async_trait]
 impl Transport for IpcSocketTransport {
     async fn call(&self, req: JsonRpcRequest) -> Result<JsonRpcResponse, TransportError> {
@@ -151,10 +147,16 @@ impl Transport for IpcSocketTransport {
             .map_err(|e| TransportError::Write(format!("serialize request: {e}")))?;
         framed.push('\n');
 
-        // Connect (bounded).
+        // Connect (bounded). plana's local-socket layer is the one path that
+        // reaches both a Unix-domain socket and a Windows named pipe, so the
+        // same `socket_path` string names the same endpoint on every target:
+        // both ends map it through plana, and a bind under another naming
+        // scheme is not reachable here by design. On Unix this is the same
+        // kernel socket the former `tokio::net::UnixStream` arm dialled.
+        let path = std::path::PathBuf::from(&self.socket_path);
         let stream = match tokio::time::timeout(
             Duration::from_secs(self.connect_timeout_secs),
-            tokio::net::UnixStream::connect(&self.socket_path),
+            plana::jsonrpc::unix_socket::connect_interprocess_tokio(&path),
         )
         .await
         {
@@ -197,18 +199,6 @@ impl Transport for IpcSocketTransport {
 
         serde_json::from_str::<JsonRpcResponse>(line.trim())
             .map_err(|e| TransportError::Parse(e.to_string()))
-    }
-}
-
-#[cfg(not(unix))]
-#[async_trait::async_trait]
-impl Transport for IpcSocketTransport {
-    async fn call(&self, req: JsonRpcRequest) -> Result<JsonRpcResponse, TransportError> {
-        let _ = &self.socket_path;
-        Err(TransportError::Connect(format!(
-            "evernight IPC (method={}) only available on Unix",
-            req.method
-        )))
     }
 }
 
@@ -279,7 +269,8 @@ mod tests {
         assert!(error.to_string().contains("90s"));
     }
 
-    #[cfg(unix)]
+    /// A path nothing listens on is a `Connect` refusal on every platform: the
+    /// transport has no platform-specific "unsupported" arm any more.
     #[tokio::test]
     async fn connect_to_missing_socket_yields_connect_error() {
         let dir = tempfile::tempdir().unwrap();
