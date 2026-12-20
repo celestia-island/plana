@@ -179,7 +179,7 @@ pub async fn connect_tokio(socket_path: &Path) -> Result<tokio::net::UnixStream>
     let stream = tokio::net::UnixStream::connect(socket_path)
         .await
         .with_context(|| format!("failed to connect to Unix socket {}", socket_path.display()))?;
-    info!(path = %socket_path.display(), "Connected to Unix socket (tokio)");
+    debug!(path = %socket_path.display(), "Connected to Unix socket (tokio)");
     Ok(stream)
 }
 

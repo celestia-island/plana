@@ -200,9 +200,11 @@ impl fmt::Debug for Secret {
     }
 }
 
-/// Every way the bind refuses, each naming its cause. No variant carries a
-/// value read from the environment: a variable mix-up (`EVERNIGHT_UUID` set
-/// to the credential) must not land in a log line.
+/// Every way the bind refuses, each naming its cause. The credential is never
+/// a field of any variant, and the raw value of a malformed UUID, endpoint or
+/// token is never echoed (a variable mix-up must not land in a log line). The
+/// endpoint and the expected UUID do appear in connection and identity
+/// refusals, because those are the address and the identity being reported.
 #[derive(Debug, thiserror::Error)]
 pub enum ShellError {
     /// `EVERNIGHT_UUID` is unset or blank.
@@ -218,7 +220,7 @@ pub enum ShellError {
     #[error("{variable} is set but is not valid UTF-8")]
     NotUnicode { variable: &'static str },
     /// `EVERNIGHT_UUID` is not a UUID.
-    #[error("EVERNIGHT_UUID is not a UUID (expected the canonical 8-4-4-4-12 form)")]
+    #[error("EVERNIGHT_UUID is not a UUID")]
     MalformedUuid,
     /// `EVERNIGHT_SOCK` is not a usable local socket address.
     #[error("EVERNIGHT_SOCK is not a usable local socket address (control characters, or longer than 256 bytes)")]
@@ -257,10 +259,11 @@ pub enum ShellError {
     /// The peer answered something that is not the handshake shape.
     #[error("the peer at {sock} answered a malformed handshake: {what}")]
     PeerMalformed { sock: String, what: &'static str },
-    /// The peer answered a JSON-RPC error that is not the auth refusal —
-    /// typically an old shell without the handshake (`-32601`). The code and
-    /// a bounded message travel with it so the operator can tell "old or
-    /// wrong shell" from "shell broken".
+    /// The peer answered a JSON-RPC error that is not the auth refusal, for
+    /// example a shell whose dispatch surface has no token configured (503).
+    /// A pre-handshake shell WITH a token answers the auth refusal instead,
+    /// which surfaces as Unauthorized. The code and a bounded message travel
+    /// with it so the operator can tell the two apart.
     #[error("the outer evernight at {sock} answered error {code}: {message}")]
     PeerError {
         sock: String,
@@ -294,11 +297,14 @@ impl ShellEnv {
                     .map_err(|_| ShellError::NotUnicode { variable }),
             }
         }
-        Self::from_values(
-            read(ENV_UUID_VAR)?,
-            read(ENV_SOCK_VAR)?,
-            read(ENV_TOKEN_VAR)?,
-        )
+        let uuid = parse_uuid(read(ENV_UUID_VAR)?)?;
+        let sock = parse_sock(read(ENV_SOCK_VAR)?)?;
+        let token = parse_token(read(ENV_TOKEN_VAR)?)?;
+        Ok(Self {
+            uuid,
+            sock,
+            token: Secret(token),
+        })
     }
 
     /// The same strict read over three values (hermetic tests, alternate
@@ -310,32 +316,43 @@ impl ShellEnv {
         sock: Option<String>,
         token: Option<String>,
     ) -> Result<Self, ShellError> {
-        let uuid = uuid
-            .filter(|value| !value.trim().is_empty())
-            .ok_or(ShellError::MissingUuid)?;
-        let uuid = Uuid::parse_str(uuid.trim()).map_err(|_| ShellError::MalformedUuid)?;
-
-        let sock = sock
-            .filter(|value| !value.trim().is_empty())
-            .ok_or(ShellError::MissingSock)?;
-        let sock = sock.trim().to_string();
-        if sock.len() > MAX_SOCK_LEN || sock.chars().any(char::is_control) {
-            return Err(ShellError::MalformedSock);
-        }
-
-        let token = token
-            .filter(|value| !value.trim().is_empty())
-            .ok_or(ShellError::MissingToken)?;
-        if token.trim().len() != token.len() {
-            return Err(ShellError::MalformedToken);
-        }
-
+        let uuid = parse_uuid(uuid)?;
+        let sock = parse_sock(sock)?;
+        let token = parse_token(token)?;
         Ok(Self {
             uuid,
             sock,
             token: Secret(token),
         })
     }
+}
+
+fn parse_uuid(raw: Option<String>) -> Result<Uuid, ShellError> {
+    let raw = raw
+        .filter(|value| !value.trim().is_empty())
+        .ok_or(ShellError::MissingUuid)?;
+    Uuid::parse_str(raw.trim()).map_err(|_| ShellError::MalformedUuid)
+}
+
+fn parse_sock(raw: Option<String>) -> Result<String, ShellError> {
+    let raw = raw
+        .filter(|value| !value.trim().is_empty())
+        .ok_or(ShellError::MissingSock)?;
+    let sock = raw.trim().to_string();
+    if sock.len() > MAX_SOCK_LEN || sock.chars().any(char::is_control) {
+        return Err(ShellError::MalformedSock);
+    }
+    Ok(sock)
+}
+
+fn parse_token(raw: Option<String>) -> Result<String, ShellError> {
+    let token = raw
+        .filter(|value| !value.trim().is_empty())
+        .ok_or(ShellError::MissingToken)?;
+    if token.trim().len() != token.len() {
+        return Err(ShellError::MalformedToken);
+    }
+    Ok(token)
 }
 
 /// A verified bind to the outer shell. It exists only after the handshake
@@ -495,22 +512,27 @@ impl Shell {
         response: JsonRpcResponse,
     ) -> Result<ShellHandle, ShellError> {
         let sock = env.sock.clone();
+        if response.id != request_id {
+            return Err(ShellError::PeerMalformed {
+                sock,
+                what: "response id does not echo the request id",
+            });
+        }
         if let Some(error) = response.error {
             return Err(if error.code == error_codes::AUTH_ERROR {
                 ShellError::Unauthorized { sock }
             } else {
-                let message: String = error.message.chars().take(MAX_PEER_MESSAGE_LEN).collect();
+                let message: String = error
+                    .message
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(MAX_PEER_MESSAGE_LEN)
+                    .collect();
                 ShellError::PeerError {
                     sock,
                     code: error.code,
                     message,
                 }
-            });
-        }
-        if response.id != request_id {
-            return Err(ShellError::PeerMalformed {
-                sock,
-                what: "response id does not echo the request id",
             });
         }
         let Some(Value::Object(fields)) = &response.result else {
@@ -579,11 +601,13 @@ impl Shell {
         if [&peer_name, &peer_version]
             .into_iter()
             .flatten()
-            .any(|value| value.chars().count() > MAX_PEER_TEXT_LEN)
+            .any(|value| {
+                value.chars().count() > MAX_PEER_TEXT_LEN || value.chars().any(char::is_control)
+            })
         {
             return Err(ShellError::PeerMalformed {
                 sock,
-                what: "name or version is oversized",
+                what: "name or version is oversized or contains control characters",
             });
         }
 
@@ -745,6 +769,34 @@ mod tests {
             from(Some(UUID), Some("/run/x.sock"), None),
             Err(ShellError::MissingToken)
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn every_variable_names_itself_when_not_utf8() {
+        use std::os::unix::ffi::OsStringExt as _;
+        let _guard = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for variable in [ENV_UUID_VAR, ENV_SOCK_VAR] {
+            unsafe {
+                std::env::set_var(ENV_UUID_VAR, UUID);
+                std::env::set_var(ENV_SOCK_VAR, "/run/x.sock");
+                std::env::set_var(ENV_TOKEN_VAR, TOKEN);
+                std::env::set_var(variable, std::ffi::OsString::from_vec(vec![0xff]));
+            }
+            let error = ShellEnv::from_env().expect_err("non-UTF-8 refuses");
+            assert!(
+                matches!(&error, ShellError::NotUnicode { variable: got } if *got == variable),
+                "{variable}: {error:?}"
+            );
+            unsafe {
+                std::env::remove_var(variable);
+            }
+        }
+        unsafe {
+            std::env::remove_var(ENV_UUID_VAR);
+            std::env::remove_var(ENV_SOCK_VAR);
+            std::env::remove_var(ENV_TOKEN_VAR);
+        }
     }
 
     #[test]
@@ -917,7 +969,10 @@ mod tests {
         assert_eq!(a.len(), 64);
         assert_ne!(a, b);
         assert!(is_nonce(&a));
-        assert!(!is_nonce("AA"));
+        // Full-length wrong shapes: length alone must not pass.
+        assert!(!is_nonce(&"A".repeat(64)), "uppercase is not canonical hex");
+        assert!(!is_nonce(&"g".repeat(64)), "g is not a hex digit");
+        assert!(!is_nonce(&"a".repeat(63)));
     }
 
     // ── handshake ──────────────────────────────────────────────────────
@@ -1030,18 +1085,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn oversized_descriptive_text_is_refused() {
-        let reply = shell_reply(TOKEN, UUID);
-        assert!(matches!(
-            bind_against(immediate(move |request| {
-                let mut response = reply(request)?;
-                response.result.as_mut().expect("result")["name"] =
-                    Value::String("n".repeat(MAX_PEER_TEXT_LEN + 1));
-                Ok(response)
-            }))
-            .await,
-            Err(ShellError::PeerMalformed { what, .. }) if what.contains("oversized")
-        ));
+    async fn oversized_or_control_descriptive_text_is_refused() {
+        // Literal 128: the test does not mirror the constant, so raising it
+        // fails here.
+        assert_eq!(MAX_PEER_TEXT_LEN, 128);
+        for (field, bad) in [
+            ("name", "n".repeat(129)),
+            ("version", "v".repeat(129)),
+            ("name", "ever\u{7}night".to_string()),
+        ] {
+            let reply = shell_reply(TOKEN, UUID);
+            let shown = bad.clone();
+            assert!(
+                matches!(
+                    bind_against(immediate(move |request| {
+                        let mut response = reply(request)?;
+                        response.result.as_mut().expect("result")[field] = Value::String(bad.clone());
+                        Ok(response)
+                    }))
+                    .await,
+                    Err(ShellError::PeerMalformed { what, .. })
+                        if what.contains("oversized or contains control")
+                ),
+                "{field} {shown:?}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1151,15 +1219,18 @@ mod tests {
     /// past it.
     #[tokio::test(start_paused = true)]
     async fn the_default_deadline_is_bounded() {
+        // Literal 10 s, pinned twice: the constant itself, and the virtual
+        // clock the default path actually advanced.
+        assert_eq!(BIND_TIMEOUT, Duration::from_secs(10));
         let started = tokio::time::Instant::now();
         let error = Shell::bind_with(env(), silent())
             .await
             .expect_err("a silent peer is refused on the default path");
         assert!(matches!(error, ShellError::Timeout { .. }), "{error:?}");
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed >= BIND_TIMEOUT && elapsed < BIND_TIMEOUT + Duration::from_secs(1),
-            "the default deadline must be {BIND_TIMEOUT:?}, waited {elapsed:?}"
+        assert_eq!(
+            started.elapsed(),
+            Duration::from_secs(10),
+            "the default deadline advanced the wrong amount"
         );
     }
 
