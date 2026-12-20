@@ -3,10 +3,10 @@ name = "plana-bootloader"
 # Own version line, like packages/plana: this crate's public structs are
 # constructible, so adding a field is a major break — a workspace patch bump
 # (0.4.x) would fail the release's cargo-semver-checks gate.
-# 0.10.0 answers the origin wave (plana #669): plana-infra-services ^0.11 and
-# plana-infra-utils ^0.12 so the published requirements stop pinning the old
-# lines.
-version = "0.10.0"
+# 0.11.0 answers the method-kind wave (plana #672 + #673): plana-infra-services ^0.12
+# and plana-infra-utils ^0.13 so the published requirements stop pinning the old
+# lines (0.10.0 answered the origin wave on ^0.11 / ^0.12).
+version = "0.11.0"
 edition.workspace = true
 rust-version.workspace = true
 publish = true

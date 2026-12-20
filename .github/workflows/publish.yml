@@ -210,8 +210,8 @@ jobs:
           publish_crate plana-core packages/core/Cargo.toml
           publish_crate plana packages/plana/Cargo.toml
           # rpc-server and rpc-client take `plana = { workspace = true }`
-          # = ^0.12, so crates.io must hold the umbrella before either
-          # verifies; tauri additionally takes plana-rpc-client ^0.4 and so
+          # = ^0.13, so crates.io must hold the umbrella before either
+          # verifies; tauri additionally takes plana-rpc-client ^0.5 and so
           # sorts after it. All three sat at the top of this list from #477
           # until #664 (the wire wave's version PR) moved them here — earlier
           # waves survived that order only because these versions had not
