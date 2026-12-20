@@ -652,21 +652,21 @@ pub struct ActorClaims {
 /// Wire enum of the sync protocol, internally tagged by `action`.
 ///
 /// Variants are grouped below by domain. Pairing and delivery kind are
-/// declared centrally in `plana::jsonrpc::pending`, and kind says what there
-/// is to pair: `OneWay` = no typed reply (a server push, or a client call with
-/// nothing typed to await); everything else = an id-bearing request. Three shapes:
+/// declared centrally in `plana::jsonrpc::pending`, and kind answers ONE
+/// question: does the server send a frame back on this frame's own id? Three
+/// shapes:
 ///
-/// - `SyncReq` / `AsyncReq` with `=> X` — the table names a typed reply
-///   variant. `SyncReq` blocks on it; `AsyncReq` receives it later through
-///   the pending-request registry.
-/// - `SyncReq` without `=>` — the client sends an id, but no typed variant
-///   exists to name. The server either answers that id with an untyped result
-///   or sends nothing at all; both groups are listed in
-///   `SYNC_REQ_WITHOUT_TYPED_REPLY`.
-/// - `OneWay` — nothing to pair. Mostly server -> client pushes; a few
-///   client -> server frames sit here too (`CLIENT_TO_SERVER_WITHOUT_REPLY`),
-///   and that split against the previous shape is a pre-existing
-///   inconsistency kept as-is, not derived from this rule.
+/// - `SyncReq` / `AsyncReq` with `=> X` — the server answers on this id with
+///   the typed reply variant `X`. `SyncReq` blocks on it; `AsyncReq` receives
+///   it later through the pending-request registry.
+/// - `SyncReq` without `=>` — the server answers this id with an untyped
+///   result (a bare `{ok:true}`, a `{devices: [...]}` roster, a file payload,
+///   a raw `Value`), so there is no typed variant to name. Every such row is
+///   listed in `SYNC_REQ_WITHOUT_TYPED_REPLY` with what comes back.
+/// - `OneWay` — nothing ever comes back on this id, so there is nothing to
+///   wait for: server -> client pushes, and the client -> server frames the
+///   receiver consumes without answering on that id
+///   (`CLIENT_TO_SERVER_WITHOUT_REPLY`, with the code that settles each one).
 #[derive(Debug, Clone, Serialize, Deserialize, strum::VariantNames)]
 #[serde(tag = "action")]
 pub enum SyncMessage {
@@ -1096,7 +1096,10 @@ pub enum SyncMessage {
         tail: String,
     },
     /// Server → client human-in-the-loop review request (push topic
-    /// `human_review`): the item to review plus the id to answer with.
+    /// `human_review`): the item to review plus the `review_id` to answer
+    /// with. The human answers with a separate `HumanReviewResponse` frame,
+    /// and scepter replies to THAT frame with a bare `{ok}` — this frame gets
+    /// no reply of its own.
     HumanReviewRequest {
         review_id: String,
         agent_type: Agent,
@@ -1694,8 +1697,10 @@ pub enum SyncMessage {
     },
     /// Blocking request for the workspace status; answered by `WorkspaceStatus`.
     RequestWorkspaceStatus,
-    /// Blocking request for the bridge-device roster; answered by
-    /// `PolemosDeviceList`. Clients on the state-tree protocol declare the
+    /// Blocking request for the bridge-device roster; the roster comes back
+    /// as a bare `{devices: [...]}` result on this frame's id (`roster_reply`
+    /// sends the legacy `PolemosDeviceList` push only when the caller sends
+    /// no id). Clients on the state-tree protocol declare the
     /// `state.devices` viewport instead of polling this method.
     ListPolemosDevices,
     /// One-way bridge-device roster push (scepter); the client store keys each
@@ -1947,24 +1952,36 @@ pub enum SyncMessage {
     // List/read files inside a container (#demiurge / #NNN), on a host, or in
     // a workspace checkout. The node-list container cards, the Bridge Network
     // cards and the workspace browser all open this same file browser.
-    /// List one directory level of a target; answered by `FileTree`.
+    /// List one directory level of a target. Scepter's raw-method arm sends
+    /// the listing as a bare `{target, path, entries}` result on this frame's
+    /// id (the `FileTree` payload shape, not a typed `FileTree` frame), so
+    /// there is no typed reply variant to pair.
     RequestFileTree {
         target: FileTarget,
         #[serde(default)]
         path: String,
     },
-    /// Directory listing reply for the requested target and path.
+    /// Payload shape of a directory listing reply for the requested target
+    /// and path. The live reply to `RequestFileTree` is a bare result on the
+    /// request id; this frame carries the same shape but is not what the
+    /// server emits.
     FileTree {
         target: FileTarget,
         path: String,
         entries: Vec<FileTreeEntry>,
     },
-    /// Read one text file of a target (capped server-side); answered by `FileRead`.
+    /// Read one text file of a target (capped server-side). Scepter's
+    /// raw-method arm sends `{target, path, content, size, truncated}` as a
+    /// bare result on this frame's id (the `FileRead` payload shape, not a
+    /// typed `FileRead` frame), so there is no typed reply variant to pair.
     RequestFileRead {
         target: FileTarget,
         path: String,
     },
-    /// File-content reply; `truncated` marks a body cut at the server cap.
+    /// File-content payload shape; `truncated` marks a body cut at the server
+    /// cap. The live reply to `RequestFileRead` is a bare result on the
+    /// request id; this frame carries the same shape but is not what the
+    /// server emits.
     FileRead {
         target: FileTarget,
         path: String,
@@ -3779,26 +3796,63 @@ mod sync_method_table_tests {
     }
 
     /// Client -> server frames the table declares `OneWay` despite their
-    /// direction. Kind says what there is to pair, not which way the frame
-    /// travels and not whether the sender waits: these carry no typed reply,
-    /// so nothing can follow `=>`. Two shapes land here:
-    ///   - the sender genuinely does not wait (`UserMessage`, and the NOA round
-    ///     trip where scepter answers with a fresh frame);
-    ///   - the sender DOES wait, but the reply is a bare `{ok:true}` with no
-    ///     variant to pair, so there is nothing to write after `=>`
-    ///     (`AgentReportReply`, `HumanReviewResponse`).
+    /// direction. Kind answers one question — does a frame come back on this
+    /// frame's own id? — and the receiver never sends one back on the request
+    /// id here, so there is no id reply to wait for and nothing to write after
+    /// `=>`. Each row names what settles the frame instead: consumed for its
+    /// side effect, or answered with a fresh frame on its own schedule.
     const CLIENT_TO_SERVER_WITHOUT_REPLY: &[(&str, &str)] = &[
         (
             "UserMessage",
             "A client turn is a notification: the server answers with the streaming-chunk / report family on its own schedule, not with one paired reply, so the sender does not wait.",
         ),
         (
-            "AgentReportReply",
-            "The client's answer to an `AgentReport` query. It closes an inquiry the SERVER opened, and the answer comes back as a bare `{ok:true}` with no typed reply variant to pair — so the table has nothing to name in `=>`. Marking it a request would need a `*Response` arm the enum does not carry. The sender does wait: chest's proxy answers the id (`chest-app/src/proxy/dispatch.rs`, the `Sync.AgentReportReply` arm) and `ReportInquiryForm.tsx` awaits `wsCall`. Same `OneWay` on master; unchanged here.",
+            "RetryAgentRequest",
+            "Consumed with no frame back: scepter's `handle_chat` refreshes the request pool and returns `true` (`scepter/src/tui_connection/handlers/chat_handlers.rs`), and `dispatch_tui_message` only returns on `true` — nothing is sent on the request id.",
         ),
         (
-            "HumanReviewResponse",
-            "Same shape as `AgentReportReply` and for the same reason: scepter's fast-path resolves the review AND sends a JSON-RPC response (`scepter/src/tui_connection/mod.rs`, the `Sync.HumanReviewResponse` arm, whose comment says wsCall would hang otherwise), and chest's `stores/review.ts` awaits `wsCall`. The reply is a bare `{ok:true}` with no variant to pair, so `OneWay` records that there is nothing to name in `=>`, not that the caller is fire-and-forget. Same `OneWay` on master; unchanged here.",
+            "UndoRequest",
+            "Consumed with no frame back: `handle_chat` spawns the undo and returns `true` (`scepter/src/tui_connection/handlers/chat_handlers.rs`), so no frame is sent on the request id.",
+        ),
+        (
+            "ReloadProviderConfig",
+            "Consumed with no frame back: `handle_config` reloads the provider and returns `true` (`scepter/src/tui_connection/handlers/config_handlers.rs`), so no frame is sent on the request id.",
+        ),
+        (
+            "ReloadModelConfig",
+            "Consumed with no frame back: `handle_config` reloads the model and returns `true` (`scepter/src/tui_connection/handlers/config_handlers.rs`), so no frame is sent on the request id.",
+        ),
+        (
+            "UpdateUserConfig",
+            "Consumed with no frame back: `handle_config` reloads the user config from disk and returns `true` (`scepter/src/tui_connection/handlers/config_handlers.rs`), so no frame is sent on the request id.",
+        ),
+        (
+            "ReloadUserConfig",
+            "Consumed with no frame back: `handle_config` reloads the user config and returns `true` (`scepter/src/tui_connection/handlers/config_handlers.rs`), so no frame is sent on the request id.",
+        ),
+        (
+            "ReloadAllAgentConfigs",
+            "Consumed with no frame back: `handle_config` reloads every agent config and returns `true` (`scepter/src/tui_connection/handlers/config_handlers.rs`), so no frame is sent on the request id.",
+        ),
+        (
+            "ReloadAgentConfig",
+            "Consumed with no frame back: `handle_config` reloads one agent config and returns `true` (`scepter/src/tui_connection/handlers/config_handlers.rs`), so no frame is sent on the request id.",
+        ),
+        (
+            "SaveApiKey",
+            "Consumed with no frame back: `handle_config` stores the key and returns `true` (`scepter/src/tui_connection/handlers/config_handlers.rs`), so no frame is sent on the request id.",
+        ),
+        (
+            "DeleteApiKey",
+            "Consumed with no frame back: `handle_config` deletes the key and returns `true` (`scepter/src/tui_connection/handlers/config_handlers.rs`), so no frame is sent on the request id.",
+        ),
+        (
+            "SetClientCwd",
+            "Consumed with no frame back: `handle_workspace` records the cwd, may push a fresh `RequestWorkspaceFiles` to a file-relay client, and returns `true` (`scepter/src/tui_connection/handlers/workspace_handlers.rs`) — no reply on the request id.",
+        ),
+        (
+            "RequestWorkspaceFiles",
+            "Consumed with no frame back: `handle_file_relay` returns `true` for it (`scepter/src/tui_connection/handlers/file_relay_handlers.rs`); the files travel back as `PushWorkspaceFiles` batches, a fresh frame rather than a reply on this id.",
         ),
         (
             "NoaHandshakeResponse",
@@ -3853,25 +3907,26 @@ mod sync_method_table_tests {
         ),
     ];
 
-    /// `SyncReq` entries the table leaves WITHOUT `=>`: the client sends an id,
-    /// but the wire has no typed reply variant to name. Two groups:
+    /// `SyncReq` entries the table leaves WITHOUT `=>`: the sender puts an id
+    /// on the wire and the server answers THAT id with an untyped result — a
+    /// plain `{"jsonrpc","id","result"}` frame carrying a bare `Value`, with no
+    /// typed reply variant to name. (A frame the receiver consumes without
+    /// answering on its id is `OneWay` instead — see
+    /// `CLIENT_TO_SERVER_WITHOUT_REPLY`. The difference is whether a frame
+    /// comes back on this id, not whether the sender waits.)
     ///
-    ///   - answered with an UNTYPED result. The server builds a plain
-    ///     `{"jsonrpc","id","result"}` frame: `ListPolemosDevices`
-    ///     (`workspace_handlers::roster_reply` sends `{devices:[...]}`), the
-    ///     file-manager family and `RequestModelList` /
-    ///     `RequestModelServerAction` (scepter's raw-method arms return a bare
-    ///     `Value`), and `GetUserPreferences` / `SyncPreferences` (chest's
-    ///     proxy answers the id with the preference object).
-    ///   - acknowledged by SIDE EFFECT, with no response frame. Scepter's
-    ///     `handle_config` / `handle_chat` arms consume the payload and return
-    ///     `true`; the dispatcher has no fallback reply, so nothing is sent.
-    ///
-    /// Provenance: the first group's 13 rows were already on master; the
-    /// second group's 12 rows are new to plana's side (master's table carried
-    /// none of them) — scepter has dropped those frames unanswered since
-    /// master either way. Whether any row here should be `OneWay` is one
-    /// wire-behaviour question deferred to its own change.
+    /// Where each answer comes from:
+    ///   - `ListPolemosDevices` — `workspace_handlers::roster_reply` sends
+    ///     `{devices:[...]}` to the caller's id (the `PolemosDeviceList` push is
+    ///     only the legacy no-id fallback).
+    ///   - the file-manager family and `RequestModelList` /
+    ///     `RequestModelServerAction` — scepter's raw-method arms return a bare
+    ///     `Value` in an id-bearing response.
+    ///   - `GetUserPreferences` / `SyncPreferences` — chest's proxy answers the
+    ///     id with the preference object.
+    ///   - `HumanReviewResponse` — scepter's raw fast-path resolves the review
+    ///     AND sends `{ok:<resolved>}` on the id.
+    ///   - `AgentReportReply` — chest's proxy answers the id with `{ok:true}`.
     const SYNC_REQ_WITHOUT_TYPED_REPLY: &[(&str, &str)] = &[
         (
             "ListPolemosDevices",
@@ -3883,7 +3938,7 @@ mod sync_method_table_tests {
         ),
         (
             "RequestFileRead",
-            "Scepter's raw-method arm returns `{content,size,truncated}` as a bare `Value`.",
+            "Scepter's raw-method arm returns `{target,path,content,size,truncated}` as a bare `Value` in an id-bearing response.",
         ),
         (
             "RequestFileBytes",
@@ -3926,52 +3981,12 @@ mod sync_method_table_tests {
             "Answered with an untyped host/workspace roster; chest forwards it by wire name and the caller reads the raw result.",
         ),
         (
-            "RetryAgentRequest",
-            "Acknowledged by side effect: scepter's `handle_chat` refreshes the request pool and sends no response frame (master behaviour, unchanged here).",
+            "HumanReviewResponse",
+            "Answered on the request id with a bare `{ok:<resolved>}`: scepter's raw fast-path resolves the review AND sends the JSON-RPC response (`scepter/src/tui_connection/raw_fastpath.rs`, the `Sync.HumanReviewResponse` arm, whose comment says wsCall on the webui would otherwise hang), and chest awaits `wsCall` (`shittim-chest/packages/webui/src/stores/review.ts`). No typed reply variant carries the verdict, so nothing goes after `=>`.",
         ),
         (
-            "UndoRequest",
-            "Acknowledged by side effect: `handle_chat` spawns the undo and sends no response frame (master behaviour, unchanged here).",
-        ),
-        (
-            "ReloadProviderConfig",
-            "Acknowledged by side effect: `handle_config` reloads and sends no response frame (master behaviour, unchanged here).",
-        ),
-        (
-            "ReloadModelConfig",
-            "Acknowledged by side effect: `handle_config` reloads and sends no response frame.",
-        ),
-        (
-            "UpdateUserConfig",
-            "Acknowledged by side effect: `handle_config` reloads the config from disk and sends no response frame.",
-        ),
-        (
-            "ReloadUserConfig",
-            "Acknowledged by side effect: `handle_config` reloads and sends no response frame.",
-        ),
-        (
-            "ReloadAllAgentConfigs",
-            "Acknowledged by side effect: `handle_config` reloads every agent config and sends no response frame.",
-        ),
-        (
-            "ReloadAgentConfig",
-            "Acknowledged by side effect: `handle_config` reloads one agent config and sends no response frame.",
-        ),
-        (
-            "SaveApiKey",
-            "Acknowledged by side effect: `handle_config` stores the key and sends no response frame.",
-        ),
-        (
-            "DeleteApiKey",
-            "Acknowledged by side effect: `handle_config` deletes the key and sends no response frame.",
-        ),
-        (
-            "SetClientCwd",
-            "Acknowledged by side effect: `handle_workspace` records the cwd and may push `RequestWorkspaceFiles` to a file-relay client, but sends no response frame.",
-        ),
-        (
-            "RequestWorkspaceFiles",
-            "Sent by scepter to a file-relay client, which answers with `PushWorkspaceFiles` batches rather than a reply to this id.",
+            "AgentReportReply",
+            "Answered on the request id with a bare `{ok:true}`: chest's proxy answers the id itself (`shittim-chest/packages/chest-app/src/proxy/dispatch.rs`, the `Sync.AgentReportReply` arm) and the inquiry form awaits `wsCall` (`shittim-chest/packages/webui/src/components/chat/ReportInquiryForm.tsx`). No typed reply variant carries the ack, so nothing goes after `=>`.",
         ),
     ];
 
@@ -4025,28 +4040,6 @@ mod sync_method_table_tests {
         ),
     ];
 
-    /// Requests the prose pairs with a reply that the table leaves unpaired.
-    /// Pre-existing on master: the doc's `answered by` names a notification
-    /// rather than an id reply, so pairing them would change `response()`.
-    const PROSE_PAIRS_BUT_TABLE_DOES_NOT: &[(&str, &str)] = &[
-        (
-            "HumanReviewRequest",
-            "Doc says `answered by HumanReviewResponse`, and that verdict IS answered by id (scepter's fast-path sends a JSON-RPC response; chest awaits `wsCall`). What is missing is a typed reply VARIANT: the answer is a bare `{ok:true}`, so there is nothing to write after `=>`. The request itself is also a `server -> client` push on topic `human_review`. Master has always declared both halves `OneWay`; unchanged here.",
-        ),
-        (
-            "ListPolemosDevices",
-            "Doc says `answered by PolemosDeviceList`, but that is a separate roster push, not an id reply; pairing it would make `response()` claim a correlation the engine does not do.",
-        ),
-        (
-            "RequestFileTree",
-            "Doc says `answered by FileTree`; the relay answers on the same channel without an id, so the table leaves it unpaired (master state, unchanged here).",
-        ),
-        (
-            "RequestFileRead",
-            "Doc says `answered by FileRead`; same relay shape as `RequestFileTree` (master state, unchanged here).",
-        ),
-    ];
-
     fn exception_names<'a>(table: &'a [(&'a str, &'a str)]) -> std::collections::BTreeSet<&'a str> {
         let names: std::collections::BTreeSet<&str> = table.iter().map(|(n, _)| *n).collect();
         assert_eq!(
@@ -4082,12 +4075,14 @@ mod sync_method_table_tests {
 
     #[test]
     fn kind_matches_the_direction_the_doc_states() {
-        // OneWay = nothing for the client to pair: the frame is a server push
-        // the client never sends, or a client call with no typed reply to
-        // await (see CLIENT_TO_SERVER_WITHOUT_REPLY). SyncReq / AsyncReq = an
-        // id-bearing request (with `=> X` naming a typed reply, or without
-        // one — see SYNC_REQ_WITHOUT_TYPED_REPLY). Direction is the evidence:
-        // a `server -> client` frame is a push, and a `client -> server`
+        // Kind answers one question: does a frame come back on this frame's
+        // own id? SyncReq / AsyncReq = yes — an id-bearing request, with
+        // `=> X` naming a typed reply or without one when the answer is
+        // untyped (see SYNC_REQ_WITHOUT_TYPED_REPLY). OneWay = no frame is
+        // ever correlated to the id: server pushes, and the client calls the
+        // receiver consumes without answering at all (see
+        // CLIENT_TO_SERVER_WITHOUT_REPLY). Direction is the evidence: a
+        // `server -> client` frame is a push, and a `client -> server`
         // frame is a request unless the named exception table says otherwise.
         use strum::IntoEnumIterator;
         let prose = variant_prose();
@@ -4130,12 +4125,12 @@ mod sync_method_table_tests {
                 Direction::ClientToServer => {
                     if one_way && !no_reply.contains(name) {
                         wrong.push(format!(
-                            "{name}: doc says client -> server but the table says OneWay; if the receiver really does not answer, add it to CLIENT_TO_SERVER_WITHOUT_REPLY with the reason"
+                            "{name}: doc says client -> server but the table says OneWay; if the receiver really sends no frame back on this id, add it to CLIENT_TO_SERVER_WITHOUT_REPLY with the reason"
                         ));
                     }
                     if !one_way && no_reply.contains(name) {
                         wrong.push(format!(
-                            "{name}: listed in CLIENT_TO_SERVER_WITHOUT_REPLY but the table waits for a reply; one of the two is stale"
+                            "{name}: listed in CLIENT_TO_SERVER_WITHOUT_REPLY but the table waits for an id reply; one of the two is stale"
                         ));
                     }
                 }
@@ -4168,12 +4163,14 @@ mod sync_method_table_tests {
         // If a request's doc says `Answered by `Y'`, the table must pair it with
         // exactly Y. A wrong pairing (`QueryKnowledgeBase => GetKnowledgeBaseResponse`)
         // stays green under any self-comparison; only re-reading the prose catches it.
+        // The reverse direction is a real mismatch too: a doc that claims an
+        // answer while the table pairs nothing is either a missing `=> Y` or a
+        // doc describing a frame nobody sends on this id.
         use regex::Regex;
         use strum::IntoEnumIterator;
         let prose = variant_prose();
         let answered_by = Regex::new(r"[Aa]nswered by `([A-Za-z0-9_]+)`").unwrap();
         let not_in_prose = exception_names(PAIRING_NOT_IN_PROSE);
-        let prose_only = exception_names(PROSE_PAIRS_BUT_TABLE_DOES_NOT);
         let mut wrong = Vec::new();
         let mut unlisted = Vec::new();
         for method in plana::jsonrpc::pending::SyncMethod::iter() {
@@ -4191,15 +4188,6 @@ mod sync_method_table_tests {
                     .to_string()
             });
             match (answered_by.captures(prose_text), declared) {
-                // The table's own side of PROSE_PAIRS_BUT_TABLE_DOES_NOT: it
-                // only describes requests the table really leaves unpaired.
-                // This arm must precede the general paired arm, or adding an
-                // already-paired request to that table stays green.
-                (_, Some(_)) if prose_only.contains(name) => {
-                    wrong.push(format!(
-                        "{name}: listed in PROSE_PAIRS_BUT_TABLE_DOES_NOT but the table does pair a reply; drop the entry"
-                    ));
-                }
                 (Some(c), Some(table_reply)) => {
                     let prose_reply = &c[1];
                     if prose_reply != table_reply {
@@ -4209,12 +4197,10 @@ mod sync_method_table_tests {
                     }
                 }
                 (Some(c), None) => {
-                    if !prose_only.contains(name) {
-                        wrong.push(format!(
-                            "{name}: doc says answered by {} but the table pairs nothing; either add `=> {}` or pin it in PROSE_PAIRS_BUT_TABLE_DOES_NOT",
-                            &c[1], &c[1]
-                        ));
-                    }
+                    wrong.push(format!(
+                        "{name}: doc says answered by {} but the table pairs nothing; add `=> {}` if that variant is the frame sent on this id, or reword the doc if the answer is an untyped result on the id (untyped results get no arrow) or a separate frame the id does not receive",
+                        &c[1], &c[1]
+                    ));
                 }
                 (None, Some(_)) => {
                     if !not_in_prose.contains(name) {
@@ -4236,15 +4222,19 @@ mod sync_method_table_tests {
 
     #[test]
     fn every_sync_req_without_a_typed_reply_is_classified() {
-        // The third shape the rule names: a SyncReq with no `=>`. It cannot be
+        // The shape the rule names: a SyncReq with no `=>` — answered on its id
+        // with an untyped result, so there is no variant to name. It cannot be
         // told apart from a mistake by looking at the table alone, so every
         // such entry must be registered in `SYNC_REQ_WITHOUT_TYPED_REPLY` with
-        // the reason it has no variant to name. Adding a SyncReq without `=>`
-        // and forgetting to classify it fails here.
+        // what comes back. Adding a SyncReq without `=>` and forgetting to
+        // classify it fails here, and so does a row that stopped being one
+        // (paired, or flipped to OneWay — those frames get no id reply at all
+        // and belong in CLIENT_TO_SERVER_WITHOUT_REPLY).
         use strum::IntoEnumIterator;
         let classified = exception_names(SYNC_REQ_WITHOUT_TYPED_REPLY);
         let mut unclassified = Vec::new();
         let mut stale = Vec::new();
+        let mut not_a_request = Vec::new();
         for method in plana::jsonrpc::pending::SyncMethod::iter() {
             let wire = method.wire();
             let name = wire
@@ -4265,7 +4255,14 @@ mod sync_method_table_tests {
                         stale.push(name);
                     }
                 }
-                _ => {}
+                (false, false) => {
+                    // A OneWay entry is not this shape either: nothing comes
+                    // back on its id, so there is no untyped answer to
+                    // explain here (that is CLIENT_TO_SERVER_WITHOUT_REPLY).
+                    if classified.contains(name) {
+                        not_a_request.push(name);
+                    }
+                }
             }
         }
         assert!(
@@ -4275,6 +4272,10 @@ mod sync_method_table_tests {
         assert!(
             stale.is_empty(),
             "these entries pair a reply, so their SYNC_REQ_WITHOUT_TYPED_REPLY row is stale: {stale:#?}"
+        );
+        assert!(
+            not_a_request.is_empty(),
+            "these entries are not SyncReq without a typed reply (the table declares OneWay), so their SYNC_REQ_WITHOUT_TYPED_REPLY row is stale: {not_a_request:#?}"
         );
     }
 
@@ -4288,17 +4289,15 @@ mod sync_method_table_tests {
         let no_reply = exception_names(CLIENT_TO_SERVER_WITHOUT_REPLY);
         let no_arrow: std::collections::BTreeSet<&str> = no_arrow_kinds().into_keys().collect();
         let not_in_prose = exception_names(PAIRING_NOT_IN_PROSE);
-        let prose_only = exception_names(PROSE_PAIRS_BUT_TABLE_DOES_NOT);
         // Every exception table feeds this existence check. A table left out
         // of the chain lets a phantom row (`NoSuchMethodTypo`) sit green, so
-        // the fifth one belongs here too.
+        // all four belong here.
         let no_typed_reply = exception_names(SYNC_REQ_WITHOUT_TYPED_REPLY);
         let all: Vec<&str> = no_reply
             .iter()
             .chain(no_arrow.iter())
             .chain(no_typed_reply.iter())
             .chain(not_in_prose.iter())
-            .chain(prose_only.iter())
             .copied()
             .collect();
         for name in &all {
@@ -4329,15 +4328,7 @@ mod sync_method_table_tests {
         // prose with, not a substring: `Ping` says "answered by the payload-free
         // `Sync.Pong`", which is not a variant pairing and must not count.
         let answered_by = Regex::new(r"[Aa]nswered by `([A-Za-z0-9_]+)`").unwrap();
-        for name in &prose_only {
-            if let Some(p) = prose.get(*name) {
-                assert!(
-                    answered_by.is_match(p),
-                    "{name} no longer declares a parseable answer in prose, so its PROSE_PAIRS_BUT_TABLE_DOES_NOT entry is stale"
-                );
-            }
-        }
-        // The fifth table, symmetric with the others: it only lists requests
+        // The last table, symmetric with the others: it only lists requests
         // whose prose never states a parseable `Answered by `Y'`.
         for name in &not_in_prose {
             if let Some(p) = prose.get(*name) {

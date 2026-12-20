@@ -185,7 +185,9 @@ pub mod agent {
     /// `agent_id`, distinct from the incremental `AgentStreamingChunk` deltas.
     pub const STREAMING_TAIL: &str = "StreamingTail";
     /// `Sync.HumanReviewRequest` - server -> client; asks the operator to decide on `review_id`
-    /// (title, content, timestamp, originating agent). Answered by `HumanReviewResponse`.
+    /// (title, content, timestamp, originating agent). The human answers with a separate
+    /// `HumanReviewResponse` frame, and scepter replies to THAT frame with a bare `{ok}` — this
+    /// frame gets no reply of its own.
     pub const HUMAN_REVIEW_REQUEST: &str = "HumanReviewRequest";
     /// `Sync.HumanReviewResponse` - client -> server; the operator's `choice` and free-form
     /// `comment` for a previously received `review_id`.
@@ -625,7 +627,8 @@ pub mod workspace {
     /// optional `error`.
     pub const OPEN_WORKSPACE_RESPONSE: &str = "OpenWorkspaceResponse";
     /// `Sync.ListPolemosDevices` - client -> server (`SyncReq`) request for the Polemos device
-    /// roster; the devices themselves arrive as the separate `PolemosDeviceList` notification.
+    /// roster; the server answers the request id with a bare `{devices: [...]}` result (the
+    /// separate `PolemosDeviceList` notification is the legacy no-id push).
     pub const LIST_POLEMOS_DEVICES: &str = "ListPolemosDevices";
     /// `Sync.PolemosDeviceList` - server -> client one-way roster push produced by scepter;
     /// consumers upsert each device into `state.devices.<node_id>`.
@@ -1011,20 +1014,26 @@ pub mod noa {
 /// String constants for the file-browsing variants.
 ///
 /// `RequestFileTree` / `RequestFileRead` are client requests (`SyncReq` in plana's table);
-/// `FileTree` / `FileRead` are their server replies. A target is a container badge, a host id
-/// or a workspace id, carried as `FileTarget` in the sibling `types/mod.rs`.
+/// the server answers their id with a bare `{target, path, ...}` result rather than a typed
+/// reply frame. `FileTree` / `FileRead` carry that payload shape; nothing emits them as frames.
+/// A target is a container badge, a host id or a workspace id, carried as `FileTarget` in the
+/// sibling `types/mod.rs`.
 pub mod file {
     /// `Sync.RequestFileTree` - client -> server (`SyncReq`); lists the directory `path` inside
-    /// `target` (`FileTarget`: container, host or workspace).
+    /// `target` (`FileTarget`: container, host or workspace), answered on the request id with a
+    /// bare `{target, path, entries}` result.
     pub const REQUEST_FILE_TREE: &str = "RequestFileTree";
-    /// `Sync.FileTree` - server -> client reply to `RequestFileTree`; echoes `target` and `path`
-    /// and returns `entries` (`FileTreeEntry`: name, kind, size).
+    /// `Sync.FileTree` - server -> client payload shape for `RequestFileTree`: echoes `target`
+    /// and `path` and carries `entries` (`FileTreeEntry`: name, kind, size). The live reply is a
+    /// bare result on the request id, not this frame.
     pub const FILE_TREE: &str = "FileTree";
     /// `Sync.RequestFileRead` - client -> server (`SyncReq`); reads the file at `path` inside
-    /// `target`.
+    /// `target`, answered on the request id with a bare `{target, path, content, size,
+    /// truncated}` result.
     pub const REQUEST_FILE_READ: &str = "RequestFileRead";
-    /// `Sync.FileRead` - server -> client reply to `RequestFileRead`; `content`, `size` and a
-    /// `truncated` flag for the requested `target` and `path`.
+    /// `Sync.FileRead` - server -> client payload shape for `RequestFileRead`: `content`, `size`
+    /// and a `truncated` flag for the requested `target` and `path`. The live reply is a bare
+    /// result on the request id, not this frame.
     pub const FILE_READ: &str = "FileRead";
 
     /// The 4 `file` names as one slice, in declaration order.
