@@ -39,6 +39,10 @@ npm = "0.2.0"
 # for an exhaustive downstream match). The whole workspace line moves
 # 0.11 → 0.12 (the 0.x minor is the semver breaking axis).
 cargo = "0.12.0"
+# 0.12.1 (= the kind-unification patch) rides the same cargo baseline: no
+# API change, so the workspace line stays 0.12.0 while `packages/plana`
+# moves on its own exempt line. Its `kind()` return values change for 14
+# Sync methods, which the manifest derived downstream follows.
 
 [exempt.cargo]
 "packages/config" = "independently published line: 0.9.2 first carried the `deployment` module (ledger L14369); 0.9.3 adds the two geo keys (`plana.geoip_self_enabled` / `plana.ip2region_db_path`) that `plana 0.11`'s /geo/self reads, which 0.9.2's KEYS table lacks"
