@@ -1238,7 +1238,9 @@ mod tests {
                     !message.chars().any(char::is_control),
                     "control characters must not reach logs: {message:?}"
                 );
-                assert!(message.chars().count() <= MAX_PEER_MESSAGE_LEN);
+                // Exact length: the filtered message fills the cap, so a
+                // shorter take (or a filter-after-take order swap) fails.
+                assert_eq!(message.chars().count(), 128);
                 assert!(message.starts_with("bad[31m"), "{message:?}");
             }
             other => panic!("expected PeerError, got {other:?}"),
