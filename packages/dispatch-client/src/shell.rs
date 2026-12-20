@@ -13,15 +13,19 @@
 //! Missing or malformed, any one of them is a startup refusal, and
 //! [`ShellError`] names which. The one entry the services call is
 //! [`Shell::bind`]; [`Shell::bind_with`] is the same handshake against an
-//! injected transport (hermetic tests, alternate deployments).
+//! injected transport (hermetic tests, alternate deployments). The UUID and
+//! the endpoint are trimmed (surrounding whitespace is not part of them); a
+//! credential padded with whitespace is refused by name rather than silently
+//! changed, because the shell's side reads the same bytes and a one-sided
+//! trim would surface as a misleading proof failure on every node.
 //!
 //! # The handshake is two-way and never sends the token
 //!
 //! A socket path proves nothing: any process on the host can bind one. So the
 //! client does not present the token — it presents a *proof* over a fresh
 //! nonce, and the shell answers with a proof over that nonce plus one of its
-//! own. A peer that squats on the path learns nothing it could replay, and a
-//! peer that merely holds the token's *shape* cannot answer:
+//! own. A peer that merely squats on the path learns nothing it could replay,
+//! and a peer that holds the token's *shape* cannot answer:
 //!
 //! ```text
 //! client → shell   System.Info { auth_nonce: Nc,
@@ -30,10 +34,23 @@
 //!                    proof: HMAC(token, "evernight-shell-v1|server|" ‖ uuid ‖ Nc ‖ Ns) }
 //! ```
 //!
-//! The client then checks, in this order: the echoed nonce (freshness), the
-//! UUID against `EVERNIGHT_UUID` (identity), and the proof (the peer holds the
-//! token). The proof functions live in [`proof`] so the shell's server side
-//! computes them from this same code, never a hand-copied twin.
+//! The client then checks, in this order: the response id, the echoed nonce
+//! (freshness), the UUID against `EVERNIGHT_UUID` (identity), and the proof
+//! (the peer holds the token). The proof functions live in [`proof`] so the
+//! shell's server side computes them from this same code, never a
+//! hand-copied twin.
+//!
+//! # What the handshake does not prevent
+//!
+//! A peer that **relays** the handshake to the real shell and returns the
+//! genuine answer passes: the answer is real. The next call a service makes on
+//! the bound transport (`Command.Exec`) carries the credential in the
+//! envelope's `auth` field, so a relaying squatter sees it one message later.
+//! The scheme raises the bar from "bind the path" to "be in the path during
+//! the handshake", and it rests on the socket directory being owned by the
+//! shell's user (the deployment contract for W0b). Closing the residual fully
+//! needs a peer-credential check on the socket or a session key derived from
+//! the handshake; both are follow-ups, not claims of this module.
 
 use std::fmt;
 use std::sync::Arc;
@@ -55,10 +72,19 @@ pub const BIND_TIMEOUT: Duration = Duration::from_secs(10);
 /// Fresh random bytes per nonce (256 bits), rendered as 64 hex characters.
 const NONCE_BYTES: usize = 32;
 
+/// Nonces are exactly this many lowercase hex characters on the wire.
+const NONCE_HEX_LEN: usize = NONCE_BYTES * 2;
+
 /// Longest socket address accepted from the environment. Linux limits a
 /// Unix socket path to 108 bytes; a Windows pipe name may be longer, so the
 /// cap only stops absurd input — it is not the kernel's limit.
 const MAX_SOCK_LEN: usize = 256;
+
+/// Longest `name` / `version` string accepted from the peer.
+const MAX_PEER_TEXT_LEN: usize = 128;
+
+/// Longest peer error message kept in a [`ShellError::PeerError`].
+const MAX_PEER_MESSAGE_LEN: usize = 128;
 
 /// Proof primitives shared by both ends of the handshake.
 pub mod proof {
@@ -93,7 +119,10 @@ pub mod proof {
     }
 
     /// The shell's proof: binds the key to its UUID, the client's nonce and
-    /// its own, so the answer is fresh and names the identity it claims.
+    /// its own, so the answer is fresh and names the identity it claims. The
+    /// UUID is signed in its canonical form (lowercase, hyphenated) and the
+    /// nonces are 64 hex characters, so the `|` delimiter cannot be shifted
+    /// across a field boundary.
     pub fn server_proof(token: &str, uuid: &str, client_nonce: &str, server_nonce: &str) -> String {
         hex::encode(
             mac(token, &["server", uuid, client_nonce, server_nonce])
@@ -143,12 +172,24 @@ pub fn new_nonce() -> String {
     hex::encode(bytes)
 }
 
-/// A credential whose `Debug` is redacted. It lives in memory only.
-#[derive(Clone, PartialEq, Eq)]
+/// Whether a wire nonce has the shape this protocol produces.
+fn is_nonce(raw: &str) -> bool {
+    raw.len() == NONCE_HEX_LEN
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+/// A credential whose `Debug` is redacted. It lives in memory only and is
+/// never compared: a non-constant-time `==` on a credential is a footgun
+/// nobody needs.
+#[derive(Clone)]
 pub struct Secret(String);
 
 impl Secret {
-    fn expose(&self) -> &str {
+    /// The credential, to attach to a request. Callers must not persist or
+    /// log what this returns.
+    pub fn expose(&self) -> &str {
         &self.0
     }
 }
@@ -159,7 +200,9 @@ impl fmt::Debug for Secret {
     }
 }
 
-/// Every way the bind refuses, each naming its cause.
+/// Every way the bind refuses, each naming its cause. No variant carries a
+/// value read from the environment: a variable mix-up (`EVERNIGHT_UUID` set
+/// to the credential) must not land in a log line.
 #[derive(Debug, thiserror::Error)]
 pub enum ShellError {
     /// `EVERNIGHT_UUID` is unset or blank.
@@ -171,12 +214,20 @@ pub enum ShellError {
     /// `EVERNIGHT_TOKEN` is unset or blank.
     #[error("EVERNIGHT_TOKEN is not set: the outer evernight shell must inject the handshake credential")]
     MissingToken,
+    /// A variable is present but not UTF-8.
+    #[error("{variable} is set but is not valid UTF-8")]
+    NotUnicode { variable: &'static str },
     /// `EVERNIGHT_UUID` is not a UUID.
-    #[error("EVERNIGHT_UUID is not a UUID: {0:?}")]
-    MalformedUuid(String),
+    #[error("EVERNIGHT_UUID is not a UUID (expected the canonical 8-4-4-4-12 form)")]
+    MalformedUuid,
     /// `EVERNIGHT_SOCK` is not a usable local socket address.
-    #[error("EVERNIGHT_SOCK is not a usable local socket address: {0:?}")]
-    MalformedSock(String),
+    #[error("EVERNIGHT_SOCK is not a usable local socket address (control characters, or longer than 256 bytes)")]
+    MalformedSock,
+    /// `EVERNIGHT_TOKEN` is padded with whitespace. Refused rather than
+    /// trimmed: the shell reads the same bytes, and a one-sided trim would
+    /// surface as a misleading proof failure on every node.
+    #[error("EVERNIGHT_TOKEN is padded with whitespace: the shell reads the same bytes, so the padding must be removed at the source")]
+    MalformedToken,
     /// The peer at the endpoint could not be reached or did not speak the
     /// one-line JSON-RPC protocol.
     #[error("cannot reach the outer evernight at {sock}: {source}")]
@@ -206,6 +257,16 @@ pub enum ShellError {
     /// The peer answered something that is not the handshake shape.
     #[error("the peer at {sock} answered a malformed handshake: {what}")]
     PeerMalformed { sock: String, what: &'static str },
+    /// The peer answered a JSON-RPC error that is not the auth refusal —
+    /// typically an old shell without the handshake (`-32601`). The code and
+    /// a bounded message travel with it so the operator can tell "old or
+    /// wrong shell" from "shell broken".
+    #[error("the outer evernight at {sock} answered error {code}: {message}")]
+    PeerError {
+        sock: String,
+        code: i64,
+        message: String,
+    },
 }
 
 /// The three environment values, strictly read.
@@ -221,30 +282,53 @@ impl ShellEnv {
     ///
     /// Checked in the contract's order — UUID, endpoint, credential — so a
     /// half-configured host names the first thing missing rather than an
-    /// arbitrary one.
+    /// arbitrary one. A variable that is present but not UTF-8 is named as
+    /// such instead of reading as "not set".
     pub fn from_env() -> Result<Self, ShellError> {
-        Self::from_lookup(|name| std::env::var(name).ok())
+        fn read(variable: &'static str) -> Result<Option<String>, ShellError> {
+            match std::env::var_os(variable) {
+                None => Ok(None),
+                Some(raw) => raw
+                    .into_string()
+                    .map(Some)
+                    .map_err(|_| ShellError::NotUnicode { variable }),
+            }
+        }
+        Self::from_values(
+            read(ENV_UUID_VAR)?,
+            read(ENV_SOCK_VAR)?,
+            read(ENV_TOKEN_VAR)?,
+        )
     }
 
-    /// The same read against a lookup (tests, alternate environments).
-    pub fn from_lookup(mut lookup: impl FnMut(&str) -> Option<String>) -> Result<Self, ShellError> {
-        let uuid_raw = lookup(ENV_UUID_VAR)
+    /// The same strict read over three values (hermetic tests, alternate
+    /// environments). This is a seam for *reading*, not a licence to source
+    /// the UUID from a database or a config file: the contract forbids that,
+    /// and a service calls [`Self::from_env`].
+    pub fn from_values(
+        uuid: Option<String>,
+        sock: Option<String>,
+        token: Option<String>,
+    ) -> Result<Self, ShellError> {
+        let uuid = uuid
             .filter(|value| !value.trim().is_empty())
             .ok_or(ShellError::MissingUuid)?;
-        let uuid = Uuid::parse_str(uuid_raw.trim())
-            .map_err(|_| ShellError::MalformedUuid(truncate(&uuid_raw)))?;
+        let uuid = Uuid::parse_str(uuid.trim()).map_err(|_| ShellError::MalformedUuid)?;
 
-        let sock = lookup(ENV_SOCK_VAR)
+        let sock = sock
             .filter(|value| !value.trim().is_empty())
             .ok_or(ShellError::MissingSock)?;
         let sock = sock.trim().to_string();
         if sock.len() > MAX_SOCK_LEN || sock.chars().any(char::is_control) {
-            return Err(ShellError::MalformedSock(truncate(&sock)));
+            return Err(ShellError::MalformedSock);
         }
 
-        let token = lookup(ENV_TOKEN_VAR)
+        let token = token
             .filter(|value| !value.trim().is_empty())
             .ok_or(ShellError::MissingToken)?;
+        if token.trim().len() != token.len() {
+            return Err(ShellError::MalformedToken);
+        }
 
         Ok(Self {
             uuid,
@@ -254,14 +338,10 @@ impl ShellEnv {
     }
 }
 
-/// Keep an offending value short enough to put in an error message.
-fn truncate(value: &str) -> String {
-    value.chars().take(64).collect()
-}
-
 /// A verified bind to the outer shell. It exists only after the handshake
 /// succeeded, so holding one *is* the proof that the shell was reached and
-/// checked. The token is carried for later calls and never printed.
+/// checked. The token is carried so later calls on the bound transport can
+/// attach it; it is never printed.
 #[derive(Clone)]
 pub struct ShellHandle {
     uuid: Uuid,
@@ -286,6 +366,8 @@ impl fmt::Debug for ShellHandle {
 }
 
 /// Read-only shell status for a health or webui face. Never carries the token.
+/// A service that has not bound (the observe phase, or a refused start)
+/// reports no status rather than a falsified one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ShellStatus {
     /// The shell's instance UUID as env-injected.
@@ -324,6 +406,12 @@ impl ShellHandle {
     /// When the handshake verified.
     pub fn verified_at(&self) -> SystemTime {
         self.verified_at
+    }
+
+    /// The credential, to attach to a request on the bound transport. Its
+    /// `Debug` is redacted; [`Secret::expose`] is the only way to the bytes.
+    pub fn token(&self) -> &Secret {
+        &self.token
     }
 
     /// A transport bound to the verified endpoint. Every later call to the
@@ -377,9 +465,10 @@ impl Shell {
         deadline: Duration,
     ) -> Result<ShellHandle, ShellError> {
         let client_nonce = new_nonce();
+        let request_id = Id::new_uuid();
         let request = JsonRpcRequest {
             jsonrpc: "2.0".into(),
-            id: Some(Id::new_uuid()),
+            id: Some(request_id.clone()),
             method: METHOD_SYSTEM_INFO.into(),
             // The token itself never leaves this process.
             params: Some(serde_json::json!({
@@ -393,13 +482,15 @@ impl Shell {
             Ok(Err(source)) => return Err(ShellError::Connect { sock, source }),
             Err(_) => return Err(ShellError::Timeout { sock }),
         };
-        Self::verify(env, client_nonce, response)
+        Self::verify(env, request_id, client_nonce, response)
     }
 
     /// The checking half of the handshake, split out so every refusal is
-    /// testable without a transport: nonce echo, then identity, then proof.
+    /// testable without a transport: response id, nonce echo, identity,
+    /// proof.
     fn verify(
         env: ShellEnv,
+        request_id: Id,
         client_nonce: String,
         response: JsonRpcResponse,
     ) -> Result<ShellHandle, ShellError> {
@@ -408,19 +499,26 @@ impl Shell {
             return Err(if error.code == error_codes::AUTH_ERROR {
                 ShellError::Unauthorized { sock }
             } else {
-                ShellError::PeerMalformed {
+                let message: String = error.message.chars().take(MAX_PEER_MESSAGE_LEN).collect();
+                ShellError::PeerError {
                     sock,
-                    what: "System.Info answered an error",
+                    code: error.code,
+                    message,
                 }
             });
         }
-        let fields = response
-            .result
-            .and_then(|result| result.as_object().cloned())
-            .ok_or(ShellError::PeerMalformed {
-                sock: sock.clone(),
+        if response.id != request_id {
+            return Err(ShellError::PeerMalformed {
+                sock,
+                what: "response id does not echo the request id",
+            });
+        }
+        let Some(Value::Object(fields)) = &response.result else {
+            return Err(ShellError::PeerMalformed {
+                sock,
                 what: "result is not an object",
-            })?;
+            });
+        };
         let text = |key: &str| fields.get(key).and_then(Value::as_str).map(str::to_owned);
 
         // Freshness: the answer must be about this challenge.
@@ -449,11 +547,18 @@ impl Shell {
             });
         }
 
-        // Possession: the peer holds the token.
+        // Possession: the peer holds the token. The nonce shape is checked
+        // first so the delimiter inside the proof cannot be shifted.
         let server_nonce = text("server_nonce").ok_or(ShellError::PeerMalformed {
             sock: sock.clone(),
             what: "no server_nonce",
         })?;
+        if !is_nonce(&server_nonce) {
+            return Err(ShellError::PeerMalformed {
+                sock,
+                what: "server_nonce is not 64 hex characters",
+            });
+        }
         let presented = text("proof").ok_or(ShellError::PeerMalformed {
             sock: sock.clone(),
             what: "no proof",
@@ -468,11 +573,25 @@ impl Shell {
             return Err(ShellError::ProofMismatch { sock });
         }
 
+        // Descriptive text is kept, bounded, only after the peer proved itself.
+        let peer_name = text("name");
+        let peer_version = text("version");
+        if [&peer_name, &peer_version]
+            .into_iter()
+            .flatten()
+            .any(|value| value.chars().count() > MAX_PEER_TEXT_LEN)
+        {
+            return Err(ShellError::PeerMalformed {
+                sock,
+                what: "name or version is oversized",
+            });
+        }
+
         Ok(ShellHandle {
             uuid: env.uuid,
             sock: env.sock,
-            peer_name: text("name"),
-            peer_version: text("version"),
+            peer_name,
+            peer_version,
             verified_at: SystemTime::now(),
             token: env.token,
         })
@@ -482,37 +601,30 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
     use std::future::Future;
     use std::pin::Pin;
 
     const UUID: &str = "6f1c2a3e-9b4d-4c5e-8a7f-0123456789ab";
     const TOKEN: &str = "<your-evernight-token>";
 
-    fn lookup(
+    fn from(
         uuid: Option<&str>,
         sock: Option<&str>,
         token: Option<&str>,
-    ) -> impl FnMut(&str) -> Option<String> {
-        let mut values = HashMap::new();
-        if let Some(uuid) = uuid {
-            values.insert(ENV_UUID_VAR.to_string(), uuid.to_string());
-        }
-        if let Some(sock) = sock {
-            values.insert(ENV_SOCK_VAR.to_string(), sock.to_string());
-        }
-        if let Some(token) = token {
-            values.insert(ENV_TOKEN_VAR.to_string(), token.to_string());
-        }
-        move |name| values.get(name).cloned()
+    ) -> Result<ShellEnv, ShellError> {
+        ShellEnv::from_values(
+            uuid.map(str::to_owned),
+            sock.map(str::to_owned),
+            token.map(str::to_owned),
+        )
     }
 
     fn env() -> ShellEnv {
-        ShellEnv::from_lookup(lookup(
+        from(
             Some(UUID),
             Some("/run/celestia/evernight-e.sock"),
             Some(TOKEN),
-        ))
+        )
         .expect("the three values parse")
     }
 
@@ -547,6 +659,15 @@ mod tests {
             + 'static,
     ) -> Arc<dyn Transport> {
         fake(move |request| Box::pin(std::future::ready(reply(request))))
+    }
+
+    fn silent() -> Arc<dyn Transport> {
+        fake(|_| {
+            Box::pin(async {
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+                unreachable!("the deadline fires first")
+            })
+        })
     }
 
     async fn bind_against(transport: Arc<dyn Transport>) -> Result<ShellHandle, ShellError> {
@@ -598,12 +719,12 @@ mod tests {
 
     #[test]
     fn values_are_trimmed_and_the_uuid_is_normalised() {
-        let env = ShellEnv::from_lookup(lookup(
+        let env = from(
             Some("  \n6F1C2A3E-9B4D-4C5E-8A7F-0123456789AB "),
             Some(" /run/x.sock "),
             Some(TOKEN),
-        ))
-        .expect("whitespace around values is not part of them");
+        )
+        .expect("whitespace around the uuid and endpoint is not part of them");
         assert_eq!(env.uuid.to_string(), UUID);
         assert_eq!(env.sock, "/run/x.sock");
     }
@@ -613,15 +734,15 @@ mod tests {
     #[test]
     fn missing_values_are_named_in_contract_order() {
         assert!(matches!(
-            ShellEnv::from_lookup(lookup(None, None, None)),
+            from(None, None, None),
             Err(ShellError::MissingUuid)
         ));
         assert!(matches!(
-            ShellEnv::from_lookup(lookup(Some(UUID), None, None)),
+            from(Some(UUID), None, None),
             Err(ShellError::MissingSock)
         ));
         assert!(matches!(
-            ShellEnv::from_lookup(lookup(Some(UUID), Some("/run/x.sock"), None)),
+            from(Some(UUID), Some("/run/x.sock"), None),
             Err(ShellError::MissingToken)
         ));
     }
@@ -629,44 +750,122 @@ mod tests {
     #[test]
     fn blank_values_count_as_missing() {
         assert!(matches!(
-            ShellEnv::from_lookup(lookup(Some("   "), Some("/run/x.sock"), Some(TOKEN))),
+            from(Some("   "), Some("/run/x.sock"), Some(TOKEN)),
             Err(ShellError::MissingUuid)
         ));
         assert!(matches!(
-            ShellEnv::from_lookup(lookup(Some(UUID), Some("\t"), Some(TOKEN))),
+            from(Some(UUID), Some("\t"), Some(TOKEN)),
             Err(ShellError::MissingSock)
         ));
         assert!(matches!(
-            ShellEnv::from_lookup(lookup(Some(UUID), Some("/run/x.sock"), Some(" "))),
+            from(Some(UUID), Some("/run/x.sock"), Some(" ")),
             Err(ShellError::MissingToken)
         ));
     }
 
     #[test]
-    fn a_non_uuid_is_refused_by_name() {
-        assert!(matches!(
-            ShellEnv::from_lookup(lookup(Some("celestia-042"), Some("/run/x.sock"), Some(TOKEN))),
-            Err(ShellError::MalformedUuid(value)) if value == "celestia-042"
-        ));
+    fn a_non_uuid_is_refused_without_echoing_the_value() {
+        let err = from(Some("celestia-042"), Some("/run/x.sock"), Some(TOKEN))
+            .expect_err("a slug is not a UUID");
+        assert!(matches!(err, ShellError::MalformedUuid));
+        // A variable mix-up must not land in a log line.
+        assert!(!err.to_string().contains("celestia-042"), "{err}");
     }
 
     #[test]
-    fn an_unusable_endpoint_is_refused() {
-        assert!(matches!(
-            ShellEnv::from_lookup(lookup(Some(UUID), Some("/run/x\0.sock"), Some(TOKEN))),
-            Err(ShellError::MalformedSock(_))
-        ));
+    fn an_unusable_endpoint_is_refused_without_echoing_it() {
+        let err = from(Some(UUID), Some("/run/x\0.sock"), Some(TOKEN)).expect_err("NUL");
+        assert!(matches!(err, ShellError::MalformedSock));
+        assert!(!err.to_string().contains("x.sock"), "{err}");
         let long = format!("/run/{}.sock", "a".repeat(MAX_SOCK_LEN));
         assert!(matches!(
-            ShellEnv::from_lookup(lookup(Some(UUID), Some(&long), Some(TOKEN))),
-            Err(ShellError::MalformedSock(_))
+            from(Some(UUID), Some(&long), Some(TOKEN)),
+            Err(ShellError::MalformedSock)
         ));
+    }
+
+    /// The credential is used byte-for-byte; padding is a misconfiguration
+    /// at the source, refused by name on both ends rather than trimmed on one.
+    #[test]
+    fn a_padded_token_is_refused_by_name() {
+        for padded in [" xyz-secret", "xyz-secret ", "\nxyz-secret\n"] {
+            let err = from(Some(UUID), Some("/run/x.sock"), Some(padded)).expect_err("padded");
+            assert!(matches!(err, ShellError::MalformedToken), "{err}");
+            assert!(!err.to_string().contains("xyz-secret"), "{err}");
+        }
+        // Interior whitespace is the credential's business.
+        from(Some(UUID), Some("/run/x.sock"), Some("in ner")).expect("interior space is kept");
+    }
+
+    /// The real entry: the process environment, through var_os.
+    #[test]
+    fn from_env_reads_the_process_environment() {
+        let _guard = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            std::env::set_var(ENV_UUID_VAR, UUID);
+            std::env::set_var(ENV_SOCK_VAR, "/run/from-env.sock");
+            std::env::set_var(ENV_TOKEN_VAR, TOKEN);
+        }
+        let env = ShellEnv::from_env().expect("binds from the process environment");
+        assert_eq!(env.uuid.to_string(), UUID);
+        assert_eq!(env.sock, "/run/from-env.sock");
+        assert_eq!(env.token.expose(), TOKEN);
+
+        unsafe {
+            std::env::remove_var(ENV_SOCK_VAR);
+        }
+        assert!(matches!(ShellEnv::from_env(), Err(ShellError::MissingSock)));
+        unsafe {
+            std::env::remove_var(ENV_UUID_VAR);
+            std::env::remove_var(ENV_TOKEN_VAR);
+        }
+    }
+
+    /// A variable that is present but not UTF-8 is named as such instead of
+    /// reading as "not set".
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_value_is_named_not_missing() {
+        use std::os::unix::ffi::OsStringExt as _;
+        let _guard = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            std::env::set_var(ENV_UUID_VAR, UUID);
+            std::env::set_var(ENV_SOCK_VAR, "/run/x.sock");
+            std::env::set_var(
+                ENV_TOKEN_VAR,
+                std::ffi::OsString::from_vec(vec![0xff, 0xfe]),
+            );
+        }
+        assert!(matches!(
+            ShellEnv::from_env(),
+            Err(ShellError::NotUnicode {
+                variable: ENV_TOKEN_VAR
+            })
+        ));
+        unsafe {
+            std::env::remove_var(ENV_UUID_VAR);
+            std::env::remove_var(ENV_SOCK_VAR);
+            std::env::remove_var(ENV_TOKEN_VAR);
+        }
     }
 
     // ── proofs ──────────────────────────────────────────────────────────
 
-    /// Fixed vectors: the proof is a deterministic function of its inputs, so
-    /// both ends agree byte for byte and a change to any input moves it.
+    /// Fixed vectors. These literals pin the wire format: change the context
+    /// string, a role tag or the field order and this goes red — the only
+    /// detector the shell's server side has before it exists.
+    #[test]
+    fn proofs_are_pinned_to_literal_vectors() {
+        assert_eq!(
+            proof::client_proof(TOKEN, "aa"),
+            "659d90cf00151515caaff34c3fca26c6461086ff45ee7a546eb0441dec2f3307"
+        );
+        assert_eq!(
+            proof::server_proof(TOKEN, UUID, "aa", "bb"),
+            "417d53371ec11591b13662ade1d350e5ca59a6b1d1d76fe6e981bddb8d80a765"
+        );
+    }
+
     #[test]
     fn proofs_are_deterministic_and_bound_to_every_input() {
         let client = proof::client_proof(TOKEN, "aa");
@@ -684,6 +883,11 @@ mod tests {
         assert_ne!(
             proof::client_proof(TOKEN, "aa"),
             proof::server_proof(TOKEN, UUID, "aa", "aa")
+        );
+        // The UUID is signed in its canonical spelling.
+        assert_ne!(
+            proof::server_proof(TOKEN, &UUID.to_uppercase(), "aa", "bb"),
+            server
         );
     }
 
@@ -712,9 +916,8 @@ mod tests {
         let b = new_nonce();
         assert_eq!(a.len(), 64);
         assert_ne!(a, b);
-        assert!(a
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert!(is_nonce(&a));
+        assert!(!is_nonce("AA"));
     }
 
     // ── handshake ──────────────────────────────────────────────────────
@@ -728,6 +931,7 @@ mod tests {
         assert_eq!(handle.sock(), "/run/celestia/evernight-e.sock");
         assert_eq!(handle.peer_name(), Some("evernight"));
         assert_eq!(handle.peer_version(), Some("0.1.0"));
+        assert_eq!(handle.token().expose(), TOKEN, "later calls attach it");
 
         let status = serde_json::to_value(handle.status()).expect("status serialises");
         assert_eq!(status["uuid"], UUID);
@@ -797,6 +1001,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_response_under_another_id_is_malformed() {
+        let reply = shell_reply(TOKEN, UUID);
+        assert!(matches!(
+            bind_against(immediate(move |request| {
+                let mut response = reply(request)?;
+                response.id = Id::Null;
+                Ok(response)
+            }))
+            .await,
+            Err(ShellError::PeerMalformed { what, .. }) if what.contains("response id")
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_server_nonce_that_is_not_hex_is_malformed() {
+        let reply = shell_reply(TOKEN, UUID);
+        assert!(matches!(
+            bind_against(immediate(move |request| {
+                let mut response = reply(request)?;
+                response.result.as_mut().expect("result")["server_nonce"] =
+                    Value::String("x|y".into());
+                Ok(response)
+            }))
+            .await,
+            Err(ShellError::PeerMalformed { what, .. }) if what.contains("server_nonce")
+        ));
+    }
+
+    #[tokio::test]
+    async fn oversized_descriptive_text_is_refused() {
+        let reply = shell_reply(TOKEN, UUID);
+        assert!(matches!(
+            bind_against(immediate(move |request| {
+                let mut response = reply(request)?;
+                response.result.as_mut().expect("result")["name"] =
+                    Value::String("n".repeat(MAX_PEER_TEXT_LEN + 1));
+                Ok(response)
+            }))
+            .await,
+            Err(ShellError::PeerMalformed { what, .. }) if what.contains("oversized")
+        ));
+    }
+
+    #[tokio::test]
     async fn a_refused_credential_is_unauthorized() {
         assert!(matches!(
             bind_against(immediate(|request| {
@@ -813,14 +1061,14 @@ mod tests {
         ));
     }
 
-    /// An old shell answers the legacy `System.Info` shape: no nonce echo, no
+    /// An old shell answers the legacy System.Info shape: no nonce echo, no
     /// identity, no proof. Each missing field is named.
     #[tokio::test]
     async fn an_old_shell_without_the_identity_fields_is_malformed() {
         // (what is missing, the fields that are present, whether the nonce is
         // echoed — the freshness check runs first, so only the "no nonce echo"
         // case may leave it out)
-        let cases: [(&'static str, Value, bool); 4] = [
+        let cases: [(&str, Value, bool); 4] = [
             ("no nonce echo", serde_json::json!({ "uuid": UUID }), false),
             ("no uuid", serde_json::json!({}), true),
             (
@@ -830,7 +1078,7 @@ mod tests {
             ),
             (
                 "no proof",
-                serde_json::json!({ "uuid": UUID, "server_nonce": "bb" }),
+                serde_json::json!({ "uuid": UUID, "server_nonce": "c".repeat(64) }),
                 true,
             ),
         ];
@@ -855,21 +1103,25 @@ mod tests {
         }
     }
 
+    /// A pre-handshake shell most likely answers -32601: the code travels, so
+    /// the operator can tell an old shell from a broken one.
     #[tokio::test]
-    async fn an_error_answer_that_is_not_auth_is_malformed() {
-        assert!(matches!(
-            bind_against(immediate(|request| {
-                Ok(JsonRpcResponse::error(
-                    request.id.clone().unwrap_or_default(),
-                    plana::jsonrpc::JsonRpcError::new(
-                        error_codes::METHOD_NOT_FOUND,
-                        "no such method",
-                    ),
-                ))
-            }))
-            .await,
-            Err(ShellError::PeerMalformed { .. })
-        ));
+    async fn another_error_code_is_a_peer_error_that_carries_the_code() {
+        let error = bind_against(immediate(|request| {
+            Ok(JsonRpcResponse::error(
+                request.id.clone().unwrap_or_default(),
+                plana::jsonrpc::JsonRpcError::new(error_codes::METHOD_NOT_FOUND, "x".repeat(1000)),
+            ))
+        }))
+        .await
+        .expect_err("refuses");
+        match error {
+            ShellError::PeerError { code, message, .. } => {
+                assert_eq!(code, error_codes::METHOD_NOT_FOUND);
+                assert_eq!(message.chars().count(), MAX_PEER_MESSAGE_LEN);
+            }
+            other => panic!("expected PeerError, got {other:?}"),
+        }
     }
 
     #[tokio::test]
@@ -887,19 +1139,28 @@ mod tests {
 
     #[tokio::test]
     async fn a_silent_peer_times_out() {
-        let error = Shell::bind_with_deadline(
-            env(),
-            fake(|_| {
-                Box::pin(async {
-                    tokio::time::sleep(Duration::from_secs(3600)).await;
-                    unreachable!("the deadline fires first")
-                })
-            }),
-            Duration::from_millis(50),
-        )
-        .await
-        .expect_err("refuses");
+        let error = Shell::bind_with_deadline(env(), silent(), Duration::from_millis(50))
+            .await
+            .expect_err("refuses");
         assert!(matches!(error, ShellError::Timeout { .. }), "{error:?}");
+    }
+
+    /// The default path a service takes (bind → bind_with) refuses a silent
+    /// peer after exactly BIND_TIMEOUT of virtual time — a regression that
+    /// inflates or drops the default budget shows up as the clock advancing
+    /// past it.
+    #[tokio::test(start_paused = true)]
+    async fn the_default_deadline_is_bounded() {
+        let started = tokio::time::Instant::now();
+        let error = Shell::bind_with(env(), silent())
+            .await
+            .expect_err("a silent peer is refused on the default path");
+        assert!(matches!(error, ShellError::Timeout { .. }), "{error:?}");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= BIND_TIMEOUT && elapsed < BIND_TIMEOUT + Duration::from_secs(1),
+            "the default deadline must be {BIND_TIMEOUT:?}, waited {elapsed:?}"
+        );
     }
 
     // ── the real transport ─────────────────────────────────────────────
@@ -946,12 +1207,7 @@ mod tests {
             write.write_all(framed.as_bytes()).await.expect("write");
         });
 
-        let env = ShellEnv::from_lookup(lookup(
-            Some(UUID),
-            Some(&path.to_string_lossy()),
-            Some(TOKEN),
-        ))
-        .expect("env");
+        let env = from(Some(UUID), Some(&path.to_string_lossy()), Some(TOKEN)).expect("env");
         let handle = Shell::bind_with(
             env,
             Arc::new(IpcSocketTransport::new(path.to_string_lossy().to_string())),

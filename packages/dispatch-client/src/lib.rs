@@ -37,6 +37,11 @@
 //! (`EVERNIGHT_TOKEN`), lives in memory only, and appears in repo text only
 //! as the placeholder `<your-evernight-token>`.
 
+/// Serialises the tests that read or write the process environment (the
+/// shell reads `EVERNIGHT_*`; auth's token test writes `EVERNIGHT_TOKEN`).
+#[cfg(test)]
+pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub mod auth;
 pub mod classify;
 pub mod client;

@@ -94,6 +94,9 @@ mod tests {
     fn token_from_env_reads_and_filters_empty() {
         // Use a variable name we fully control: ENV_TOKEN_VAR is a compile-time
         // constant, so mutate the real one and restore it afterwards.
+        let _guard = crate::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         unsafe {
             std::env::set_var(ENV_TOKEN_VAR, "<your-evernight-token>");
         }

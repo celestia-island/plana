@@ -9,7 +9,7 @@ edition = "2021"
 rust-version.workspace = true
 authors.workspace = true
 license-file = "LICENSE"
-description = "Broker dispatch client for the terminal command routing contract: request envelope, idempotency window, Unix-socket transport, error classification and target-scope guarding."
+description = "Broker dispatch client for the terminal command routing contract plus the outer-shell bind: request envelope, idempotency window, cross-platform local-socket transport (Unix domain socket / Windows named pipe), two-way handshake, error classification and target-scope guarding."
 repository = "https://github.com/celestia-island/plana"
 keywords = ["evernight", "json-rpc", "terminal", "ipc"]
 categories = ["api-bindings", "network-programming"]
@@ -44,6 +44,9 @@ uuid = { workspace = true }
 
 interprocess = { workspace = true }
 tempfile = { workspace = true }
+# `start_paused`: the default-deadline test asserts the virtual clock advanced
+# by BIND_TIMEOUT and nothing else — the only way to pin that constant's wiring.
+tokio = { workspace = true, features = ["test-util"] }
 
 [package.metadata.docs.rs]
 all-features = true
