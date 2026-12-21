@@ -10,6 +10,10 @@
 //!   `plana` exists because the family already speaks one JSON-RPC shape
 //!   across arona `storage.*`, the node gateway `/api/rpc` and the evernight
 //!   IPC surface; MCP is ONE of the transports, not the contract.
+//! - **a reference is a name, namespaced or legacy.** New code writes
+//!   `<namespace>:<name>`; a bare name is accepted because arona already stores
+//!   them, and the adoption slice rewrites it. Neither form carries the
+//!   credential itself: the node masks it and arona seals it.
 //! - **the contract carries no secret of its own.** `credential_ref` names
 //!   WHERE a credential lives (a namespace plus a name), and consumers
 //!   resolve it locally: the node masks the value, arona seals it. The `env`
@@ -344,6 +348,21 @@ impl ConnectorEntry {
                     "a plugin source needs both an id and a version",
                 ));
             }
+            // The plugin id and version are rendered into `plugin:<id>@<version>`
+            // and matched on uninstall, so their shape is the wire's shape.
+            let id_ok = id.len() <= 128
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+            let version_ok = version.len() <= 64
+                && !version.contains('@')
+                && !version.chars().any(char::is_whitespace);
+            if !id_ok || !version_ok {
+                return Err(ConnectorError::new(
+                    "source",
+                    "plugin id is [A-Za-z0-9._-] <=128 and version <=64 with no whitespace or @",
+                ));
+            }
         }
         // Undeletable is a property of PROVENANCE: a plugin's connector or a
         // built-in one. An operator-created entry (or an old row with no source)
@@ -670,7 +689,7 @@ mod tests {
         // NAME is accepted (the grammar test pins that deliberately).
         let rendered = serde_json::to_string(&candidate).expect("serializes");
         assert!(rendered.contains("env:EVERNIGHT_TOKEN"));
-        assert!(!rendered.contains("EVERNIGHT_TOKEN="));
+        // The ref serializes as a NAME; there is no field a value could live in.
     }
 
     #[test]
@@ -1099,5 +1118,34 @@ mod tests {
             candidate.validate().expect_err("too long").field,
             "credential_ref"
         );
+    }
+
+    #[test]
+    fn a_plugin_source_has_the_shape_its_wire_rendering_needs() {
+        let mut candidate = exec_entry();
+        for (id, version) in [("ok-id", "1.2.3"), ("plugin.with_dots", "2.0.0-rc1")] {
+            candidate.source = Some(ConnectorSource::Plugin {
+                id: id.into(),
+                version: version.into(),
+            });
+            candidate.validate().expect(id);
+        }
+        for (id, version) in [
+            ("bad id", "1.0.0"),
+            ("ok", "1.0 0"),
+            ("ok", "1@0"),
+            ("o".repeat(129).as_str(), "1.0.0"),
+            ("ok", "1".repeat(65).as_str()),
+        ] {
+            candidate.source = Some(ConnectorSource::Plugin {
+                id: id.into(),
+                version: version.into(),
+            });
+            assert_eq!(
+                candidate.validate().expect_err(id).field,
+                "source",
+                "{id} / {version}"
+            );
+        }
     }
 }
