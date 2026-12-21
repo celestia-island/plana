@@ -250,6 +250,12 @@ impl ConnectorEntry {
                         "a stdio connector needs a command",
                     ));
                 }
+                if self.command[0].trim().is_empty() {
+                    return Err(ConnectorError::new(
+                        "command",
+                        "the first argv element is the program; it cannot be blank",
+                    ));
+                }
                 if self.endpoint.is_some() {
                     return Err(ConnectorError::new(
                         "endpoint",
@@ -358,9 +364,9 @@ impl ConnectorEntry {
 
     /// Convert the config file form scepter already reads.
     ///
-    /// `id` falls back to a slug of the name so a hand-written `mcp_servers`
-    /// file keeps working; `credential_ref` names the env var the config's
-    /// literal `api_key` came from, without carrying the value.
+    /// `id` falls back to a slug of the name so a hand-written entry keeps
+    /// working; a literal `api_key` becomes a `config:` reference naming the
+    /// server it came from — the value itself is never carried.
     #[must_use]
     pub fn from_mcp_server(server: &crate::external_mcp::McpServerConfig) -> Self {
         let transport = match server.transport {
@@ -422,7 +428,8 @@ fn check_endpoint(transport: ConnectorTransport, endpoint: &str) -> Result<(), S
     if rest.is_empty() {
         return Err(format!("endpoint {endpoint:?} has no host or path"));
     }
-    if rest.contains('@') {
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.contains('@') {
         return Err(format!(
             "endpoint {endpoint:?} carries userinfo; a credential belongs in credential_ref"
         ));
@@ -438,6 +445,9 @@ fn check_endpoint(transport: ConnectorTransport, endpoint: &str) -> Result<(), S
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
     if host.is_empty() {
         return Err(format!("endpoint {endpoint:?} has no host"));
+    }
+    if host.starts_with(':') {
+        return Err(format!("endpoint {endpoint:?} has no host before its port"));
     }
     // A host is a DNS name, an IPv4 literal, or a bracketed IPv6 literal.
     let host_ok = host
@@ -496,19 +506,25 @@ fn validate_tool_names(names: &[String], field: &'static str) -> Result<(), Conn
 /// the rule is positive instead.
 #[must_use]
 pub fn is_credential_ref(raw: &str) -> bool {
-    let Some((namespace, name)) = raw.split_once(':') else {
-        return false;
-    };
-    let namespace_ok = matches!(namespace, "env" | "config" | "sealed" | "file" | "vault");
-    let name_ok = (1..=128).contains(&name.len())
-        && name
-            .bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'/')
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'));
-    namespace_ok && name_ok
+    fn name_ok(name: &str) -> bool {
+        (1..=128).contains(&name.len())
+            && name.bytes().next().is_some_and(|b| {
+                b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'.' | b'-')
+            })
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'))
+    }
+    match raw.split_once(':') {
+        Some((namespace, name)) => {
+            matches!(namespace, "env" | "config" | "sealed" | "file" | "vault") && name_ok(name)
+        }
+        // A bare name is a LEGACY reference (arona rows carry names like
+        // `feishu-prod-token`); it is accepted so adoption cannot fail on
+        // existing data, and the adoption slice rewrites it into a namespaced
+        // one. A bare reference resolves only where the consumer has a rule.
+        None => name_ok(raw),
+    }
 }
 
 pub(crate) fn slugify(name: &str) -> String {
@@ -525,15 +541,17 @@ pub(crate) fn slugify(name: &str) -> String {
             pending_dash = true;
         }
     }
-    // The converter's id must pass `is_connector_id` by construction: an
-    // alphanumeric-free name keeps a literal fallback, a one-character slug
-    // is padded, so no config entry converts into an entry the validator
-    // would reject.
-    match slug.len() {
-        0 => "connector".to_string(),
-        1 => format!("{slug}-connector"),
-        _ => slug,
+    // Keep the result inside `is_connector_id`'s window: pad a too-short
+    // slug up to two characters, cut a too-long one at 64 (a trailing dash is
+    // legal, so no trimming is needed).
+    if slug.is_empty() {
+        return "connector".to_string();
     }
+    if slug.len() == 1 {
+        return format!("{slug}-connector");
+    }
+    slug.truncate(64);
+    slug
 }
 #[cfg(test)]
 mod tests {
@@ -558,6 +576,13 @@ mod tests {
             denylist: Vec::new(),
             tools: Vec::new(),
         }
+    }
+
+    /// A valid HTTP entry, so a test can vary one field at a time.
+    fn exec_entry() -> ConnectorEntry {
+        let mut candidate = entry(ConnectorTransport::Http);
+        candidate.endpoint = Some("https://mcp.example/rpc".into());
+        candidate
     }
 
     #[test]
@@ -640,14 +665,12 @@ mod tests {
         candidate.endpoint = Some("https://mcp.example/rpc".into());
         candidate.credential_ref = Some("env:EVERNIGHT_TOKEN".into());
         candidate.validate().expect("a reference is fine");
-        for secret in ["sk-live-abcdef", "Bearer abcdef", "x".repeat(97).as_str()] {
-            candidate.credential_ref = Some(secret.to_string());
-            assert_eq!(
-                candidate.validate().expect_err(secret).field,
-                "credential_ref",
-                "{secret}"
-            );
-        }
+        // The guarantee is STRUCTURAL, not lexical: the type has no field for
+        // the value, so a secret cannot be carried even though a secret-shaped
+        // NAME is accepted (the grammar test pins that deliberately).
+        let rendered = serde_json::to_string(&candidate).expect("serializes");
+        assert!(rendered.contains("env:EVERNIGHT_TOKEN"));
+        assert!(!rendered.contains("EVERNIGHT_TOKEN="));
     }
 
     #[test]
@@ -757,6 +780,9 @@ mod tests {
         assert_eq!(slugify("!!"), "connector");
         assert_eq!(slugify("A"), "a-connector");
         assert_eq!(slugify("文件"), "connector");
+        // A name longer than the id window is cut, not passed through.
+        assert_eq!(slugify(&"a".repeat(80)).len(), 64);
+        assert!(is_connector_id(&slugify(&"a".repeat(80))));
     }
 
     #[test]
@@ -785,7 +811,7 @@ mod tests {
     }
 
     #[test]
-    fn plana_reaches_a_unix_socket_evernach_the_mcp_transports_cannot() {
+    fn plana_reaches_a_unix_socket_where_the_mcp_transports_cannot() {
         let mut plana = entry(ConnectorTransport::Plana);
         plana.endpoint = Some("unix:///run/evernight/inst-1.sock".into());
         plana.validate().expect("the IPC surface is a unix socket");
@@ -808,14 +834,14 @@ mod tests {
             candidate.credential_ref = Some(good.to_string());
             candidate.validate().expect(good);
         }
-        for bad in [
-            "sk-live-abcdef0123456789",
-            "Bearer abcdef",
-            "EVERNIGHT_TOKEN",
-            "env:",
-            "env:has space",
-            "other:name",
-        ] {
+        // A bare name is a legacy reference, so a secret-shaped bare string
+        // is ACCEPTED here on purpose: this type cannot detect secrets, and
+        // pretending otherwise is what the earlier heuristic got wrong.
+        for legacy in ["EVERNIGHT_TOKEN", "feishu-prod-token"] {
+            candidate.credential_ref = Some(legacy.to_string());
+            candidate.validate().expect(legacy);
+        }
+        for bad in ["env:", "env:has space", "other:name"] {
             candidate.credential_ref = Some(bad.into());
             assert_eq!(
                 candidate.validate().expect_err(bad).field,
@@ -968,5 +994,110 @@ mod tests {
         assert_eq!(plana.validate().expect_err("relative").field, "endpoint");
         plana.endpoint = Some("unix:///run/evernight/inst-1.sock".into());
         plana.validate().expect("absolute");
+    }
+
+    #[test]
+    fn a_blank_program_is_refused() {
+        let mut candidate = entry(ConnectorTransport::Stdio);
+        candidate.command = vec!["   ".into()];
+        assert_eq!(
+            candidate.validate().expect_err("blank program").field,
+            "command"
+        );
+        candidate.command = vec!["npx".into()];
+        candidate.validate().expect("a real program passes");
+    }
+
+    #[test]
+    fn the_reference_grammar_takes_the_leading_names_arona_allows() {
+        let mut candidate = entry(ConnectorTransport::Http);
+        candidate.endpoint = Some("https://mcp.example/rpc".into());
+        for good in [
+            "env:_INTERNAL_TOKEN",
+            "file:/run/secrets/token",
+            "sealed:12",
+            "vault:.hidden/name",
+            "config:a".to_string().as_str(),
+        ] {
+            candidate.credential_ref = Some(good.to_string());
+            candidate.validate().expect(good);
+        }
+        // 129 bytes is past the window; 128 is exactly inside it.
+        let long = format!("env:{}", "a".repeat(129));
+        candidate.credential_ref = Some(long.clone());
+        assert_eq!(
+            candidate.validate().expect_err("too long").field,
+            "credential_ref"
+        );
+        let ok = format!("env:{}", "a".repeat(128));
+        candidate.credential_ref = Some(ok);
+        candidate.validate().expect("128 bytes total");
+    }
+
+    #[test]
+    fn the_env_and_denylist_caps_bite() {
+        let mut candidate = entry(ConnectorTransport::Stdio);
+        candidate.command = vec!["x".into()];
+        candidate.env = (0..65)
+            .map(|i| (format!("K{i}"), "v".to_string()))
+            .collect();
+        assert_eq!(candidate.validate().expect_err("too many env").field, "env");
+        candidate.env = BTreeMap::new();
+        candidate.env.insert("BIG".into(), "v".repeat(4097));
+        assert_eq!(
+            candidate.validate().expect_err("value too long").field,
+            "env"
+        );
+        candidate.env = BTreeMap::new();
+        candidate.denylist = (0..257).map(|i| format!("t{i}")).collect();
+        assert_eq!(
+            candidate.validate().expect_err("too many").field,
+            "denylist"
+        );
+    }
+
+    #[test]
+    fn an_endpoint_keeps_a_query_that_merely_contains_at() {
+        let mut candidate = entry(ConnectorTransport::Http);
+        candidate.endpoint = Some("https://host.example/rpc?u=a@b".into());
+        candidate
+            .validate()
+            .expect("an @ after the authority is not userinfo");
+        candidate.endpoint = Some("https://:8443/rpc".into());
+        assert_eq!(
+            candidate.validate().expect_err("hostless").field,
+            "endpoint"
+        );
+    }
+
+    #[test]
+    fn a_host_must_be_a_plausible_host_and_a_tool_name_has_a_byte_cap() {
+        let mut candidate = exec_entry();
+        candidate.endpoint = Some("https://ho_st.example/rpc".into());
+        assert_eq!(
+            candidate.validate().expect_err("underscore host").field,
+            "endpoint"
+        );
+        candidate.endpoint = Some("https://host.example/rpc".into());
+        candidate.validate().expect("a normal host");
+        candidate.tools = vec!["t".repeat(129)];
+        assert_eq!(candidate.validate().expect_err("long tool").field, "tools");
+        candidate.tools = vec!["t".repeat(128)];
+        candidate.validate().expect("128 bytes is the last allowed");
+    }
+
+    #[test]
+    fn a_legacy_bare_reference_validates_so_existing_rows_adopt() {
+        let mut candidate = exec_entry();
+        for legacy in ["feishu-prod-token", "EVERNIGHT_TOKEN", "/run/x"] {
+            candidate.credential_ref = Some(legacy.into());
+            candidate.validate().expect(legacy);
+        }
+        let weird = format!("Bearer {}", "a".repeat(120));
+        candidate.credential_ref = Some(weird);
+        assert_eq!(
+            candidate.validate().expect_err("too long").field,
+            "credential_ref"
+        );
     }
 }
