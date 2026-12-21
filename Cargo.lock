@@ -6613,7 +6613,7 @@ version = "0.13.0"
 
 [[package]]
 name = "plana-celestia-types"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "plana",
