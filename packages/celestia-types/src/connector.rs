@@ -10,21 +10,29 @@
 //!   `plana` exists because the family already speaks one JSON-RPC shape
 //!   across arona `storage.*`, the node gateway `/api/rpc` and the evernight
 //!   IPC surface; MCP is ONE of the transports, not the contract.
-//! - **no secret ever sits in this struct.** The contract carries a
-//!   `credential_ref` (how to find it), never the token: the node masks it
-//!   and arona seals it, and neither value belongs in a shared type.
-//! - **provenance is data**: `source` (`plugin:<id>:<version>`) and
+//! - **the contract carries no secret of its own.** `credential_ref` names
+//!   WHERE a credential lives (a namespace plus a name), and consumers
+//!   resolve it locally: the node masks the value, arona seals it. The `env`
+//!   VALUES may be sensitive too and every read face masks them; this type
+//!   only guarantees that no credential FIELD exists.
+//!
+//! Node-local facts stay local: the layer-2 agent binding, the credential
+//! store itself and the probe cache belong to the plane, not to this shape.
+//! - **provenance is data**: `source` (`plugin:<id>@<version>`) and
 //!   `embedded` (undeletable) are fields, not conventions in a comment.
 //!
 //! The TOML config file scepter reads (`external_mcp::McpServerConfig`) stays
 //! where it is; [`ConnectorEntry::from_mcp_server`] converts it, so that file
 //! keeps parsing exactly as before.
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 /// How the connector is reached.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "lowercase")]
+#[ts(export, export_to = "connector.ts")]
 pub enum ConnectorTransport {
     /// A child process speaking JSON-RPC over stdin/stdout.
     Stdio,
@@ -80,11 +88,15 @@ impl std::str::FromStr for ConnectorTransport {
 }
 
 /// Where a connector came from.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "lowercase")]
+#[ts(export, export_to = "connector.ts")]
 pub enum ConnectorSource {
     /// The operator created it.
     Operator,
+    /// The product ships it (arona storage, the archive receiver): no
+    /// plugin declares it, and it is undeletable like a plugin's.
+    Builtin,
     /// A plugin declared it (its manifest's connector entries).
     Plugin {
         /// The plugin id.
@@ -100,13 +112,15 @@ impl ConnectorSource {
     pub fn wire(&self) -> Option<String> {
         match self {
             Self::Operator => None,
+            Self::Builtin => Some("builtin".to_string()),
             Self::Plugin { id, version } => Some(format!("plugin:{id}@{version}")),
         }
     }
 }
 
 /// One connector, as both planes serve it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[ts(export, export_to = "connector.ts")]
 pub struct ConnectorEntry {
     /// Stable slug (`^[a-z0-9][a-z0-9-]{1,63}$`); the registry key.
     pub id: String,
@@ -147,6 +161,10 @@ pub struct ConnectorEntry {
     /// Whether the connector participates (disabled entries are kept but inert).
     #[serde(default = "default_enabled")]
     pub enabled: bool,
+    /// Tools this connector must never expose, whatever the server offers.
+    /// The consumer enforces it on every call.
+    #[serde(default)]
+    pub denylist: Vec<String>,
     /// The tool names the server offers, as verified by a probe.
     #[serde(default)]
     pub tools: Vec<String>,
@@ -246,18 +264,8 @@ impl ConnectorEntry {
                         format!("a {} connector needs an endpoint", self.transport.as_str()),
                     ));
                 };
-                let scheme_ok = endpoint.starts_with("http://")
-                    || endpoint.starts_with("https://")
-                    || (self.transport == ConnectorTransport::Plana
-                        && (endpoint.starts_with("ws://") || endpoint.starts_with("wss://")));
-                if !scheme_ok {
-                    return Err(ConnectorError::new(
-                        "endpoint",
-                        format!(
-                            "endpoint {:?} must be an http(s) URL (or ws(s) for plana)",
-                            endpoint
-                        ),
-                    ));
+                if let Err(reason) = check_endpoint(self.transport, endpoint) {
+                    return Err(ConnectorError::new("endpoint", reason));
                 }
                 if !self.command.is_empty() {
                     return Err(ConnectorError::new(
@@ -283,6 +291,20 @@ impl ConnectorEntry {
                 ));
             }
         }
+        if self.env.len() > 64 {
+            return Err(ConnectorError::new(
+                "env",
+                "a connector declares at most 64 env vars",
+            ));
+        }
+        for (key, value) in &self.env {
+            if key.len() > 128 || value.len() > 4096 {
+                return Err(ConnectorError::new(
+                    "env",
+                    format!("env {key:?} is too long (key <= 128, value <= 4096 bytes)"),
+                ));
+            }
+        }
         if self.capabilities.len() > 32 {
             return Err(ConnectorError::new(
                 "capabilities",
@@ -297,20 +319,15 @@ impl ConnectorEntry {
                 ));
             }
         }
-        if self.tools.len() > 256 {
-            return Err(ConnectorError::new(
-                "tools",
-                "a connector lists at most 256 tools",
-            ));
-        }
+        validate_tool_names(&self.tools, "tools")?;
+        validate_tool_names(&self.denylist, "denylist")?;
         if let Some(credential_ref) = &self.credential_ref {
-            let looks_like_a_secret = credential_ref.len() > 96
-                || credential_ref.starts_with("sk-")
-                || credential_ref.starts_with("Bearer ");
-            if looks_like_a_secret {
+            if !is_credential_ref(credential_ref) {
                 return Err(ConnectorError::new(
                     "credential_ref",
-                    "carry WHERE the credential lives, never the credential itself",
+                    format!(
+                        "credential_ref {credential_ref:?} must name where the credential lives, as <namespace>:<name> (env/config/sealed/file/vault)"
+                    ),
                 ));
             }
         }
@@ -322,10 +339,18 @@ impl ConnectorEntry {
                 ));
             }
         }
-        if self.embedded && self.source.is_none() {
+        // Undeletable is a property of PROVENANCE: a plugin's connector or a
+        // built-in one. An operator-created entry (or an old row with no source)
+        // must not claim it.
+        if self.embedded
+            && !matches!(
+                self.source,
+                Some(ConnectorSource::Plugin { .. } | ConnectorSource::Builtin)
+            )
+        {
             return Err(ConnectorError::new(
                 "embedded",
-                "only a plugin-supplied or built-in connector is embedded",
+                "only a plugin-supplied or built-in connector is undeletable",
             ));
         }
         Ok(())
@@ -360,20 +385,133 @@ impl ConnectorEntry {
             credential_ref: server
                 .api_key
                 .as_ref()
-                .map(|_| "config:api_key".to_string()),
+                .map(|_| format!("config:mcp_servers.{}.api_key", slugify(&server.name))),
             capabilities: Vec::new(),
             source: None,
             embedded: false,
             enabled: true,
+            denylist: server.denylist.clone(),
             tools: Vec::new(),
         }
     }
 }
 
-/// A slug from a display name (`My Files!` -> `my-files`), the fallback id for
-/// a hand-written config entry.
+/// The endpoint rules both planes need: a real scheme, a non-empty host/path,
+/// no whitespace, and **no userinfo** — a credential in the URL would bypass
+/// the sealed column and land in logs. `plana` may also dial a unix socket
+/// (evernight's IPC surface) or ws(s) (arona `/api/rpc`).
+fn check_endpoint(transport: ConnectorTransport, endpoint: &str) -> Result<(), String> {
+    if endpoint.chars().any(char::is_whitespace) {
+        return Err(format!("endpoint {endpoint:?} contains whitespace"));
+    }
+    let (scheme, rest) = endpoint
+        .split_once("://")
+        .ok_or_else(|| format!("endpoint {endpoint:?} has no scheme"))?;
+    let allowed: &[&str] = match transport {
+        ConnectorTransport::Plana => &["http", "https", "ws", "wss", "unix"],
+        ConnectorTransport::Http | ConnectorTransport::Sse => &["http", "https"],
+        ConnectorTransport::Stdio => &[],
+    };
+    if !allowed.contains(&scheme) {
+        return Err(format!(
+            "endpoint {endpoint:?} must use one of {} for a {} connector",
+            allowed.join(", "),
+            transport.as_str()
+        ));
+    }
+    if rest.is_empty() {
+        return Err(format!("endpoint {endpoint:?} has no host or path"));
+    }
+    if rest.contains('@') {
+        return Err(format!(
+            "endpoint {endpoint:?} carries userinfo; a credential belongs in credential_ref"
+        ));
+    }
+    if scheme == "unix" {
+        if !rest.starts_with('/') {
+            return Err(format!(
+                "endpoint {endpoint:?} must be an absolute socket path"
+            ));
+        }
+        return Ok(());
+    }
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if host.is_empty() {
+        return Err(format!("endpoint {endpoint:?} has no host"));
+    }
+    // A host is a DNS name, an IPv4 literal, or a bracketed IPv6 literal.
+    let host_ok = host
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'));
+    if !host_ok || host == "." {
+        return Err(format!(
+            "endpoint {endpoint:?} has an unusable host {host:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// Tool and deny-list names: non-empty, 1..=128 bytes, no `:` (evernight
+/// addresses a tool as `mcp:<entry>:<tool>:<agent>`, so a colon forges a
+/// capability segment) and unique within the list.
+fn validate_tool_names(names: &[String], field: &'static str) -> Result<(), ConnectorError> {
+    if names.len() > 256 {
+        return Err(ConnectorError::new(
+            field,
+            format!("a connector lists at most 256 {field}"),
+        ));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for name in names {
+        if name.is_empty() || name.len() > 128 {
+            return Err(ConnectorError::new(
+                field,
+                format!("{field} entry {name:?} must be 1..=128 bytes"),
+            ));
+        }
+        if name.contains(':') {
+            return Err(ConnectorError::new(
+                field,
+                format!("{field} entry {name:?} must not contain ':' (it would forge a capability segment)"),
+            ));
+        }
+        if !seen.insert(name.as_str()) {
+            return Err(ConnectorError::new(
+                field,
+                format!("{field} entry {name:?} is listed twice"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A credential REFERENCE: `namespace:name`, never the credential itself.
+///
+/// The namespaces are the places a consumer can resolve from (`env` var,
+/// the operator's config file (`config`), a sealed row, a file, an external
+/// vault); the name is up to 128 bytes of `[A-Za-z0-9._/-]` and may start
+/// with `/` for a path. Secret *detection* is deliberately out of scope: a
+/// shape guess rejects legal names (arona already allows 128 bytes of
+/// `[A-Za-z0-9._:/-]`) and still misses a secret with other characters, so
+/// the rule is positive instead.
 #[must_use]
-pub fn slugify(name: &str) -> String {
+pub fn is_credential_ref(raw: &str) -> bool {
+    let Some((namespace, name)) = raw.split_once(':') else {
+        return false;
+    };
+    let namespace_ok = matches!(namespace, "env" | "config" | "sealed" | "file" | "vault");
+    let name_ok = (1..=128).contains(&name.len())
+        && name
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'/')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'));
+    namespace_ok && name_ok
+}
+
+pub(crate) fn slugify(name: &str) -> String {
     let mut slug = String::new();
     let mut pending_dash = false;
     for ch in name.chars() {
@@ -387,7 +525,15 @@ pub fn slugify(name: &str) -> String {
             pending_dash = true;
         }
     }
-    slug
+    // The converter's id must pass `is_connector_id` by construction: an
+    // alphanumeric-free name keeps a literal fallback, a one-character slug
+    // is padded, so no config entry converts into an entry the validator
+    // would reject.
+    match slug.len() {
+        0 => "connector".to_string(),
+        1 => format!("{slug}-connector"),
+        _ => slug,
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -409,6 +555,7 @@ mod tests {
             source: None,
             embedded: false,
             enabled: true,
+            denylist: Vec::new(),
             tools: Vec::new(),
         }
     }
@@ -491,7 +638,7 @@ mod tests {
     fn the_contract_never_carries_a_secret() {
         let mut candidate = entry(ConnectorTransport::Http);
         candidate.endpoint = Some("https://mcp.example/rpc".into());
-        candidate.credential_ref = Some("EVERNIGHT_TOKEN".into());
+        candidate.credential_ref = Some("env:EVERNIGHT_TOKEN".into());
         candidate.validate().expect("a reference is fine");
         for secret in ["sk-live-abcdef", "Bearer abcdef", "x".repeat(97).as_str()] {
             candidate.credential_ref = Some(secret.to_string());
@@ -574,9 +721,12 @@ mod tests {
             .expect("a config entry converts to a valid one");
         assert_eq!(converted.id, "files-on-disk");
         assert_eq!(converted.command, vec!["npx", "-y", "mcp-files"]);
-        assert_eq!(converted.credential_ref.as_deref(), Some("config:api_key"));
+        assert_eq!(
+            converted.credential_ref.as_deref(),
+            Some("config:mcp_servers.files-on-disk.api_key")
+        );
         let rendered = serde_json::to_string(&converted).expect("serializes");
-        assert!(!rendered.contains("a-real-key"), "{rendered}");
+        assert!(!rendered.contains("a-real-secret"), "{rendered}");
     }
 
     #[test]
@@ -604,6 +754,219 @@ mod tests {
         assert_eq!(slugify("Files On Disk"), "files-on-disk");
         assert_eq!(slugify("Arona (search)!"), "arona-search");
         assert_eq!(slugify("already-slug"), "already-slug");
-        assert_eq!(slugify("!!"), "");
+        assert_eq!(slugify("!!"), "connector");
+        assert_eq!(slugify("A"), "a-connector");
+        assert_eq!(slugify("文件"), "connector");
+    }
+
+    #[test]
+    fn a_builtin_connector_can_be_embedded_without_a_plugin() {
+        let mut candidate = entry(ConnectorTransport::Http);
+        candidate.endpoint = Some("https://arona.example/rpc".into());
+        candidate.source = Some(ConnectorSource::Builtin);
+        candidate.embedded = true;
+        candidate
+            .validate()
+            .expect("a built-in connector is embedded");
+        assert_eq!(
+            candidate
+                .source
+                .as_ref()
+                .and_then(ConnectorSource::wire)
+                .as_deref(),
+            Some("builtin")
+        );
+        // An OPERATOR-created entry still may not claim to be undeletable.
+        candidate.source = Some(ConnectorSource::Operator);
+        assert_eq!(
+            candidate.validate().expect_err("operator").field,
+            "embedded"
+        );
+    }
+
+    #[test]
+    fn plana_reaches_a_unix_socket_evernach_the_mcp_transports_cannot() {
+        let mut plana = entry(ConnectorTransport::Plana);
+        plana.endpoint = Some("unix:///run/evernight/inst-1.sock".into());
+        plana.validate().expect("the IPC surface is a unix socket");
+        let mut http = entry(ConnectorTransport::Http);
+        http.endpoint = Some("unix:///run/x.sock".into());
+        assert_eq!(http.validate().expect_err("not http").field, "endpoint");
+    }
+
+    #[test]
+    fn a_credential_reference_names_a_namespace_and_a_name() {
+        let mut candidate = entry(ConnectorTransport::Http);
+        candidate.endpoint = Some("https://mcp.example/rpc".into());
+        for good in [
+            "env:EVERNIGHT_TOKEN",
+            "config:mcp_servers.files.api_key",
+            "sealed:12",
+            "file:/run/secrets/token",
+            "vault:kv/arona/token",
+        ] {
+            candidate.credential_ref = Some(good.to_string());
+            candidate.validate().expect(good);
+        }
+        for bad in [
+            "sk-live-abcdef0123456789",
+            "Bearer abcdef",
+            "EVERNIGHT_TOKEN",
+            "env:",
+            "env:has space",
+            "other:name",
+        ] {
+            candidate.credential_ref = Some(bad.into());
+            assert_eq!(
+                candidate.validate().expect_err(bad).field,
+                "credential_ref",
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn tool_names_reject_the_separator_that_would_forge_a_capability() {
+        let mut candidate = entry(ConnectorTransport::Stdio);
+        candidate.command = vec!["x".into()];
+        candidate.tools = vec!["export".into(), "search".into()];
+        candidate.validate().expect("plain names are fine");
+        candidate.tools = vec!["a:b".into()];
+        assert_eq!(candidate.validate().expect_err("colon").field, "tools");
+        candidate.tools = vec!["same".into(), "same".into()];
+        assert_eq!(candidate.validate().expect_err("dup").field, "tools");
+        candidate.tools = vec![String::new()];
+        assert_eq!(candidate.validate().expect_err("empty").field, "tools");
+        candidate.tools = Vec::new();
+        candidate.denylist = vec!["rm_rf".into()];
+        candidate.validate().expect("a denylist is honoured");
+        candidate.denylist = vec!["rm:rf".into()];
+        assert_eq!(candidate.validate().expect_err("colon").field, "denylist");
+    }
+
+    #[test]
+    fn the_converter_carries_the_deny_list_and_a_namespaced_reference() {
+        let server = crate::external_mcp::McpServerConfig {
+            name: "Files On Disk".into(),
+            transport: crate::external_mcp::TransportType::Stdio,
+            command: vec!["npx".into()],
+            args: vec![],
+            endpoint: None,
+            api_key: Some("a-real-secret".into()),
+            denylist: vec!["rm_rf".into()],
+            env: BTreeMap::new(),
+        };
+        let converted = ConnectorEntry::from_mcp_server(&server);
+        assert_eq!(converted.denylist, vec!["rm_rf".to_string()]);
+        assert_eq!(
+            converted.credential_ref.as_deref(),
+            Some("config:mcp_servers.files-on-disk.api_key")
+        );
+        converted.validate().expect("the converted entry validates");
+    }
+
+    #[test]
+    fn a_punctuation_only_name_still_converts_to_a_valid_id() {
+        for name in ["!!", "A", "文件"] {
+            let server = crate::external_mcp::McpServerConfig {
+                name: name.into(),
+                transport: crate::external_mcp::TransportType::Sse,
+                command: Vec::new(),
+                args: Vec::new(),
+                endpoint: Some("https://mcp.example/sse".into()),
+                api_key: None,
+                denylist: Vec::new(),
+                env: BTreeMap::new(),
+            };
+            let converted = ConnectorEntry::from_mcp_server(&server);
+            assert!(is_connector_id(&converted.id), "{name} -> {}", converted.id);
+            converted.validate().expect(name);
+        }
+    }
+
+    #[test]
+    fn an_unknown_json_field_is_tolerated_so_an_older_consumer_reads_a_newer_store() {
+        let legacy = r#"{"id":"files","name":"Files","transport":"stdio","command":["npx"],"future_field":42}"#;
+        let parsed: ConnectorEntry = serde_json::from_str(legacy).expect("forward compatible");
+        assert_eq!(parsed.id, "files");
+    }
+
+    #[test]
+    fn the_field_rules_that_have_no_other_way_to_bite() {
+        let mut candidate = entry(ConnectorTransport::Stdio);
+        candidate.command = vec!["x".into()];
+        candidate.name = "   ".into();
+        assert_eq!(candidate.validate().expect_err("blank name").field, "name");
+        candidate.name = "n".repeat(129);
+        assert_eq!(candidate.validate().expect_err("long name").field, "name");
+        candidate.name = "ok".into();
+        candidate.description = "d".repeat(1025);
+        assert_eq!(
+            candidate.validate().expect_err("long description").field,
+            "description"
+        );
+        candidate.description = String::new();
+        candidate.capabilities = vec![String::new()];
+        assert_eq!(
+            candidate.validate().expect_err("empty capability").field,
+            "capabilities"
+        );
+        candidate.capabilities = vec!["c".repeat(65)];
+        assert_eq!(
+            candidate.validate().expect_err("long capability").field,
+            "capabilities"
+        );
+        candidate.capabilities = Vec::new();
+        candidate.source = Some(ConnectorSource::Plugin {
+            id: String::new(),
+            version: "1.0.0".into(),
+        });
+        assert_eq!(
+            candidate.validate().expect_err("empty plugin id").field,
+            "source"
+        );
+        candidate.source = Some(ConnectorSource::Plugin {
+            id: "p".into(),
+            version: "  ".into(),
+        });
+        assert_eq!(
+            candidate.validate().expect_err("blank version").field,
+            "source"
+        );
+    }
+
+    #[test]
+    fn an_endpoint_must_be_dialable_and_carry_no_credential() {
+        for bad in [
+            "https://",
+            "http://",
+            "https://user:pass@mcp.example/rpc",
+            "http://mcp example/rpc",
+            "not a url",
+            "https://./x",
+        ] {
+            let mut candidate = entry(ConnectorTransport::Http);
+            candidate.endpoint = Some(bad.into());
+            assert_eq!(
+                candidate.validate().expect_err(bad).field,
+                "endpoint",
+                "{bad}"
+            );
+        }
+        let mut ok = entry(ConnectorTransport::Http);
+        ok.endpoint = Some("https://host.example.com:8443/rpc?x=1".into());
+        ok.validate().expect("a real endpoint");
+        let mut ipv6 = entry(ConnectorTransport::Http);
+        ipv6.endpoint = Some("http://[2001:db8::1]:8080/rpc".into());
+        ipv6.validate().expect("an IPv6 literal");
+    }
+
+    #[test]
+    fn a_unix_endpoint_must_be_absolute() {
+        let mut plana = entry(ConnectorTransport::Plana);
+        plana.endpoint = Some("unix://relative.sock".into());
+        assert_eq!(plana.validate().expect_err("relative").field, "endpoint");
+        plana.endpoint = Some("unix:///run/evernight/inst-1.sock".into());
+        plana.validate().expect("absolute");
     }
 }
