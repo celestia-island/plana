@@ -31,6 +31,7 @@
 // and a few single-file modules at the root (enums, engine, http, model,
 // external_mcp, malkuth, mdd). The glob re-exports at the bottom keep every
 // type reachable at the crate root (`plana_celestia_types::TypeName`).
+pub mod connector;
 pub mod engine;
 pub mod enums;
 pub mod error_paths;
@@ -755,6 +756,7 @@ pub use protocol::handshake::*;
 pub use protocol::jsonrpc;
 
 // enums/ — foundational shared enums (Agent, WorkStatus, etc.)
+pub use connector::*;
 pub use enums::*;
 
 // malkuth/ — supervision protocol types (restart authorization gate)
