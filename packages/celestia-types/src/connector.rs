@@ -148,14 +148,18 @@ pub struct ConnectorEntry {
     /// allowlisted baseline. Values may carry ${VAR} placeholders.
     #[serde(default)]
     pub env: std::collections::BTreeMap<String, String>,
-    /// WHERE the credential lives (an env var name, a sealed row id) — never
-    /// the credential itself: the node masks it and arona seals it.
+    /// WHERE the credential lives — `<namespace>:<name>` (env, config,
+    /// sealed, file, vault) or a bare legacy name — never the value:
+    /// the node masks it and arona seals it; each plane resolves it.
+    ///
+    /// A secret-shaped NAME is accepted: detection is not this type's job.
     #[serde(default)]
     pub credential_ref: Option<String>,
     /// What the connector can do (search, storage.put, object-level verbs).
     #[serde(default)]
     pub capabilities: Vec<String>,
-    /// Provenance. Absent in older stores means the operator created it.
+    /// Provenance. `None` is an operator-created entry, or a row written before
+    /// this contract existed; a plugin-supplied row must say so.
     #[serde(default)]
     pub source: Option<ConnectorSource>,
     /// Undeletable: a plugin-supplied or built-in connector the operator may
