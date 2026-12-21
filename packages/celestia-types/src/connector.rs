@@ -15,8 +15,8 @@
 //!   them, and the adoption slice rewrites it. Neither form carries the
 //!   credential itself: the node masks it and arona seals it.
 //! - **the contract carries no secret of its own.** `credential_ref` names
-//!   WHERE a credential lives (a namespace plus a name), and consumers
-//!   resolve it locally: the node masks the value, arona seals it. The `env`
+//!   WHERE a credential lives, and consumers resolve it locally: the node
+//!   masks the value, arona seals it. The `env`
 //!   VALUES may be sensitive too and every read face masks them; this type
 //!   only guarantees that no credential FIELD exists.
 //!
