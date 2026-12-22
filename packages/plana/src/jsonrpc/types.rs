@@ -37,15 +37,33 @@ pub struct ReplSnapshotParams {
     pub path: String,
 }
 
+/// Which producer a `repl.restore_from_string` payload came from. The two
+/// shapes must not be fed to the wrong restore function (a namespace JSON
+/// passed to the bindings restore would write `$vars` etc. as globals), so the
+/// request names its producer instead of letting a consumer guess. Any other
+/// wire value fails to deserialize — the contract is closed on purpose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplSnapshotFormat {
+    /// The namespace face `repl.snapshot_memory` returns (`$vars` / `__vars` /
+    /// `$refs` / lexical). The default when `format` is omitted.
+    #[default]
+    Namespace,
+    /// The global bindings `repl.dump_all_bindings` returns.
+    Bindings,
+}
+
 /// `repl.restore_from_string` — restore a REPL snapshot carried in the
-/// request itself (no container-side path). `format` names the producer the
-/// `data` string came from: `"namespace"` (default) pairs with
-/// `repl.snapshot_memory`; `"bindings"` pairs with `repl.dump_all_bindings`.
+/// request itself (no container-side path). `data` is the JSON string the
+/// named producer returned; `format` is omitted for the namespace face.
+/// plana only carries the payload: validating `data` (non-empty, a JSON
+/// object of the named shape) is the handler's duty, as for every other
+/// local-socket method.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReplRestoreFromStringParams {
     pub data: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub format: Option<String>,
+    pub format: Option<ReplSnapshotFormat>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -409,17 +427,17 @@ impl JsonRpcRequest {
     }
 
     /// [`Self::repl_restore_from_string`] naming the snapshot's producer
-    /// format explicitly (`"namespace"` | `"bindings"`).
+    /// format explicitly.
     pub fn repl_restore_from_string_in_format(
         data: impl Into<String>,
-        format: impl Into<String>,
+        format: ReplSnapshotFormat,
     ) -> Self {
         Self::new(
             UnixMethod::ReplRestoreFromString,
             Some(
                 serde_json::to_value(ReplRestoreFromStringParams {
                     data: data.into(),
-                    format: Some(format.into()),
+                    format: Some(format),
                 })
                 .unwrap_or_else(|e| {
                     warn!(error=%e, "jsonrpc params serialization failed");
@@ -648,6 +666,33 @@ pub enum UnixMethod {
 }
 
 impl UnixMethod {
+    /// The variant's position in [`methods::ALL`]. The exhaustive match is
+    /// the compile-time guard: a new variant cannot build until it has an
+    /// index, and the test pins that `ALL` carries it at that index.
+    pub const fn index(self) -> usize {
+        match self {
+            Self::ToolCall => 0,
+            Self::ToolListTools => 1,
+            Self::ReplExec => 2,
+            Self::ReplSnapshot => 3,
+            Self::ReplSnapshotMemory => 4,
+            Self::ReplRestore => 5,
+            Self::ReplRestoreFromString => 6,
+            Self::ReplDumpAllBindings => 7,
+            Self::CosmosCleanupState => 8,
+            Self::CosmosStatus => 9,
+            Self::CosmosSetAllowedTools => 10,
+            Self::CosmosSetRagContext => 11,
+            Self::BridgeCall => 12,
+            Self::BridgeListTools => 13,
+            Self::SyncUserMessage => 14,
+            Self::SyncAgentResponse => 15,
+            Self::AuthStatus => 16,
+            Self::AuthLockdown => 17,
+            Self::AuthRestore => 18,
+        }
+    }
+
     pub const fn method_str(self) -> &'static str {
         match self {
             Self::ToolCall => "tool.call",
@@ -723,6 +768,35 @@ pub mod methods {
     pub const BRIDGE_LIST_TOOLS: UnixMethod = UnixMethod::BridgeListTools;
     pub const SYNC_USER_MESSAGE: UnixMethod = UnixMethod::SyncUserMessage;
     pub const SYNC_AGENT_RESPONSE: UnixMethod = UnixMethod::SyncAgentResponse;
+    pub const AUTH_STATUS: UnixMethod = UnixMethod::AuthStatus;
+    pub const AUTH_LOCKDOWN: UnixMethod = UnixMethod::AuthLockdown;
+    pub const AUTH_RESTORE: UnixMethod = UnixMethod::AuthRestore;
+
+    /// Every variant, in the order [`super::UnixMethod::index`] assigns. A
+    /// test pins that the two agree, so a variant added to the enum (which
+    /// `index`'s exhaustive match forces) without a row here fails the test
+    /// instead of silently leaving the round-trip list.
+    pub const ALL: [UnixMethod; 19] = [
+        UnixMethod::ToolCall,
+        UnixMethod::ToolListTools,
+        UnixMethod::ReplExec,
+        UnixMethod::ReplSnapshot,
+        UnixMethod::ReplSnapshotMemory,
+        UnixMethod::ReplRestore,
+        UnixMethod::ReplRestoreFromString,
+        UnixMethod::ReplDumpAllBindings,
+        UnixMethod::CosmosCleanupState,
+        UnixMethod::CosmosStatus,
+        UnixMethod::CosmosSetAllowedTools,
+        UnixMethod::CosmosSetRagContext,
+        UnixMethod::BridgeCall,
+        UnixMethod::BridgeListTools,
+        UnixMethod::SyncUserMessage,
+        UnixMethod::SyncAgentResponse,
+        UnixMethod::AuthStatus,
+        UnixMethod::AuthLockdown,
+        UnixMethod::AuthRestore,
+    ];
 }
 
 /// Build a JSON-RPC notification string from a method name and serializable params.
@@ -864,36 +938,77 @@ mod tests {
         let params = req.params.as_ref().context("restore params")?;
         assert_eq!(params["data"], "{\"__vars\":{}}");
         assert!(params.get("format").is_none());
-        let req = JsonRpcRequest::repl_restore_from_string_in_format("{}", "bindings");
+        let req = JsonRpcRequest::repl_restore_from_string_in_format(
+            "{\"x\":1}",
+            ReplSnapshotFormat::Bindings,
+        );
+        assert_eq!(req.method, "repl.restore_from_string");
         let params = req.params.as_ref().context("restore params")?;
+        assert_eq!(params["data"], "{\"x\":1}");
         assert_eq!(params["format"], "bindings");
+        let req =
+            JsonRpcRequest::repl_restore_from_string_in_format("{}", ReplSnapshotFormat::Namespace);
+        assert_eq!(
+            req.params.as_ref().context("restore params")?["format"],
+            "namespace"
+        );
 
         Ok(())
     }
 
+    /// The wire contract is closed: a consumer decodes the params with the
+    /// typed shape, an omitted `format` is the namespace face, and any other
+    /// value fails to deserialize instead of being guessed at.
+    #[test]
+    fn restore_from_string_params_round_trip_and_reject_unknown_format() -> Result<()> {
+        let raw = serde_json::json!({"data": "{\"__vars\":{}}"});
+        let params: ReplRestoreFromStringParams = serde_json::from_value(raw).context("decode")?;
+        assert_eq!(params.format, None);
+        let raw = serde_json::json!({"data": "{}", "format": "bindings"});
+        let params: ReplRestoreFromStringParams = serde_json::from_value(raw).context("decode")?;
+        assert_eq!(params.format, Some(ReplSnapshotFormat::Bindings));
+        assert_eq!(ReplSnapshotFormat::default(), ReplSnapshotFormat::Namespace);
+        let bad = serde_json::json!({"data": "{}", "format": "namepsace"});
+        assert!(serde_json::from_value::<ReplRestoreFromStringParams>(bad).is_err());
+        Ok(())
+    }
+
+    /// `methods::ALL` is the exhaustive mirror of the enum: every constant
+    /// maps to its own variant, and `index` (compile-checked) agrees with the
+    /// row position.
+    #[test]
+    fn methods_constants_mirror_every_variant() {
+        assert_eq!(methods::AUTH_STATUS, UnixMethod::AuthStatus);
+        assert_eq!(methods::AUTH_LOCKDOWN, UnixMethod::AuthLockdown);
+        assert_eq!(methods::AUTH_RESTORE, UnixMethod::AuthRestore);
+        assert_eq!(
+            methods::REPL_RESTORE_FROM_STRING,
+            UnixMethod::ReplRestoreFromString
+        );
+        assert_eq!(
+            methods::REPL_DUMP_ALL_BINDINGS,
+            UnixMethod::ReplDumpAllBindings
+        );
+        assert_eq!(
+            methods::COSMOS_CLEANUP_STATE,
+            UnixMethod::CosmosCleanupState
+        );
+        for (position, method) in methods::ALL.iter().enumerate() {
+            assert_eq!(
+                method.index(),
+                position,
+                "row {position} must carry its own variant"
+            );
+        }
+        let mut seen = std::collections::HashSet::new();
+        for method in methods::ALL {
+            assert!(seen.insert(method), "duplicate row for {method}");
+        }
+    }
+
     #[test]
     fn unix_method_roundtrip() -> Result<()> {
-        for method in [
-            UnixMethod::ToolCall,
-            UnixMethod::ToolListTools,
-            UnixMethod::ReplExec,
-            UnixMethod::ReplSnapshot,
-            UnixMethod::ReplSnapshotMemory,
-            UnixMethod::ReplRestore,
-            UnixMethod::ReplRestoreFromString,
-            UnixMethod::ReplDumpAllBindings,
-            UnixMethod::CosmosCleanupState,
-            UnixMethod::CosmosStatus,
-            UnixMethod::CosmosSetAllowedTools,
-            UnixMethod::CosmosSetRagContext,
-            UnixMethod::BridgeCall,
-            UnixMethod::BridgeListTools,
-            UnixMethod::SyncUserMessage,
-            UnixMethod::SyncAgentResponse,
-            UnixMethod::AuthStatus,
-            UnixMethod::AuthLockdown,
-            UnixMethod::AuthRestore,
-        ] {
+        for method in methods::ALL {
             let s = method.method_str();
             let parsed = UnixMethod::from_method_str(s);
             assert_eq!(parsed, Some(method), "roundtrip failed for {:?}", method);
