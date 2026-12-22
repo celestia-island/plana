@@ -19,12 +19,12 @@ http = { workspace = true }
 http-body-util = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tower-layer = "0.3"
-tower-service = "0.3"
+tower-layer = "^0.3"
+tower-service = "^0.3"
 
 [dev-dependencies]
 bytes = { workspace = true }
 futures = { workspace = true }
 http-body-util = { workspace = true }
 tokio = { workspace = true }
-tower = { version = "0.5", features = ["util"] }
+tower = { version = "^0.5", features = ["util"] }
