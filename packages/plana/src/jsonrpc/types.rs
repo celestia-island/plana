@@ -66,6 +66,15 @@ pub struct ReplRestoreFromStringParams {
     pub format: Option<ReplSnapshotFormat>,
 }
 
+impl ReplRestoreFromStringParams {
+    /// The producer the `data` string came from: an omitted `format` IS the
+    /// namespace face, so consumers never have to interpret `None` themselves.
+    #[must_use]
+    pub fn format(&self) -> ReplSnapshotFormat {
+        self.format.unwrap_or_default()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CosmosSetAllowedToolsParams {
     pub tools: Vec<String>,
@@ -642,7 +651,7 @@ impl JsonRpcResponse {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumIter, strum::EnumCount)]
 pub enum UnixMethod {
     ToolCall,
     ToolListTools,
@@ -772,10 +781,10 @@ pub mod methods {
     pub const AUTH_LOCKDOWN: UnixMethod = UnixMethod::AuthLockdown;
     pub const AUTH_RESTORE: UnixMethod = UnixMethod::AuthRestore;
 
-    /// Every variant, in the order [`super::UnixMethod::index`] assigns. A
-    /// test pins that the two agree, so a variant added to the enum (which
-    /// `index`'s exhaustive match forces) without a row here fails the test
-    /// instead of silently leaving the round-trip list.
+    /// Every variant, in declaration order (= the order [`super::UnixMethod::index`]
+    /// assigns). The mirror test pins `ALL` against `UnixMethod::iter()` (strum's
+    /// declaration-order iteration), so a variant added to the enum without a
+    /// row here fails the test instead of silently leaving the round-trip list.
     pub const ALL: [UnixMethod; 19] = [
         UnixMethod::ToolCall,
         UnixMethod::ToolListTools,
@@ -964,35 +973,76 @@ mod tests {
         let raw = serde_json::json!({"data": "{\"__vars\":{}}"});
         let params: ReplRestoreFromStringParams = serde_json::from_value(raw).context("decode")?;
         assert_eq!(params.format, None);
+        assert_eq!(params.format(), ReplSnapshotFormat::Namespace);
         let raw = serde_json::json!({"data": "{}", "format": "bindings"});
         let params: ReplRestoreFromStringParams = serde_json::from_value(raw).context("decode")?;
         assert_eq!(params.format, Some(ReplSnapshotFormat::Bindings));
+        assert_eq!(params.format(), ReplSnapshotFormat::Bindings);
         assert_eq!(ReplSnapshotFormat::default(), ReplSnapshotFormat::Namespace);
         let bad = serde_json::json!({"data": "{}", "format": "namepsace"});
         assert!(serde_json::from_value::<ReplRestoreFromStringParams>(bad).is_err());
         Ok(())
     }
 
-    /// `methods::ALL` is the exhaustive mirror of the enum: every constant
-    /// maps to its own variant, and `index` (compile-checked) agrees with the
-    /// row position.
+    /// `methods::ALL` is the exhaustive mirror of the enum — pinned against
+    /// strum's declaration-order iteration, so a variant without a row (or a
+    /// dropped row) is red — every constant maps to its own variant, and
+    /// `index` (compile-checked) agrees with the row position.
     #[test]
     fn methods_constants_mirror_every_variant() {
-        assert_eq!(methods::AUTH_STATUS, UnixMethod::AuthStatus);
-        assert_eq!(methods::AUTH_LOCKDOWN, UnixMethod::AuthLockdown);
-        assert_eq!(methods::AUTH_RESTORE, UnixMethod::AuthRestore);
+        let constants: [(UnixMethod, UnixMethod); 19] = [
+            (methods::TOOL_CALL, UnixMethod::ToolCall),
+            (methods::TOOL_LIST_TOOLS, UnixMethod::ToolListTools),
+            (methods::REPL_EXEC, UnixMethod::ReplExec),
+            (methods::REPL_SNAPSHOT, UnixMethod::ReplSnapshot),
+            (
+                methods::REPL_SNAPSHOT_MEMORY,
+                UnixMethod::ReplSnapshotMemory,
+            ),
+            (methods::REPL_RESTORE, UnixMethod::ReplRestore),
+            (
+                methods::REPL_RESTORE_FROM_STRING,
+                UnixMethod::ReplRestoreFromString,
+            ),
+            (
+                methods::REPL_DUMP_ALL_BINDINGS,
+                UnixMethod::ReplDumpAllBindings,
+            ),
+            (
+                methods::COSMOS_CLEANUP_STATE,
+                UnixMethod::CosmosCleanupState,
+            ),
+            (methods::COSMOS_STATUS, UnixMethod::CosmosStatus),
+            (
+                methods::COSMOS_SET_ALLOWED_TOOLS,
+                UnixMethod::CosmosSetAllowedTools,
+            ),
+            (
+                methods::COSMOS_SET_RAG_CONTEXT,
+                UnixMethod::CosmosSetRagContext,
+            ),
+            (methods::BRIDGE_CALL, UnixMethod::BridgeCall),
+            (methods::BRIDGE_LIST_TOOLS, UnixMethod::BridgeListTools),
+            (methods::SYNC_USER_MESSAGE, UnixMethod::SyncUserMessage),
+            (methods::SYNC_AGENT_RESPONSE, UnixMethod::SyncAgentResponse),
+            (methods::AUTH_STATUS, UnixMethod::AuthStatus),
+            (methods::AUTH_LOCKDOWN, UnixMethod::AuthLockdown),
+            (methods::AUTH_RESTORE, UnixMethod::AuthRestore),
+        ];
+        for (constant, variant) in constants {
+            assert_eq!(constant, variant, "each constant must BE its variant");
+        }
         assert_eq!(
-            methods::REPL_RESTORE_FROM_STRING,
-            UnixMethod::ReplRestoreFromString
+            constants.map(|(constant, _)| constant),
+            methods::ALL,
+            "every constant must map to its own variant"
         );
         assert_eq!(
-            methods::REPL_DUMP_ALL_BINDINGS,
-            UnixMethod::ReplDumpAllBindings
+            methods::ALL.to_vec(),
+            <UnixMethod as strum::IntoEnumIterator>::iter().collect::<Vec<_>>(),
+            "ALL must list every variant in declaration order"
         );
-        assert_eq!(
-            methods::COSMOS_CLEANUP_STATE,
-            UnixMethod::CosmosCleanupState
-        );
+        assert_eq!(methods::ALL.len(), <UnixMethod as strum::EnumCount>::COUNT);
         for (position, method) in methods::ALL.iter().enumerate() {
             assert_eq!(
                 method.index(),
