@@ -70,7 +70,7 @@ plana_state_sync = { path = "packages/state_types", version = "^0.12", package =
 plana_text = { path = "packages/text", version = "^0.13", package = "plana-text" }
 
 plana = { version = "^0.13", path = "packages/plana" }
-plana-celestia-types = { version = "0.9", path = "packages/celestia-types" }
+plana-celestia-types = { version = "^0.9", path = "packages/celestia-types" }
 
 # Container toolkit extracted to the cherino repo (P1 atomic switch):
 # the former packages/container and packages/container_runtime now live at
@@ -84,13 +84,11 @@ cherino-runtime = { version = "^0.2" }
 anyhow = "^1"
 append-only-bytes = "^0.1"
 async-trait = "^0.1"
-# Signature checks (custom_agent). The floor includes 3.0.0-rc.0 on purpose:
-# entelecheia's russh 0.61.x pins ed25519-dalek =3.0.0-rc.0 exactly, and a
-# bare ^3 range cannot unify with that pin — so consumers whose graph carries
-# russh 0.61 resolve to rc.0 while everyone else (no russh) keeps the 3.0.0
-# final. Re-tighten to ^3 once the family moves to russh >=0.62.3 (which
-# relaxed its pin to ^3).
-ed25519-dalek = "^3.0.0-rc.0"
+# Signature checks (custom_agent). The rc.0 floor existed only to unify with
+# entelecheia's russh 0.61.x `ed25519-dalek =3.0.0-rc.0` pin; the family is now
+# on russh ^0.65 (lock resolves ed25519-dalek 3.0.0 stable), so the requirement
+# is back to the normal caret form.
+ed25519-dalek = "^3"
 # Container / infrastructure
 aes-gcm = "^0.10"
 axum = { version = "^0.8", features = ["ws"] }

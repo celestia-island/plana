@@ -75,15 +75,15 @@ features = ["serde"]
 optional = true
 
 [dependencies.bson]
-version = "2"
+version = "^2"
 optional = true
 
 [dependencies.bytes]
-version = "1"
+version = "^1"
 optional = true
 
 [dependencies.chrono]
-version = "0.4"
+version = "^0.4"
 optional = true
 
 [dependencies.dprint-plugin-typescript]
@@ -95,11 +95,11 @@ version = ">= 0.7, < 0.9"
 optional = true
 
 [dependencies.indexmap]
-version = "2"
+version = "^2"
 optional = true
 
 [dependencies.jiff]
-version = "0.2"
+version = "^0.2"
 optional = true
 
 [dependencies.ordered-float]
@@ -107,22 +107,22 @@ version = ">= 3, < 6"
 optional = true
 
 [dependencies.semver]
-version = "1"
+version = "^1"
 optional = true
 
 [dependencies.serde_json]
-version = "1"
+version = "^1"
 optional = true
 
 [dependencies.smol_str]
-version = "0.3"
+version = "^0.3"
 optional = true
 
 [dependencies.thiserror]
-version = "2"
+version = "^2"
 
 [dependencies.tokio]
-version = "1"
+version = "^1"
 features = ["sync"]
 optional = true
 
@@ -130,26 +130,26 @@ optional = true
 version = "=12.0.1"
 
 [dependencies.url]
-version = "2"
+version = "^2"
 optional = true
 
 [dependencies.uuid]
-version = "1"
+version = "^1"
 optional = true
 
 [dev-dependencies.chrono]
-version = "0.4"
+version = "^0.4"
 features = ["serde"]
 
 [dev-dependencies.serde]
-version = "1.0"
+version = "^1"
 features = ["derive"]
 
 [dev-dependencies.serde_json]
-version = "1"
+version = "^1"
 
 [dev-dependencies.tokio]
-version = "1.40"
+version = "^1"
 features = [
     "sync",
     "rt",
