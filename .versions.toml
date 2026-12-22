@@ -31,11 +31,12 @@ npm = "0.2.0"
 # repositories: inferred from the root Cargo.toml, a change to that one line
 # would agree with its own baseline and stay green (2026-11-29, ledger L14352).
 # The exempted crates below keep their own lines. 0.14.0 = the
-# generation-handoff wave: #681 adds `Method::ReplRestoreFromString` (a new
-# variant on the public `Method` enum — source-breaking for an exhaustive
-# downstream match, the same shape as the 0.12 wave's 113 Sync variants), so
-# the workspace line moves 0.13 → 0.14 (the 0.x minor is the semver breaking
-# axis). The rest of the range (#678/#680) is connector contract + caret pins.
+# generation-handoff wave: #681 adds `UnixMethod::ReplRestoreFromString` (a
+# new variant on the public `UnixMethod` enum — source-breaking for an
+# exhaustive downstream match, the same shape as the 0.12 wave's 113 Sync
+# variants), so the workspace line moves 0.13 → 0.14 (the 0.x minor is the
+# semver breaking axis). The rest of the range (#676–#680) is connector
+# contract, dispatch-client bind and caret pins.
 cargo = "0.14.0"
 
 [exempt.cargo]
