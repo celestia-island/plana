@@ -564,6 +564,11 @@ pub struct StructuredAgentError {
     ///   (`ChainFailed` → `chain_deadline`), and infrastructure dependency
     ///   failures (`DependencyDown` → the dispatch taxonomy labels such as
     ///   `peer_unreachable`);
+    /// - `rollback` (`ChainFailed` + `reason=post_chain_validation_failed`):
+    ///   what happened to the host workspace after the failed validation —
+    ///   one of `performed`, `failed`, `unattributable_drift`,
+    ///   `concurrent_collision`, `nothing_to_restore`, `no_checkpoint`,
+    ///   `invalid_checkpoint`; consumers key display templates off it;
     /// - `interrupted`: the wire form of [`AgentInterruptReason`] — why an
     ///   in-flight chain was interrupted (`ChainFailed` → `restart`);
     /// - `dependency` (DependencyDown): stable identifier of the failed
@@ -616,6 +621,15 @@ yuuka::derive_enum!(
         TargetOutOfScope,
         /// The idempotency key was already seen; rejected locally.
         DuplicateRequest,
+        /// The chain's post-step validation of its own host-side writes
+        /// failed (the `cargo check` after a self-modification chain) —
+        /// pairs with `ChainFailed`; the `rollback` context key names
+        /// what happened to the workspace next.
+        PostChainValidationFailed,
+        /// The pre-chain rollback anchor could not be recorded (the host
+        /// workspace is not a readable git repository, or HEAD resolved to
+        /// an invalid ref) — pairs with `ChainFailed`.
+        CheckpointUnavailable,
         /// Anything else (original code/message/data preserved).
         Other,
     }
@@ -653,6 +667,8 @@ impl AgentErrorReason {
             Self::Auth => "auth",
             Self::TargetOutOfScope => "target_out_of_scope",
             Self::DuplicateRequest => "duplicate_request",
+            Self::PostChainValidationFailed => "post_chain_validation_failed",
+            Self::CheckpointUnavailable => "checkpoint_unavailable",
             Self::Other => "other",
         }
     }
@@ -1134,9 +1150,11 @@ mod tests {
             ("Auth", "auth"),
             ("TargetOutOfScope", "target_out_of_scope"),
             ("DuplicateRequest", "duplicate_request"),
+            ("PostChainValidationFailed", "post_chain_validation_failed"),
+            ("CheckpointUnavailable", "checkpoint_unavailable"),
             ("Other", "other"),
         ];
-        assert_eq!(expected.len(), 11);
+        assert_eq!(expected.len(), 13);
         for (variant, wire) in expected {
             let value = match *variant {
                 "SingleFlight" => AgentErrorReason::SingleFlight,
@@ -1149,6 +1167,8 @@ mod tests {
                 "Auth" => AgentErrorReason::Auth,
                 "TargetOutOfScope" => AgentErrorReason::TargetOutOfScope,
                 "DuplicateRequest" => AgentErrorReason::DuplicateRequest,
+                "PostChainValidationFailed" => AgentErrorReason::PostChainValidationFailed,
+                "CheckpointUnavailable" => AgentErrorReason::CheckpointUnavailable,
                 "Other" => AgentErrorReason::Other,
                 _ => unreachable!(),
             };

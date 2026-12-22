@@ -15,7 +15,7 @@ export type AgentErrorCode = "model_no_providers" | "model_no_models" | "model_t
  * on the wire (context is a string map); a new producer token must land
  * here as a variant, not bypass the vocabulary.
  */
-export type AgentErrorReason = "single_flight" | "quota_exceeded" | "chain_deadline" | "invalid_params" | "method_not_found" | "peer_unreachable" | "execution_timeout" | "auth" | "target_out_of_scope" | "duplicate_request" | "other";
+export type AgentErrorReason = "single_flight" | "quota_exceeded" | "chain_deadline" | "invalid_params" | "method_not_found" | "peer_unreachable" | "execution_timeout" | "auth" | "target_out_of_scope" | "duplicate_request" | "post_chain_validation_failed" | "checkpoint_unavailable" | "other";
 
 /**
  * Closed vocabulary for the structured agent error's `interrupted`
@@ -117,6 +117,11 @@ export type StructuredAgentError = { code: AgentErrorCode, detail?: string,
  *   (`ChainFailed` → `chain_deadline`), and infrastructure dependency
  *   failures (`DependencyDown` → the dispatch taxonomy labels such as
  *   `peer_unreachable`);
+ * - `rollback` (`ChainFailed` + `reason=post_chain_validation_failed`):
+ *   what happened to the host workspace after the failed validation —
+ *   one of `performed`, `failed`, `unattributable_drift`,
+ *   `concurrent_collision`, `nothing_to_restore`, `no_checkpoint`,
+ *   `invalid_checkpoint`; consumers key display templates off it;
  * - `interrupted`: the wire form of [`AgentInterruptReason`] — why an
  *   in-flight chain was interrupted (`ChainFailed` → `restart`);
  * - `dependency` (DependencyDown): stable identifier of the failed

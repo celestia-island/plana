@@ -6562,7 +6562,7 @@ dependencies = [
 
 [[package]]
 name = "plana-assets"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "axum",
  "include_dir",
@@ -6570,7 +6570,7 @@ dependencies = [
 
 [[package]]
 name = "plana-billing"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -6588,7 +6588,7 @@ dependencies = [
 
 [[package]]
 name = "plana-bootloader"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6609,11 +6609,11 @@ dependencies = [
 
 [[package]]
 name = "plana-build-info"
-version = "0.14.0"
+version = "0.15.0"
 
 [[package]]
 name = "plana-celestia-types"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "plana",
@@ -6655,7 +6655,7 @@ dependencies = [
 
 [[package]]
 name = "plana-content-loader"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "toml 1.2.3+spec-1.1.0",
@@ -6663,7 +6663,7 @@ dependencies = [
 
 [[package]]
 name = "plana-core"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6689,7 +6689,7 @@ dependencies = [
 
 [[package]]
 name = "plana-custom-agent"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -6710,7 +6710,7 @@ dependencies = [
 
 [[package]]
 name = "plana-dev-server"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "axum",
  "notify",
@@ -6739,7 +6739,7 @@ dependencies = [
 
 [[package]]
 name = "plana-domain-agent"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "dashmap",
@@ -6751,7 +6751,7 @@ dependencies = [
 
 [[package]]
 name = "plana-domain-skills"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6770,7 +6770,7 @@ dependencies = [
 
 [[package]]
 name = "plana-domain-skills-permissions"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -6784,7 +6784,7 @@ dependencies = [
 
 [[package]]
 name = "plana-error-landing"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "axum",
  "bytes",
@@ -6801,7 +6801,7 @@ dependencies = [
 
 [[package]]
 name = "plana-i18n"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "include_dir",
@@ -6831,7 +6831,7 @@ dependencies = [
 
 [[package]]
 name = "plana-infra-services"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6861,7 +6861,7 @@ dependencies = [
 
 [[package]]
 name = "plana-infra-utils"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -6884,7 +6884,7 @@ dependencies = [
 
 [[package]]
 name = "plana-llm-provider"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6909,7 +6909,7 @@ dependencies = [
 
 [[package]]
 name = "plana-macros"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6918,7 +6918,7 @@ dependencies = [
 
 [[package]]
 name = "plana-prompt"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -6936,7 +6936,7 @@ dependencies = [
 
 [[package]]
 name = "plana-provider-catalog"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "include_dir",
@@ -6984,7 +6984,7 @@ dependencies = [
 
 [[package]]
 name = "plana-sibling"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "http",
  "reqwest 0.13.5",
@@ -7001,7 +7001,7 @@ dependencies = [
 
 [[package]]
 name = "plana-state-sync"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -7023,7 +7023,7 @@ dependencies = [
 
 [[package]]
 name = "plana-sync"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "async-trait",
  "dashmap",
@@ -7049,7 +7049,7 @@ dependencies = [
 
 [[package]]
 name = "plana-text"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "append-only-bytes",
@@ -7063,7 +7063,7 @@ dependencies = [
 
 [[package]]
 name = "plana-timeline"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "plana-core",
