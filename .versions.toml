@@ -30,27 +30,27 @@ npm = "0.2.0"
 # The cargo baseline is pinned for the same reason as in the other family
 # repositories: inferred from the root Cargo.toml, a change to that one line
 # would agree with its own baseline and stay green (2026-11-29, ledger L14352).
-# The exempted crates below keep their own lines. 0.14.0 = the
-# generation-handoff wave: #681 adds `UnixMethod::ReplRestoreFromString` (a
-# new variant on the public `UnixMethod` enum — source-breaking for an
-# exhaustive downstream match, the same shape as the 0.12 wave's 113 Sync
-# variants), so the workspace line moves 0.13 → 0.14 (the 0.x minor is the
-# semver breaking axis). The rest of the range (#676–#680) is connector
-# contract, dispatch-client bind and caret pins.
-cargo = "0.14.0"
+# The exempted crates below keep their own lines. 0.15.0 = the
+# post-chain-validation-reason wave: #683 adds two variants to the public
+# `AgentErrorReason` enum in plana-celestia-types (0.10.0 → 0.11.0), which
+# plana-state-sync re-exports (0.13.0 → 0.14.0); every workspace-line crate
+# that takes state-sync republishes on the moved requirement, so the line
+# moves 0.14 → 0.15 (the 0.x minor is the semver breaking axis). 0.14.0 was
+# the generation-handoff wave (#681, `UnixMethod::ReplRestoreFromString`).
+cargo = "0.15.0"
 
 [exempt.cargo]
 "packages/config" = "independently published line: 0.9.2 first carried the `deployment` module (ledger L14369); 0.9.3 adds the two geo keys (`plana.geoip_self_enabled` / `plana.ip2region_db_path`) that `plana 0.11`'s /geo/self reads, which 0.9.2's KEYS table lacks"
-"packages/celestia-types" = "independently published line"
+"packages/celestia-types" = "independently published line (plana-celestia-types: the post-chain-validation-reason wave rides 0.10.0 → 0.11.0 — #683 adds two variants to the public `AgentErrorReason` enum, major-requiring on the 0.x line)"
 "packages/dispatch-client" = "independently published line"
 "packages/plana" = "independently published line"
 "packages/rpc-client" = "independently published line"
 "packages/rpc-server" = "independently published line"
-"packages/state_types" = "independently published line (plana-state-sync: own line. The relay-identity wave rode 0.9.1 → 0.9.2 for the plana-core ^0.10 pin; the wire v1 wave rode 0.9.2 → 0.10.0 for plana-core ^0.11; the origin wave rode 0.10.0 → 0.11.0 for plana-core ^0.12, the two `OpenWorkspace` origin fields (#669) AND `strum::VariantNames` on the enum (#668), so its published API stops unifying on the old plana; the method-kind wave rode 0.11.0 → 0.12.0 for plana-core ^0.13 + plana ^0.13; the generation-handoff wave rides 0.12.0 → 0.13.0 for plana-core ^0.14 + plana ^0.14)"
+"packages/state_types" = "independently published line (plana-state-sync: own line. The relay-identity wave rode 0.9.1 → 0.9.2 for the plana-core ^0.10 pin; the wire v1 wave rode 0.9.2 → 0.10.0 for plana-core ^0.11; the origin wave rode 0.10.0 → 0.11.0 for plana-core ^0.12, the two `OpenWorkspace` origin fields (#669) AND `strum::VariantNames` on the enum (#668), so its published API stops unifying on the old plana; the method-kind wave rode 0.11.0 → 0.12.0 for plana-core ^0.13 + plana ^0.13; the generation-handoff wave rode 0.12.0 → 0.13.0 for plana-core ^0.14 + plana ^0.14; the post-chain-validation-reason wave rides 0.13.0 → 0.14.0 for plana-celestia-types ^0.11 + plana-core ^0.15"
 "packages/identity_relay" = "independently published line (plana-identity-relay: cut its own 0.10.1 patch to carry the kirino ^0.12 requirement, plana #637; #648 later moved it onto the workspace line and it now reads 0.11.0 — kept exempt so a future dependency-only cut can leave the wave again)"
 "packages/tauri" = "independently published line (plana-tauri: last crates.io release 0.1.21 (2026-10-24); the wire wave released 0.2.0 on the plana-rpc-client ^0.3 / umbrella ^0.11 lines and the origin wave released 0.3.0 on plana-rpc-client ^0.4 / umbrella ^0.12 and the method-kind wave released 0.4.0 on plana-rpc-client ^0.5 / umbrella ^0.13 and the generation-handoff wave releases 0.5.0 on plana-rpc-client ^0.6 / umbrella ^0.14; it no longer inherits the workspace 0.1.51 umbrella line)"
-"packages/infra_services" = "independently published line (plana-infra-services: own line cut by #605 — constructors take lacrymira_pg::PgExecutor, so a lacrymira type-identity break needs its own minor bump the workspace patch line cannot carry. relay-identity rode 0.9.3 → 0.9.4 for plana-core ^0.10; wire v1 rode 0.9.4 → 0.10.0 for plana-core ^0.11; the origin wave rode 0.10.0 → 0.11.0 for plana-core ^0.12 + plana-state-sync ^0.11; the method-kind wave rode 0.11.0 → 0.12.0 for plana-core ^0.13 + plana-state-sync ^0.12; the generation-handoff wave rides 0.12.0 → 0.13.0 for plana-core ^0.14 + plana-state-sync ^0.13)"
-"packages/bootloader" = "independently published line (plana-bootloader: wire v1 rode 0.8.0 → 0.9.0 so its published plana-infra-utils/plana-infra-services requirements stop pinning the 0.8 line; the origin wave rode 0.9.0 → 0.10.0 for plana-infra-services ^0.11 / plana-infra-utils ^0.12; the method-kind wave rode 0.10.0 → 0.11.0 for plana-infra-services ^0.12 / plana-infra-utils ^0.13; the generation-handoff wave rides 0.11.0 → 0.12.0 for plana-infra-services ^0.13 / plana-infra-utils ^0.14)"
+"packages/infra_services" = "independently published line (plana-infra-services: own line cut by #605 — constructors take lacrymira_pg::PgExecutor, so a lacrymira type-identity break needs its own minor bump the workspace patch line cannot carry. relay-identity rode 0.9.3 → 0.9.4 for plana-core ^0.10; wire v1 rode 0.9.4 → 0.10.0 for plana-core ^0.11; the origin wave rode 0.10.0 → 0.11.0 for plana-core ^0.12 + plana-state-sync ^0.11; the method-kind wave rode 0.11.0 → 0.12.0 for plana-core ^0.13 + plana-state-sync ^0.12; the generation-handoff wave rode 0.12.0 → 0.13.0 for plana-core ^0.14 + plana-state-sync ^0.13; the post-chain-validation-reason wave rides 0.13.0 → 0.14.0 for plana-state-sync ^0.14 + plana-core ^0.15"
+"packages/bootloader" = "independently published line (plana-bootloader: wire v1 rode 0.8.0 → 0.9.0 so its published plana-infra-utils/plana-infra-services requirements stop pinning the 0.8 line; the origin wave rode 0.9.0 → 0.10.0 for plana-infra-services ^0.11 / plana-infra-utils ^0.12; the method-kind wave rode 0.10.0 → 0.11.0 for plana-infra-services ^0.12 / plana-infra-utils ^0.13; the generation-handoff wave rode 0.11.0 → 0.12.0 for plana-infra-services ^0.13 / plana-infra-utils ^0.14; the post-chain-validation-reason wave rides 0.12.0 → 0.13.0 for plana-infra-services ^0.14 / plana-infra-utils ^0.15"
 "patches/ts-rs" = "vendored upstream ts-rs patch pinned to 12.0.1"
 "patches/ts-rs-macros" = "vendored upstream ts-rs patch pinned to 12.0.1"
 
