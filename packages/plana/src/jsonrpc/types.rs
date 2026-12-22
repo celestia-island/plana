@@ -37,6 +37,17 @@ pub struct ReplSnapshotParams {
     pub path: String,
 }
 
+/// `repl.restore_from_string` — restore a REPL snapshot carried in the
+/// request itself (no container-side path). `format` names the producer the
+/// `data` string came from: `"namespace"` (default) pairs with
+/// `repl.snapshot_memory`; `"bindings"` pairs with `repl.dump_all_bindings`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReplRestoreFromStringParams {
+    pub data: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CosmosSetAllowedToolsParams {
     pub tools: Vec<String>,
@@ -379,6 +390,45 @@ impl JsonRpcRequest {
         )
     }
 
+    /// Restore the namespace face (`$vars` / `__vars` / `$refs` / lexical)
+    /// from a `repl.snapshot_memory` payload carried in the request.
+    pub fn repl_restore_from_string(data: impl Into<String>) -> Self {
+        Self::new(
+            UnixMethod::ReplRestoreFromString,
+            Some(
+                serde_json::to_value(ReplRestoreFromStringParams {
+                    data: data.into(),
+                    format: None,
+                })
+                .unwrap_or_else(|e| {
+                    warn!(error=%e, "jsonrpc params serialization failed");
+                    serde_json::Value::Null
+                }),
+            ),
+        )
+    }
+
+    /// [`Self::repl_restore_from_string`] naming the snapshot's producer
+    /// format explicitly (`"namespace"` | `"bindings"`).
+    pub fn repl_restore_from_string_in_format(
+        data: impl Into<String>,
+        format: impl Into<String>,
+    ) -> Self {
+        Self::new(
+            UnixMethod::ReplRestoreFromString,
+            Some(
+                serde_json::to_value(ReplRestoreFromStringParams {
+                    data: data.into(),
+                    format: Some(format.into()),
+                })
+                .unwrap_or_else(|e| {
+                    warn!(error=%e, "jsonrpc params serialization failed");
+                    serde_json::Value::Null
+                }),
+            ),
+        )
+    }
+
     pub fn cosmos_status() -> Self {
         Self::new(UnixMethod::CosmosStatus, None)
     }
@@ -582,6 +632,7 @@ pub enum UnixMethod {
     ReplSnapshot,
     ReplSnapshotMemory,
     ReplRestore,
+    ReplRestoreFromString,
     ReplDumpAllBindings,
     CosmosCleanupState,
     CosmosStatus,
@@ -605,6 +656,7 @@ impl UnixMethod {
             Self::ReplSnapshot => "repl.snapshot",
             Self::ReplSnapshotMemory => "repl.snapshot_memory",
             Self::ReplRestore => "repl.restore",
+            Self::ReplRestoreFromString => "repl.restore_from_string",
             Self::ReplDumpAllBindings => "repl.dump_all_bindings",
             Self::CosmosCleanupState => "cosmos.cleanup_state",
             Self::CosmosStatus => "cosmos.status",
@@ -628,6 +680,7 @@ impl UnixMethod {
             "repl.snapshot" => Some(Self::ReplSnapshot),
             "repl.snapshot_memory" => Some(Self::ReplSnapshotMemory),
             "repl.restore" => Some(Self::ReplRestore),
+            "repl.restore_from_string" => Some(Self::ReplRestoreFromString),
             "repl.dump_all_bindings" => Some(Self::ReplDumpAllBindings),
             "cosmos.cleanup_state" => Some(Self::CosmosCleanupState),
             "cosmos.status" => Some(Self::CosmosStatus),
@@ -660,6 +713,9 @@ pub mod methods {
     pub const REPL_SNAPSHOT: UnixMethod = UnixMethod::ReplSnapshot;
     pub const REPL_SNAPSHOT_MEMORY: UnixMethod = UnixMethod::ReplSnapshotMemory;
     pub const REPL_RESTORE: UnixMethod = UnixMethod::ReplRestore;
+    pub const REPL_RESTORE_FROM_STRING: UnixMethod = UnixMethod::ReplRestoreFromString;
+    pub const REPL_DUMP_ALL_BINDINGS: UnixMethod = UnixMethod::ReplDumpAllBindings;
+    pub const COSMOS_CLEANUP_STATE: UnixMethod = UnixMethod::CosmosCleanupState;
     pub const COSMOS_STATUS: UnixMethod = UnixMethod::CosmosStatus;
     pub const COSMOS_SET_ALLOWED_TOOLS: UnixMethod = UnixMethod::CosmosSetAllowedTools;
     pub const COSMOS_SET_RAG_CONTEXT: UnixMethod = UnixMethod::CosmosSetRagContext;
@@ -801,6 +857,17 @@ mod tests {
         let req = JsonRpcRequest::repl_exec("1+1");
         assert_eq!(req.method, "repl.exec");
 
+        // The in-request restore: data rides the params, format is omitted
+        // (the namespace default) or named explicitly.
+        let req = JsonRpcRequest::repl_restore_from_string("{\"__vars\":{}}");
+        assert_eq!(req.method, "repl.restore_from_string");
+        let params = req.params.as_ref().context("restore params")?;
+        assert_eq!(params["data"], "{\"__vars\":{}}");
+        assert!(params.get("format").is_none());
+        let req = JsonRpcRequest::repl_restore_from_string_in_format("{}", "bindings");
+        let params = req.params.as_ref().context("restore params")?;
+        assert_eq!(params["format"], "bindings");
+
         Ok(())
     }
 
@@ -813,6 +880,9 @@ mod tests {
             UnixMethod::ReplSnapshot,
             UnixMethod::ReplSnapshotMemory,
             UnixMethod::ReplRestore,
+            UnixMethod::ReplRestoreFromString,
+            UnixMethod::ReplDumpAllBindings,
+            UnixMethod::CosmosCleanupState,
             UnixMethod::CosmosStatus,
             UnixMethod::CosmosSetAllowedTools,
             UnixMethod::CosmosSetRagContext,

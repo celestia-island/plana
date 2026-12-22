@@ -5,6 +5,8 @@ use strum::AsRefStr;
 pub enum ReplParamKey {
     Code,
     Path,
+    Data,
+    Format,
 }
 
 #[derive(Debug, Clone, Copy, AsRefStr)]
@@ -85,6 +87,8 @@ mod tests {
     fn repl_param_keys() -> Result<()> {
         assert_eq!(ReplParamKey::Code.as_ref(), "code");
         assert_eq!(ReplParamKey::Path.as_ref(), "path");
+        assert_eq!(ReplParamKey::Data.as_ref(), "data");
+        assert_eq!(ReplParamKey::Format.as_ref(), "format");
         Ok(())
     }
 
