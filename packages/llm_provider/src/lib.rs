@@ -67,7 +67,8 @@ pub use errors::{LlmError, ProviderError};
 pub use gemini::GeminiProvider;
 pub use generation::{
     GenerationError, GenerationOutput, GenerationOutputData, GenerationProvider,
-    GenerationRegistry, GenerationRequest, GenerationUsage, register_all_generation_providers,
+    GenerationRegistry, GenerationRequest, GenerationRequirements, GenerationUsage,
+    register_all_generation_providers,
 };
 pub use openai::{
     OpenAiCompatibleProvider, OpenAiFunction, OpenAiMessage, OpenAiRequest, OpenAiResponse,

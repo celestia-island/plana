@@ -15,8 +15,42 @@ use plana_config::model_category::GenerationModality;
 pub struct GenerationRequest {
     pub modality: GenerationModality,
     pub prompt: String,
-    pub model: String,
+    /// Model pin. `None` = the router selects a model from `modality` +
+    /// `requirements` (callers never name a model).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// What the caller needs from the generation, stated without naming a
+    /// model: matched by the router against candidate models.
+    #[serde(default)]
+    pub requirements: GenerationRequirements,
     pub params: serde_json::Value,
+}
+
+/// Caller-side requirements for a generation request: what must be true of
+/// the chosen model / its output, with no model or provider named.
+///
+/// The gateway matches these against a candidate model's declared
+/// generation parameters (format / resolution / streaming / input
+/// modalities); an empty `GenerationRequirements` (the serde default)
+/// accepts any model that serves the requested `modality`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GenerationRequirements {
+    /// Required output format, e.g. `"png"`, `"mp4"`, `"mp3"`. `None` = any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    /// Largest output resolution the caller accepts, e.g. `"1024x1024"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_resolution: Option<String>,
+    /// Required duration in seconds for time-based output (video / audio).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_seconds: Option<f64>,
+    /// Whether the caller needs a streaming (partial) answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub streaming: bool,
+    /// Input modalities the model must accept, e.g. `["image"]` for
+    /// image-to-video. Empty = no required input modality.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input_modalities: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -123,4 +157,91 @@ impl GenerationRegistry {
 pub fn register_all_generation_providers() {
     let registry = GenerationRegistry::global();
     registry.register(Box::new(openai::OpenAiGenerationProvider::new()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pre-W7a payload (model pinned, no `requirements` key) still parses;
+    /// the new optional field takes its default.
+    #[test]
+    fn generation_request_accepts_the_pinned_model_shape_without_requirements() {
+        let req: GenerationRequest = serde_json::from_value(serde_json::json!({
+            "modality": "image",
+            "prompt": "a red fox in fresh snow",
+            "model": "dall-e-3",
+            "params": {},
+        }))
+        .expect("old shape parses");
+        assert_eq!(req.model.as_deref(), Some("dall-e-3"));
+        assert_eq!(req.requirements, GenerationRequirements::default());
+        assert_eq!(req.params, serde_json::json!({}));
+    }
+
+    /// `model` is optional: the router fills it from modality + requirements.
+    #[test]
+    fn generation_request_allows_an_unpinned_model() {
+        let req: GenerationRequest = serde_json::from_value(serde_json::json!({
+            "modality": "audio",
+            "prompt": "hello there",
+            "params": {},
+        }))
+        .expect("model may be omitted");
+        assert_eq!(req.model, None);
+        assert_eq!(req.requirements, GenerationRequirements::default());
+    }
+
+    /// Requirements round-trip and default every omitted field.
+    #[test]
+    fn generation_requirements_defaults_and_round_trip() {
+        let req: GenerationRequest = serde_json::from_value(serde_json::json!({
+            "modality": "video",
+            "prompt": "waves at dusk",
+            "requirements": {
+                "format": "mp4",
+                "duration_seconds": 4.0,
+                "streaming": true,
+                "input_modalities": ["image"],
+            },
+            "params": {},
+        }))
+        .expect("requirements parse");
+        assert_eq!(
+            req.requirements,
+            GenerationRequirements {
+                format: Some("mp4".to_string()),
+                max_resolution: None,
+                duration_seconds: Some(4.0),
+                streaming: true,
+                input_modalities: vec!["image".to_string()],
+            }
+        );
+        // Serialize back: omitted fields stay absent (not null), and the
+        // round-trip value equals the parsed one.
+        let value = serde_json::to_value(&req).expect("serializes");
+        assert!(value["requirements"].get("max_resolution").is_none());
+        let back: GenerationRequest = serde_json::from_value(value).expect("round-trips");
+        assert_eq!(back.requirements, req.requirements);
+        assert_eq!(back.model, None);
+    }
+
+    /// Defaults serialize without noise: an unpinned request skips `model`
+    /// and an empty requirement block is `{}`.
+    #[test]
+    fn defaults_serialize_without_noise() {
+        let req = GenerationRequest {
+            modality: GenerationModality::Image,
+            prompt: "x".to_string(),
+            model: None,
+            requirements: GenerationRequirements::default(),
+            params: serde_json::json!({}),
+        };
+        let value = serde_json::to_value(&req).expect("serializes");
+        assert!(
+            value.get("model").is_none(),
+            "unpinned model is omitted: {value}"
+        );
+        assert_eq!(value["requirements"], serde_json::json!({}), "{value}");
+    }
 }

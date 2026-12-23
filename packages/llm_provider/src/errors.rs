@@ -30,6 +30,10 @@ pub enum GenerationError {
     RequestFailed(String),
     #[error("Modality not supported: {0:?}")]
     ModalityNotSupported(GenerationModality),
+    #[error(
+        "a model is required: no model was pinned and none was resolved for this generation request"
+    )]
+    ModelRequired,
     #[error("API error: {status} {message}")]
     ApiError { status: u16, message: String },
 }
