@@ -193,8 +193,9 @@ jobs:
           # earlier order shipped the umbrella first and the verify step
           # pulled the old plana-config 0.9.0, failing on
           # plana_config::deployment (ledger L14369). The chain this list
-          # follows is therefore config -> core -> umbrella -> rpc-client ->
-          # celestia-types, each read from the registry the same run.
+          # follows is therefore config -> core -> umbrella, then rpc-client
+          # and celestia-types (both depend on the umbrella only), each
+          # read from the registry the same run.
           # T1 A-class wave (2026-10-27): the four generic platform crates,
           # closure-clean since #491/#492 (no unpublished family dependencies).
           # Names are service-agnostic per the naming ruling; order respects
