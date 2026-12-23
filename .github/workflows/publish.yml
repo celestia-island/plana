@@ -185,13 +185,16 @@ jobs:
           }
 
           # Sequential order matters: plana-celestia-types depends on
-          # plana-protocol-core. The umbrella additionally resolves
+          # the umbrella `plana` (the former plana-protocol-core split
+          # was folded back and that crate is gone from the publish set).
+          # So it sorts AFTER the umbrella, which in turn resolves
           # plana-config from the registry at package-verify time (for
-          # plana_config::deployment), so it must sort AFTER plana-config —
-          # an earlier order shipped the umbrella first and the verify step
+          # plana_config::deployment) and must sort AFTER plana-config — an
+          # earlier order shipped the umbrella first and the verify step
           # pulled the old plana-config 0.9.0, failing on
-          # plana_config::deployment (ledger L14369). plana-config is
-          # published further down this list.
+          # plana_config::deployment (ledger L14369). The chain this list
+          # follows is therefore config -> core -> umbrella -> rpc-client ->
+          # celestia-types, each read from the registry the same run.
           # T1 A-class wave (2026-10-27): the four generic platform crates,
           # closure-clean since #491/#492 (no unpublished family dependencies).
           # Names are service-agnostic per the naming ruling; order respects
@@ -229,10 +232,11 @@ jobs:
           publish_crate plana-infra-utils packages/infra_utils/Cargo.toml
           publish_crate plana-build-info packages/build_info/Cargo.toml
           # T4c-converged broker dispatch client (the wire contract carrier):
-          # ships on its own 0.1.x line. Its only consumer today is
-          # entelecheia, which switches from git to registry in a follow-up.
-          # Renamed from plana-evernight-client (2026-10-27 ruling: published
-          # crate names must stay service-agnostic; the old name is yanked).
+          # ships on its own minor line (0.8.0 with the 0.16 wave). Its
+          # consumers are all on the registry: evernight and entelecheia at
+          # ^0.8, arona at ^0.6 until its own plana wave moves it. Renamed from
+          # plana-evernight-client (2026-10-27 ruling: published crate names
+          # must stay service-agnostic; the old name is yanked).
           publish_crate plana-dispatch-client packages/dispatch-client/Cargo.toml
           # akivili-plugin-host unblock wave (2026-11-01): the dependency
           # closure of plana-domain-skills + plana-state-sync, renamed to the
