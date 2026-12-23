@@ -37,7 +37,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.15.0"
+version = "0.15.1"
 edition = "2024"
 rust-version = "1.96"
 authors = ["langyo <langyo.china@gmail.com>"]
@@ -69,7 +69,7 @@ plana_prompt = { path = "packages/prompt", version = "^0.15", package = "plana-p
 plana_state_sync = { path = "packages/state_types", version = "^0.14", package = "plana-state-sync" }
 plana_text = { path = "packages/text", version = "^0.15", package = "plana-text" }
 
-plana = { version = "^0.14", path = "packages/plana" }
+plana = { version = "^0.15", path = "packages/plana" }
 plana-celestia-types = { version = "^0.11", path = "packages/celestia-types" }
 
 # Container toolkit extracted to the cherino repo (P1 atomic switch):
