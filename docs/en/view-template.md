@@ -1,7 +1,7 @@
 # The panel view-template format
 
 Status: **active** (the format lives in `plana-celestia-types` 0.1.1, module
-`ws::ui::view_template`; published bindings `@celestia-island/plana-types` 0.1.9;
+`ws::ui::view_template`; published bindings `@celestia-island/plana-types` 0.3.0;
 中文版：[view-template.md](../zh-Hans/view-template.md))
 
 Audience: template authors and the hosts that load them
