@@ -369,6 +369,13 @@ pub mod polemos {
     /// Probe one MCP registry entry on the node (initialize +
     /// tools/list) — the install lane's post-install verification.
     pub const MCP_ENTRY_PROBE: &str = "mcp_entry_probe";
+    /// Remove every MCP registry entry the calling plugin supplies on
+    /// the designated evernight node (`mcpTools.cleanup`, matched by
+    /// the plugin's id, never id@version) — the uninstall lane's
+    /// cleanup step, so a removed plugin never leaves entries that can
+    /// only be disabled. The plugin id is injected by the lane (a
+    /// script cannot name another plugin's entries).
+    pub const MCP_ENTRY_CLEANUP: &str = "mcp_entry_cleanup";
 }
 
 /// HapLotes — communication gateway (Layer 1).
