@@ -1,6 +1,7 @@
 [package]
 name = "plana-celestia-types"
-version = "0.11.0"
+# 0.12.0 answers the 0.16.0 minor wave: it takes the umbrella plana ^0.16.
+version = "0.12.0"
 edition = "2021"
 rust-version.workspace = true
 authors.workspace = true

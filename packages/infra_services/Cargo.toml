@@ -31,7 +31,9 @@ name = "plana-infra-services"
 # 0.14.0 answers the post-chain-validation-reason wave (plana #683): it takes
 # plana-state-sync ^0.14 (celestia-types ^0.11 underneath) and plana-core
 # ^0.15, and its published requirements must stop naming the ^0.13 wave.
-version = "0.14.0"
+# 0.15.0 answers the 0.16.0 minor wave: it takes plana ^0.16, plana-core ^0.16,
+# plana-infra-utils ^0.16 and plana-state-sync ^0.15.
+version = "0.15.0"
 edition.workspace = true
 rust-version.workspace = true
 publish = true
