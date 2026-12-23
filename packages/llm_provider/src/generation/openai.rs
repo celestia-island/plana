@@ -51,6 +51,19 @@ impl OpenAiGenerationProvider {
         }
     }
 
+    /// The model this provider call runs against. A provider is a concrete
+    /// API client and cannot pick a model: an unpinned request (`model: None`)
+    /// or a blank pin means the router was expected to resolve one first,
+    /// and is refused with `ModelRequired` instead of silently inventing a
+    /// model. A padded pin resolves to its trimmed name.
+    fn require_model<'a>(request: &'a GenerationRequest) -> Result<&'a str, GenerationError> {
+        request
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .ok_or(GenerationError::ModelRequired)
+    }
     fn build_headers(&self, api_key: &str) -> Result<reqwest::header::HeaderMap> {
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert(
@@ -88,6 +101,7 @@ impl OpenAiGenerationProvider {
         &self,
         request: &GenerationRequest,
     ) -> Result<GenerationOutput, GenerationError> {
+        let model = Self::require_model(request)?;
         let base_url = Self::resolve_base_url(&request.params);
         let api_key = Self::resolve_api_key(&request.params);
         let url = format!("{}/images/generations", base_url);
@@ -108,7 +122,7 @@ impl OpenAiGenerationProvider {
             .unwrap_or("png");
 
         let body = serde_json::to_value(ImageGenBody {
-            model: &request.model,
+            model,
             prompt: &request.prompt,
             size,
             n,
@@ -164,7 +178,7 @@ impl OpenAiGenerationProvider {
 
         Ok(GenerationOutput {
             modality: GenerationModality::Image,
-            model: request.model.clone(),
+            model: model.to_string(),
             data: GenerationOutputData::Image {
                 url: image_url,
                 base64: b64,
@@ -181,6 +195,7 @@ impl OpenAiGenerationProvider {
         &self,
         request: &GenerationRequest,
     ) -> Result<GenerationOutput, GenerationError> {
+        let model = Self::require_model(request)?;
         let base_url = Self::resolve_base_url(&request.params);
         let api_key = Self::resolve_api_key(&request.params);
         let url = format!("{}/audio/speech", base_url);
@@ -196,7 +211,7 @@ impl OpenAiGenerationProvider {
             .unwrap_or("mp3");
 
         let body = serde_json::to_value(AudioGenBody {
-            model: &request.model,
+            model,
             input: &request.prompt,
             voice,
             response_format: format,
@@ -232,7 +247,7 @@ impl OpenAiGenerationProvider {
 
         Ok(GenerationOutput {
             modality: GenerationModality::Audio,
-            model: request.model.clone(),
+            model: model.to_string(),
             data: GenerationOutputData::Audio {
                 url: None,
                 base64: Some(b64),
@@ -249,6 +264,7 @@ impl OpenAiGenerationProvider {
         &self,
         request: &GenerationRequest,
     ) -> Result<GenerationOutput, GenerationError> {
+        let model = Self::require_model(request)?;
         let base_url = Self::resolve_base_url(&request.params);
         let api_key = Self::resolve_api_key(&request.params);
         let url = format!("{}/video/generations", base_url);
@@ -264,7 +280,7 @@ impl OpenAiGenerationProvider {
             .unwrap_or("mp4");
 
         let body = serde_json::to_value(VideoGenBody {
-            model: &request.model,
+            model,
             prompt: &request.prompt,
             size: resolution,
         })
@@ -301,7 +317,7 @@ impl OpenAiGenerationProvider {
 
         Ok(GenerationOutput {
             modality: GenerationModality::Video,
-            model: request.model.clone(),
+            model: model.to_string(),
             data: GenerationOutputData::Video {
                 url: video_url,
                 duration_seconds: None,
@@ -350,5 +366,75 @@ impl GenerationProvider for OpenAiGenerationProvider {
                 GenerationModality::Model3D,
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::generation::GenerationRequirements;
+
+    /// An unpinned request (`model: None`) is refused with `ModelRequired`
+    /// on EVERY modality path (image, audio, video) before any network
+    /// call — the router must resolve the model first.
+    #[tokio::test]
+    async fn unpinned_request_fails_with_model_required() {
+        // The reqwest client needs a rustls crypto provider installed first.
+        #[allow(deprecated)] // rustls 0.23: ring has no post-quantum algorithms (test-only install)
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let provider = OpenAiGenerationProvider::new();
+        // The crate-root re-export is the public error name (lib.rs).
+        let _ = crate::GenerationError::ModelRequired;
+        for modality in [
+            GenerationModality::Image,
+            GenerationModality::Audio,
+            GenerationModality::Video,
+        ] {
+            let req = GenerationRequest {
+                modality: modality.clone(),
+                prompt: "x".to_string(),
+                model: None,
+                requirements: GenerationRequirements::default(),
+                params: serde_json::json!({}),
+            };
+            let err = provider.generate(req).await.unwrap_err();
+            assert!(
+                matches!(err, GenerationError::ModelRequired),
+                "{modality:?}: {err:?}"
+            );
+            assert!(err.to_string().contains("model is required"), "{err}");
+        }
+    }
+
+    /// A blank model string is not a pin either.
+    #[test]
+    fn blank_model_is_refused_as_unpinned() {
+        let req = GenerationRequest {
+            modality: GenerationModality::Image,
+            prompt: "x".to_string(),
+            model: Some("   ".to_string()),
+            requirements: GenerationRequirements::default(),
+            params: serde_json::json!({}),
+        };
+        assert!(matches!(
+            OpenAiGenerationProvider::require_model(&req),
+            Err(GenerationError::ModelRequired)
+        ));
+    }
+
+    /// A padded pin resolves to its trimmed model name.
+    #[test]
+    fn padded_model_pin_is_trimmed() {
+        let req = GenerationRequest {
+            modality: GenerationModality::Image,
+            prompt: "x".to_string(),
+            model: Some("  dall-e-3  ".to_string()),
+            requirements: GenerationRequirements::default(),
+            params: serde_json::json!({}),
+        };
+        assert_eq!(
+            OpenAiGenerationProvider::require_model(&req).unwrap(),
+            "dall-e-3"
+        );
     }
 }
