@@ -9,7 +9,8 @@ name = "plana-tauri"
 # It used to inherit [workspace.package] (0.1.51), which would have jumped
 # the crates.io line 31 versions on the next `cargo-v*` tag. Registered in
 # .versions.toml [exempt.cargo].
-version = "0.5.0"
+# 0.6.0 answers the 0.16.0 minor wave: plana-rpc-client ^0.7 and umbrella ^0.16.
+version = "0.6.0"
 edition.workspace = true
 rust-version.workspace = true
 license-file.workspace = true
@@ -24,7 +25,7 @@ categories = ["gui", "network-programming"]
 # wire module, so the frame and its error type are named on this dependency
 # directly rather than reached through a hop that could move.
 plana = { workspace = true }
-plana-rpc-client = { version = "^0.6", path = "../rpc-client" }
+plana-rpc-client = { version = "^0.7", path = "../rpc-client" }
 futures = { workspace = true }
 serde_json = { workspace = true }
 tauri = { version = "^2", optional = true }
