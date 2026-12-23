@@ -53,13 +53,15 @@ impl OpenAiGenerationProvider {
 
     /// The model this provider call runs against. A provider is a concrete
     /// API client and cannot pick a model: an unpinned request (`model: None`)
-    /// means the router was expected to fill it in first, and is refused
-    /// with `ModelRequired` instead of silently inventing one.
+    /// or a blank pin means the router was expected to resolve one first,
+    /// and is refused with `ModelRequired` instead of silently inventing a
+    /// model. A padded pin resolves to its trimmed name.
     fn require_model<'a>(request: &'a GenerationRequest) -> Result<&'a str, GenerationError> {
         request
             .model
             .as_deref()
-            .filter(|m| !m.trim().is_empty())
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
             .ok_or(GenerationError::ModelRequired)
     }
     fn build_headers(&self, api_key: &str) -> Result<reqwest::header::HeaderMap> {
@@ -373,22 +375,35 @@ mod tests {
     use crate::generation::GenerationRequirements;
 
     /// An unpinned request (`model: None`) is refused with `ModelRequired`
-    /// before any network call — the router must resolve the model first.
+    /// on EVERY modality path (image, audio, video) before any network
+    /// call — the router must resolve the model first.
     #[tokio::test]
     async fn unpinned_request_fails_with_model_required() {
         // The reqwest client needs a rustls crypto provider installed first.
         #[allow(deprecated)] // rustls 0.23: ring has no post-quantum algorithms (test-only install)
         let _ = rustls::crypto::ring::default_provider().install_default();
         let provider = OpenAiGenerationProvider::new();
-        let req = GenerationRequest {
-            modality: GenerationModality::Image,
-            prompt: "x".to_string(),
-            model: None,
-            requirements: GenerationRequirements::default(),
-            params: serde_json::json!({}),
-        };
-        let err = provider.generate(req).await.unwrap_err();
-        assert!(matches!(err, GenerationError::ModelRequired), "{err:?}");
+        // The crate-root re-export is the public error name (lib.rs).
+        let _ = crate::GenerationError::ModelRequired;
+        for modality in [
+            GenerationModality::Image,
+            GenerationModality::Audio,
+            GenerationModality::Video,
+        ] {
+            let req = GenerationRequest {
+                modality: modality.clone(),
+                prompt: "x".to_string(),
+                model: None,
+                requirements: GenerationRequirements::default(),
+                params: serde_json::json!({}),
+            };
+            let err = provider.generate(req).await.unwrap_err();
+            assert!(
+                matches!(err, GenerationError::ModelRequired),
+                "{modality:?}: {err:?}"
+            );
+            assert!(err.to_string().contains("model is required"), "{err}");
+        }
     }
 
     /// A blank model string is not a pin either.
@@ -405,5 +420,21 @@ mod tests {
             OpenAiGenerationProvider::require_model(&req),
             Err(GenerationError::ModelRequired)
         ));
+    }
+
+    /// A padded pin resolves to its trimmed model name.
+    #[test]
+    fn padded_model_pin_is_trimmed() {
+        let req = GenerationRequest {
+            modality: GenerationModality::Image,
+            prompt: "x".to_string(),
+            model: Some("  dall-e-3  ".to_string()),
+            requirements: GenerationRequirements::default(),
+            params: serde_json::json!({}),
+        };
+        assert_eq!(
+            OpenAiGenerationProvider::require_model(&req).unwrap(),
+            "dall-e-3"
+        );
     }
 }

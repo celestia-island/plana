@@ -190,6 +190,9 @@ mod tests {
         .expect("model may be omitted");
         assert_eq!(req.model, None);
         assert_eq!(req.requirements, GenerationRequirements::default());
+        // The crate-root re-exports are the public names (lib.rs).
+        let _: &crate::GenerationRequest = &req;
+        let _: crate::GenerationRequirements = req.requirements.clone();
     }
 
     /// Requirements round-trip and default every omitted field.
@@ -243,5 +246,38 @@ mod tests {
             "unpinned model is omitted: {value}"
         );
         assert_eq!(value["requirements"], serde_json::json!({}), "{value}");
+    }
+
+    /// A partial `requirements` object defaults every omitted field
+    /// (the bool and vec fields carry `#[serde(default)]` too).
+    #[test]
+    fn partial_requirements_object_defaults_the_rest() {
+        let req: GenerationRequest = serde_json::from_value(serde_json::json!({
+            "modality": "image",
+            "prompt": "x",
+            "requirements": { "format": "png" },
+            "params": {},
+        }))
+        .expect("partial requirements parse");
+        assert_eq!(
+            req.requirements,
+            GenerationRequirements {
+                format: Some("png".to_string()),
+                ..GenerationRequirements::default()
+            }
+        );
+    }
+
+    /// An explicit `"model": null` is the same as omitting the pin.
+    #[test]
+    fn null_model_is_unpinned() {
+        let req: GenerationRequest = serde_json::from_value(serde_json::json!({
+            "modality": "image",
+            "prompt": "x",
+            "model": null,
+            "params": {},
+        }))
+        .expect("null model parses");
+        assert_eq!(req.model, None);
     }
 }
