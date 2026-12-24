@@ -40,6 +40,10 @@ name = "plana-state-sync"
 # 0.14 → 0.15 underneath (the dependents of this crate republish on it).
 # 0.15.0 answers the 0.16.0 minor wave: it takes plana ^0.16, plana-core ^0.16,
 # plana-domain-agent ^0.16, plana-text ^0.16 and plana-celestia-types ^0.12.
+# The workspace celestia-types line moved to ^0.13 underneath (the
+# NodeOwnershipChanged path, plana #692) and this crate inherits it.
+# The workspace celestia-types line moved to ^0.13 underneath (the
+# NodeOwnershipChanged path, plana #692) and this crate inherits it.
 version = "0.15.0"
 edition.workspace = true
 rust-version.workspace = true
