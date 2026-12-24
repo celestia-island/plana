@@ -1,7 +1,9 @@
 [package]
 name = "plana-celestia-types"
-# 0.12.0 answers the 0.16.0 minor wave: it takes the umbrella plana ^0.16.
-version = "0.12.0"
+# 0.13.0 adds the Topology.NodeOwnershipChanged path (evernight `device.transfer`
+# stale-snapshot refusal -32026; the chest follow-up wave wires the mapping).
+# Takes the umbrella ^0.16.
+version = "0.13.0"
 edition = "2021"
 rust-version.workspace = true
 authors.workspace = true
