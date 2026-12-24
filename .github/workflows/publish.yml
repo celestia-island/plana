@@ -209,11 +209,12 @@ jobs:
           # order below is load-bearing: llm-provider before core (core
           # takes plana-llm-provider from the workspace), and the umbrella
           # before celestia-types (it takes `plana = { workspace = true }`
-          # since #159's umbrella re-export; the 0.10.0 tag run died exactly
-          # there). The umbrella itself depends on plana-config only — the
-          # old note's "umbrella needs plana-core" was never a dependency
-          # edge — and the pins have moved on with every wave since (^0.16
-          # today); the ORDER is what the lesson is about.
+          # since #327 folded protocol-core into the umbrella; the 0.10.0 tag
+          # run died exactly there). The umbrella itself depends on
+          # plana-config only — the old note's "umbrella needs plana-core"
+          # was never a dependency edge — and the version pins have moved
+          # on with every wave since (the umbrella line is ^0.16 today);
+          # the ORDER is what the lesson is about.
           publish_crate plana-llm-provider packages/llm_provider/Cargo.toml
           publish_crate plana-core packages/core/Cargo.toml
           publish_crate plana packages/plana/Cargo.toml
@@ -249,8 +250,8 @@ jobs:
           # within the batch; state-sync carries the local wire
           # ContainerStatus because the cherino git dependency was cut from
           # its manifest in this same PR (cherino was not on crates.io at
-          # the time; it joined the registry with 0.1.7 and the workspace
-          # now takes it from there).
+          # the time; its first complete release, all three crates at 0.1.7,
+          # came days later and the workspace now takes it from there).
           publish_crate plana-macros packages/macros/Cargo.toml
           publish_crate plana-text packages/text/Cargo.toml
           # plana-billing (W5 2026-11-07): wallet contract crate, no
