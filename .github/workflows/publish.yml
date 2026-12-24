@@ -6,11 +6,12 @@ name: Publish crates.io
 # `npm-v<version>` line (migrated from the retired `plana-npm-v*` prefix,
 # versioning-audit B1 2026-11-04) — the two families advance independently. The
 # `<version>` in the tag is the umbrella crate `packages/plana` version (the
-# crate that tracks the crates release wave). The other publishable crates keep
-# their own independent lines (plana-rpc-client, plana-celestia-types,
-# plana-rpc-server, plana-tauri — read the current line in each manifest, not
-# here) and each decides for itself whether it still has to ship, by asking
-# crates.io about its own manifest version.
+# crate that tracks the crates release wave). Ten publishable crates keep
+# their own independent lines rather than the workspace version — read each
+# manifest for the current line, never this comment (a named list here went
+# stale twice: 4 named while 9–10 carried their own). Each decides for
+# itself whether it still has to ship, by asking crates.io about its own
+# manifest version.
 #
 # Two rules this replaces (2026-10-24 audit UP-06):
 #
@@ -28,7 +29,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to publish (must equal packages/plana, e.g. 0.2.1)"
+        description: "Version to publish (must equal packages/plana, e.g. 0.16.0)"
         required: true
         type: string
 
