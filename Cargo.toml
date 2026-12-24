@@ -70,7 +70,7 @@ plana_state_sync = { path = "packages/state_types", version = "^0.15", package =
 plana_text = { path = "packages/text", version = "^0.16", package = "plana-text" }
 
 plana = { version = "^0.16", path = "packages/plana" }
-# 0.13 carries the Topology.NodeOwnershipChanged path (chest #3337).
+# 0.13 carries the Topology.NodeOwnershipChanged path (the chest follow-up wave wires it).
 plana-celestia-types = { version = "^0.13", path = "packages/celestia-types" }
 
 # Container toolkit extracted to the cherino repo (P1 atomic switch):

@@ -1,7 +1,8 @@
 [package]
 name = "plana-celestia-types"
 # 0.13.0 adds the Topology.NodeOwnershipChanged path (evernight `device.transfer`
-# stale-snapshot refusal -32026; consumed by chest #3337). Takes the umbrella ^0.16.
+# stale-snapshot refusal -32026; the chest follow-up wave wires the mapping).
+# Takes the umbrella ^0.16.
 version = "0.13.0"
 edition = "2021"
 rust-version.workspace = true
