@@ -624,6 +624,10 @@ derive_enum!(
         NodeIdShapeInvalid,
         NodeIdModeRequired,
         HostRequired,
+        /// The caller stated an `expected_owner` snapshot that no longer
+        /// matches the stored owner (evernight `device.transfer` -32026):
+        /// the roster the caller judged from is stale and must be re-read.
+        NodeOwnershipChanged,
     }
 );
 
@@ -641,6 +645,7 @@ impl TopologyErrors {
             Self::NodeIdShapeInvalid => TOPOLOGY_PATHS[7],
             Self::NodeIdModeRequired => TOPOLOGY_PATHS[8],
             Self::HostRequired => TOPOLOGY_PATHS[9],
+            Self::NodeOwnershipChanged => TOPOLOGY_PATHS[10],
         }
     }
 }
@@ -663,6 +668,7 @@ pub const TOPOLOGY_PATHS: &[&str] = &[
     "Topology.NodeIdShapeInvalid",
     "Topology.NodeIdModeRequired",
     "Topology.HostRequired",
+    "Topology.NodeOwnershipChanged",
 ];
 
 // ── Console (chest's operator/ops faces: danger, infra_repair, ci_ops,
@@ -1540,7 +1546,11 @@ mod tests {
             "Topology.NodeIdModeRequired"
         );
         assert_eq!(TopologyErrors::HostRequired.path(), "Topology.HostRequired");
-        assert_eq!(TOPOLOGY_PATHS.len(), 10);
+        assert_eq!(
+            TopologyErrors::NodeOwnershipChanged.path(),
+            "Topology.NodeOwnershipChanged"
+        );
+        assert_eq!(TOPOLOGY_PATHS.len(), 11);
     }
 
     #[test]

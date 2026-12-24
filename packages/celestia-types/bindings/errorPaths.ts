@@ -148,6 +148,7 @@ export const TOPOLOGY_ERROR_PATHS = {
   NodeIdShapeInvalid: "Topology.NodeIdShapeInvalid",
   NodeIdModeRequired: "Topology.NodeIdModeRequired",
   HostRequired: "Topology.HostRequired",
+  NodeOwnershipChanged: "Topology.NodeOwnershipChanged",
 } as const;
 
 /** Console tree paths (chest's operator/ops faces). */
@@ -390,6 +391,7 @@ export const ERROR_PATHS = [
   "Topology.NodeIdShapeInvalid",
   "Topology.NodeIdModeRequired",
   "Topology.HostRequired",
+  "Topology.NodeOwnershipChanged",
   "Console.CiNotConfigured",
   "Console.CiWatchlistEmpty",
   "Console.CdNotConfigured",
