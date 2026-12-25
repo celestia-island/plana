@@ -704,6 +704,35 @@ mod tests {
         }
     }
 
+    /// A batch of only scalars (strings, numbers, nested arrays) over the
+    /// item cap answers exactly ONE `-32600` object on the caps path — a
+    /// scalar is neither a call nor a notification, so the batch is not
+    /// "all notifications" and may not go silent. This pins the caps path of
+    /// the object-only `is_notification` rule (the dispatch path is pinned by
+    /// the `not-an-object` item in the dispatch test). MUT:scalar-batch-cap
+    #[tokio::test]
+    async fn a_batch_of_scalars_over_the_cap_answers_one_refusal() {
+        let server = server();
+        let scalars: Vec<Value> = (0..65)
+            .map(|n| match n % 3 {
+                0 => json!(format!("s{n}")),
+                1 => json!(n),
+                _ => json!([n]),
+            })
+            .collect();
+        let batch = Value::Array(scalars);
+        let refused = server
+            .admit_message(&batch)
+            .expect("an all-scalar over-cap batch is answered, not silent");
+        assert!(refused.is_object(), "one object: {refused}");
+        assert_eq!(refused["error"]["code"], error_codes::INVALID_REQUEST);
+        assert_eq!(refused["id"], Value::Null);
+        // Through the dispatcher the same single object (not an array of 65).
+        let again = dispatch(&server, batch).await;
+        assert!(again.is_object(), "{again}");
+        assert_eq!(again["error"]["code"], error_codes::INVALID_REQUEST);
+    }
+
     #[tokio::test]
     async fn unknown_method_is_method_not_found() {
         let response = dispatch(&server(), request(json!(5), "frobnicate", json!({}))).await;

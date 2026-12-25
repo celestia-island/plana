@@ -559,6 +559,100 @@ mod tests {
         );
     }
 
+    /// The busy path keeps the object-only classification too: a scalar
+    /// item in a refused batch is neither a call nor a notification, so it
+    /// gets its own `-32001` object instead of being dropped as a
+    /// notification would be. MUT:scalar-batch-busy
+    #[test]
+    fn a_scalar_item_in_a_refused_batch_gets_its_own_busy_object() {
+        let batch = serde_json::json!([
+            {"method": "tools/call", "id": 1},
+            "a scalar",
+            42,
+            {"method": "tools/call"},
+        ]);
+        let line = busy_line(&batch, usize::MAX).unwrap();
+        let answers: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let items = answers.as_array().expect("an array");
+        assert_eq!(
+            items.len(),
+            3,
+            "the two scalars and the id-bearing call: {answers}"
+        );
+        assert!(items[0]["id"] == 1);
+        assert!(items[1]["id"].is_null() && items[2]["id"].is_null());
+        assert!(items.iter().all(|item| item["error"]["code"] == BUSY_CODE));
+    }
+
+    /// The busy byte cap is inclusive at exactly the cap: a busy array of
+    /// exactly `DEFAULT_MAX_BUSY_BYTES` bytes is answered as the array; one
+    /// byte more collapses to a single `-32001` object. MUT:busy-cap-boundary
+    #[test]
+    fn the_busy_byte_cap_is_inclusive_at_exactly_the_cap() {
+        // One busy object is a fixed-shape JSON line; the array adds two
+        // brackets and one comma per join. Measure two items once and solve
+        // for the count and the padding instead of re-serialising in a loop.
+        let one = |id: String| serde_json::json!({"method": "tools/call", "id": id});
+        let measure = |items: &[serde_json::Value]| {
+            busy_line(&serde_json::Value::Array(items.to_vec()), usize::MAX)
+                .unwrap()
+                .len()
+        };
+        let cap = DEFAULT_MAX_BUSY_BYTES;
+        let per_item = (measure(&[one("x".to_owned()), one("y".to_owned())]) - 2) / 2;
+        // n items of a 1-char id: the largest count whose array stays under
+        // the cap (the per-item division rounds, so step down until it fits).
+        let mut n = (cap.saturating_sub(2)) / per_item;
+        let build = |n: usize| -> Vec<serde_json::Value> {
+            (0..n)
+                .map(|k| {
+                    one(if k + 1 == n {
+                        "z".to_owned()
+                    } else {
+                        "x".to_owned()
+                    })
+                })
+                .collect()
+        };
+        while measure(&build(n)) > cap {
+            n -= 1;
+        }
+        let items = build(n);
+        let base = measure(&items);
+        let pad = cap - base; // extra chars on the last id land exactly on the cap
+        let mut exact = items.clone();
+        exact[n - 1] = one(format!("{}z", "p".repeat(pad)));
+        let exact_line = busy_line(&serde_json::Value::Array(exact.clone()), usize::MAX).unwrap();
+        assert_eq!(exact_line.len(), cap, "the array is exactly at the cap");
+        let at_cap = busy_line(&serde_json::Value::Array(exact), cap).unwrap();
+        let at_cap: serde_json::Value = serde_json::from_str(&at_cap).unwrap();
+        assert!(
+            at_cap.is_array(),
+            "exactly at the cap is NOT collapsed: {at_cap}"
+        );
+        let mut over = items;
+        over[n - 1] = one(format!("{}z", "p".repeat(pad + 1)));
+        let over_line = busy_line(&serde_json::Value::Array(over), cap).unwrap();
+        assert!(over_line.len() <= cap, "{}", over_line.len());
+        let over: serde_json::Value = serde_json::from_str(&over_line).unwrap();
+        assert!(
+            over.is_object() && over["id"].is_null(),
+            "one byte over collapses: {over}"
+        );
+    }
+
+    /// The default busy bound is exactly 64 KiB (2^16 bytes): the value the
+    /// docs and the inclusive-cap test rely on. MUT:busy-cap-constant
+    #[test]
+    fn the_default_busy_bound_is_exactly_64_kib() {
+        assert_eq!(DEFAULT_MAX_BUSY_BYTES, 64 * 1024);
+        assert_eq!(DEFAULT_MAX_BUSY_BYTES, 1 << 16);
+        assert_eq!(
+            StdioConfig::default().max_busy_bytes,
+            DEFAULT_MAX_BUSY_BYTES
+        );
+    }
+
     /// An I/O error still ends the loop with an error (only bad bytes are
     /// skipped).
     #[tokio::test]
