@@ -6917,6 +6917,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "plana-mcp-server"
+version = "0.16.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "plana",
+ "reqwest 0.13.5",
+ "rustls",
+ "secrecy 0.8.0",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "plana-prompt"
 version = "0.16.0"
 dependencies = [

@@ -6,6 +6,7 @@ members = [
     "packages/celestia-types",
     "packages/rpc-server",
     "packages/rpc-client",
+    "packages/mcp-server",
     "packages/tauri",
     "packages/dispatch-client",
     "packages/billing",
