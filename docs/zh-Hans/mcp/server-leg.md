@@ -44,8 +44,9 @@ Protocol（MCP）工具，使外部 agent harness（Claude Code、Codex、OpenCo
 | 任意 `notifications/*` | 不响应 |
 | 其他一切 | `-32601` |
 
-规则：请求 `id` 原样回显（字符串或数字）；`null` 或缺省的 `id` 是通知，不回复；
-`jsonrpc` 必须恰为 `"2.0"`；标量（非对象）消息答 `-32600`、`id: null`。服务端在
+规则：对请求的每条应答都原样回显其 `id`（字符串或数字）；`null` 或缺省的 `id` 是
+通知，不回复——分发器与 stdio 腿的 `Busy` 拒答都遵守这一点；`jsonrpc` 必须恰为
+`"2.0"`；标量（非对象）消息答 `-32600`、`id: null`。服务端在
 调用之间不保留任何状态——`initialize` 可以重复、跳过或与调用交错。
 
 ## 3. 协议版本协商
@@ -76,6 +77,12 @@ Streamable HTTP 传输——它的 HTTP 形态是 HTTP+SSE，本腿不提供，�
 更新的服务端以单个 `-32600` 拒绝数组（该版本删掉了批量）。空批量答 `-32600`；批量里
 的非对象元素在数组内各自答 `-32600`。
 
+**批量上限。** 批量项数超过 `BatchLimits::max_batch_items`（默认 `DEFAULT_MAX_BATCH_ITEMS`
+= 64）或其中 `tools/call` 项超过 `max_batch_calls`（默认 64）时，整批在任何一项运行前
+以单个 `-32600` 拒绝；`McpServer::with_batch_limits` 可改。被拒批量若全是通知则不回包。
+被分派的批量会一次性物化全部应答，峰值内存 ≤ `max_batch_items` × 单条应答大小——
+这正是设上限的理由。
+
 ## 4. 传输
 
 **stdio**（`run_stdio`）：stdin/stdout 上的换行分隔 JSON-RPC；stdout 只写响应，通知
@@ -85,11 +92,14 @@ Streamable HTTP 传输——它的 HTTP 形态是 HTTP+SSE，本腿不提供，�
 - **行长**——一行在换行前至多 `max_line_bytes` 字节（默认 `DEFAULT_MAX_LINE_BYTES`
   = 1 MiB，远高于任何 `tools/call` 信封）。读端同时只持有行前缀加一个缓冲块；超限行
   被排到换行并答 `-32000`（`id` 为 `null`）——会话继续。
-- **并发调用**——同时在飞的 `tools/call` 消息（含一次调用的批量算一条）至多
-  `max_in_flight_calls` 条（默认 8）。`initialize`、`ping`、各 list 与畸形输入由读端
-  内联应答、不占许可也不起任务，所以慢调用永远不会堵住它们；超上限的调用立刻以
-  `-32001`（`Busy`，回显 `id`）拒绝而不是排队——排队会把读端连同后面的 `ping` 一起
-  卡住。消费方按它对自己 `busy` 的重试方式重试。
+- **并发调用**——按项计费：每条消息按其 `tools/call` 项数占许可（单条调用占 1；批量
+  每个调用项占 1，且在运行前一次性拿齐），上限 `max_in_flight_calls`（默认 8）。
+  `initialize`、`ping`、各 list、畸形输入与不含 `tools/call` 的批量由读端内联应答、不占
+  许可也不起任务，所以慢调用永远不会堵住它们；参数畸形的 `tools/call` 仍占许可（计费
+  先于分派）。拿不齐许可的消息立刻以 `-32001`（`Busy`）拒绝而不是排队——排队会把读端
+  连同后面的 `ping` 一起卡住。拒答保持 JSON-RPC 形状：请求回一条带自身 id 的错误对象，
+  批量回一个数组、每个带 id 的项各一条错误对象，通知不回。消费方按它对自己 `busy`
+  的重试方式重试。
 - **坏字节**——非 UTF-8 的行答 `-32700`（`id` 为 `null`）并跳过；只有真正的 I/O 错误
   才结束会话。
 
@@ -136,3 +146,5 @@ stdio 腿不做鉴权：谁拥有管道，谁就拥有进程。HTTP 腿由 `Bear
 自身集合。`server/discover`（`2026-07-28`）未实现：本腿只答旧式 `initialize` 形态。
 连接并发、超时与调用速率限制归宿主——本腿限的是请求体与 stdio 行，不是请求速率。每一项
 都等到有消费者需要时再加；契约的形状保证它们能装进 `McpHandler` 之后而不改动两条传输。
+（`McpServer::handle_line` 是公开的便捷方法——解析一行并分派——留给自己做分帧的调用方；
+两条腿都用 `handle_message`。）

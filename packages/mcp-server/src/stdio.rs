@@ -17,15 +17,23 @@
 //!   continues. 1 MiB is orders of magnitude above a `tools/call` envelope
 //!   and below any per-process memory concern.
 //! - **Concurrent calls** — at most [`StdioConfig::max_in_flight_calls`]
-//!   `tools/call` messages (a batch counts as one) are dispatched at a time
-//!   (default [`DEFAULT_MAX_IN_FLIGHT_CALLS`] = 8). Every other request
-//!   (`initialize`, `ping`, list, malformed input) is answered inline by the
+//!   `tools/call` items are in flight at a time (default
+//!   [`DEFAULT_MAX_IN_FLIGHT_CALLS`] = 8). A message is **charged per item**: a
+//!   single `tools/call` takes one permit and a batch takes one per
+//!   `tools/call` item in it, taken together (`acquire_many`) before anything
+//!   runs. Every other request (`initialize`, `ping`, the list methods,
+//!   malformed input, a batch without `tools/call`) is answered inline by the
 //!   reader without a permit and without a task, so a slow call never blocks
 //!   them and the task count never exceeds the permit count plus the fixed
-//!   loop tasks. One call over the cap is refused immediately with `-32001`
-//!   (`BUSY`) instead of queueing — queueing would stall the reader, and
-//!   with it the `ping` behind the queue. The consuming harness retries a
-//!   busy call the way it retries an `agent_busy` turn.
+//!   loop tasks. A message that cannot get all its permits is refused at once
+//!   with `-32001` (`BUSY`) instead of queueing — queueing would stall the
+//!   reader, and with it the `ping` behind the queue. The busy answer follows
+//!   JSON-RPC's shapes: a request gets one error object with its own `id`, a
+//!   batch gets one error object **per item that has an id** inside an array,
+//!   and a notification (no id) gets nothing. A `tools/call` whose params are
+//!   malformed still takes its permit: charging happens before dispatch.
+//!   The consuming harness retries a busy call the way it retries an
+//!   `agent_busy` turn.
 //! - **Bad bytes** — a line that is not UTF-8 is answered `-32700`
 //!   (`id: null`) and skipped; only a real I/O error ends the session.
 
@@ -165,35 +173,35 @@ where
                     continue;
                 }
             };
-            if is_heavy(&message) {
-                let Ok(permit) = calls.clone().try_acquire_owned() else {
-                    let refusal = error_line(
-                        message
-                            .get("id")
-                            .cloned()
-                            .unwrap_or(serde_json::Value::Null),
-                        BUSY_CODE,
-                        "Busy: too many concurrent tool calls; retry later",
-                    );
-                    if responses.send(refusal).await.is_err() {
+            let permits = permits_needed(&message);
+            if permits == 0 {
+                if let Some(response) = server.handle_message(&message).await
+                    && responses.send(response.to_string()).await.is_err()
+                {
+                    break;
+                }
+                continue;
+            }
+            // Charged per item, taken together: the batch either gets every
+            // permit it needs or none, so a batch never waits on itself.
+            let Ok(permits) = calls.clone().try_acquire_many_owned(permits as u32) else {
+                for line in busy_lines(&message) {
+                    if responses.send(line).await.is_err() {
                         break;
                     }
-                    continue;
-                };
-                let server = server.clone();
-                let responses = responses.clone();
-                tokio::spawn(async move {
-                    let response = server.handle_message(&message).await;
-                    if let Some(response) = response {
-                        let _ = responses.send(response.to_string()).await;
-                    }
-                    drop(permit);
-                });
-            } else if let Some(response) = server.handle_message(&message).await
-                && responses.send(response.to_string()).await.is_err()
-            {
-                break;
-            }
+                }
+                continue;
+            };
+            let server = server.clone();
+            let responses = responses.clone();
+            tokio::spawn(async move {
+                // The permits live as long as the task: released when it ends.
+                let _permits = permits;
+                let response = server.handle_message(&message).await;
+                if let Some(response) = response {
+                    let _ = responses.send(response.to_string()).await;
+                }
+            });
         }
         drop(responses);
         Ok::<(), io::Error>(())
@@ -268,15 +276,54 @@ async fn read_frame<R: AsyncBufRead + Unpin>(
     }
 }
 
-/// Whether a message is a tool call (or a batch containing one): the only
-/// requests that may block, and the only ones that need an in-flight permit.
-fn is_heavy(message: &serde_json::Value) -> bool {
-    let is_call = |value: &serde_json::Value| {
-        value.get("method").and_then(serde_json::Value::as_str) == Some("tools/call")
+/// How many in-flight permits a message needs: one per `tools/call` item
+/// (a single message is a one-item batch for this purpose), nothing for
+/// anything else.
+fn permits_needed(message: &serde_json::Value) -> usize {
+    match message.as_array() {
+        Some(items) => items
+            .iter()
+            .filter(|item| crate::server::is_call(item))
+            .count(),
+        None => usize::from(crate::server::is_call(message)),
+    }
+}
+
+/// The busy answer for a message that could not get its permits, in
+/// JSON-RPC shape: nothing for a notification; one error object with the
+/// request's own id; for a batch, one error object per item that has an id,
+/// as a single array line (an all-notification batch gets nothing).
+fn busy_lines(message: &serde_json::Value) -> Vec<String> {
+    let busy = |id: serde_json::Value| {
+        error_line(
+            id,
+            BUSY_CODE,
+            "Busy: too many concurrent tool calls; retry later",
+        )
     };
     match message.as_array() {
-        Some(items) => items.iter().any(is_call),
-        None => is_call(message),
+        Some(items) => {
+            let errors: Vec<serde_json::Value> = items
+                .iter()
+                .filter(|item| !crate::server::is_notification(item))
+                .map(|item| {
+                    serde_json::from_str(&busy(crate::server::id_of(item)))
+                        .expect("error_line is JSON")
+                })
+                .collect();
+            if errors.is_empty() {
+                Vec::new()
+            } else {
+                vec![serde_json::Value::Array(errors).to_string()]
+            }
+        }
+        None => {
+            if crate::server::is_notification(message) {
+                Vec::new()
+            } else {
+                vec![busy(crate::server::id_of(message))]
+            }
+        }
     }
 }
 
@@ -385,17 +432,57 @@ mod tests {
         }
     }
 
+    /// Permits are charged per `tools/call` item: one for a single call, one
+    /// per call inside a batch, none for anything else. MUT:batch-item-charge
     #[test]
-    fn is_heavy_only_for_tool_calls_and_batches_with_one() {
-        assert!(is_heavy(&serde_json::json!({"method": "tools/call"})));
-        assert!(!is_heavy(&serde_json::json!({"method": "ping"})));
-        assert!(!is_heavy(&serde_json::json!({"method": "tools/list"})));
-        assert!(is_heavy(&serde_json::json!([
-            {"method": "ping"},
-            {"method": "tools/call"}
-        ])));
-        assert!(!is_heavy(&serde_json::json!([{"method": "ping"}])));
-        assert!(!is_heavy(&serde_json::json!("tools/call")));
+    fn permits_are_charged_per_tools_call_item() {
+        assert_eq!(
+            permits_needed(&serde_json::json!({"method": "tools/call"})),
+            1
+        );
+        assert_eq!(permits_needed(&serde_json::json!({"method": "ping"})), 0);
+        assert_eq!(
+            permits_needed(&serde_json::json!({"method": "tools/list"})),
+            0
+        );
+        assert_eq!(
+            permits_needed(&serde_json::json!([
+                {"method": "ping"},
+                {"method": "tools/call"},
+                {"method": "tools/call", "id": 3},
+            ])),
+            2
+        );
+        assert_eq!(permits_needed(&serde_json::json!([{"method": "ping"}])), 0);
+        assert_eq!(permits_needed(&serde_json::json!("tools/call")), 0);
+    }
+
+    /// The busy answer keeps JSON-RPC's shapes: nothing for a notification,
+    /// one object with the request's id, an array with one object per id-bearing
+    /// item for a batch, nothing for an all-notification batch.
+    /// MUT:busy-shape
+    #[test]
+    fn busy_answers_follow_jsonrpc_shapes() {
+        assert!(busy_lines(&serde_json::json!({"method": "tools/call"})).is_empty());
+        assert!(busy_lines(&serde_json::json!({"method": "tools/call", "id": null})).is_empty());
+        let single = busy_lines(&serde_json::json!({"method": "tools/call", "id": "a"}));
+        assert_eq!(single.len(), 1);
+        let single: serde_json::Value = serde_json::from_str(&single[0]).unwrap();
+        assert_eq!(single["id"], "a");
+        assert_eq!(single["error"]["code"], BUSY_CODE);
+        let batch = busy_lines(&serde_json::json!([
+            {"method": "tools/call", "id": 1},
+            {"method": "tools/call"},
+            {"method": "tools/call", "id": 2},
+        ]));
+        assert_eq!(batch.len(), 1);
+        let batch: serde_json::Value = serde_json::from_str(&batch[0]).unwrap();
+        let items = batch.as_array().expect("a batch answers an array");
+        assert_eq!(items.len(), 2, "one per id-bearing item: {batch}");
+        assert_eq!(items[0]["id"], 1);
+        assert_eq!(items[1]["id"], 2);
+        assert!(items.iter().all(|item| item["error"]["code"] == BUSY_CODE));
+        assert!(busy_lines(&serde_json::json!([{"method": "tools/call"}])).is_empty());
     }
 
     /// An I/O error still ends the loop with an error (only bad bytes are

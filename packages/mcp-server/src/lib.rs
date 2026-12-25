@@ -89,7 +89,7 @@ pub use protocol::{
     BATCHING_REMOVED_IN, LATEST_PROTOCOL_VERSION, STREAMABLE_HTTP_PROTOCOL_VERSIONS,
     SUPPORTED_PROTOCOL_VERSIONS, ServerInfo, VersionSet, VersionSetError,
 };
-pub use server::McpServer;
+pub use server::{BatchLimits, DEFAULT_MAX_BATCH_ITEMS, McpServer};
 pub use stdio::{
     BUSY_CODE, DEFAULT_MAX_IN_FLIGHT_CALLS, DEFAULT_MAX_LINE_BYTES, LINE_TOO_LONG_CODE,
     StdioConfig, run_stdio, run_stdio_on, run_stdio_on_with_config,

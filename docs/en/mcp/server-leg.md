@@ -48,9 +48,11 @@ maximum and `-32001` on a `tools/call` refused by the stdio in-flight cap.
 | any `notifications/*` | no response |
 | anything else | `-32601` |
 
-Rules: the request `id` is echoed verbatim (string or number); a `null` or
-absent `id` is a notification and gets no reply; `jsonrpc` must be exactly
-`"2.0"`; a scalar (non-object) message answers `-32600` with `id: null`. The
+Rules: the request `id` is echoed verbatim (string or number) on every answer
+to a request; a `null` or absent `id` is a notification and gets no reply —
+from the dispatcher and from the stdio leg's `Busy` refusal alike; `jsonrpc`
+must be exactly `"2.0"`; a scalar (non-object) message answers `-32600` with
+`id: null`. The
 server keeps no state between calls — `initialize` may be repeated, skipped or
 interleaved with calls.
 
@@ -89,6 +91,14 @@ revision is `2025-06-18` or later refuses the array with one `-32600` (batching
 was removed in that revision). An empty batch answers `-32600`; a non-object
 batch element answers its own `-32600` inside the array.
 
+**Batch caps.** A batch is also refused whole — one `-32600` before any item
+runs — when it has more than `BatchLimits::max_batch_items` items (default
+`DEFAULT_MAX_BATCH_ITEMS` = 64) or more than `max_batch_calls` `tools/call`
+items (default 64); `McpServer::with_batch_limits` changes both. A refused
+batch answers nothing when every item is a notification. A dispatched batch
+materialises all its answers at once, so its peak memory is bounded by
+`max_batch_items` × the size of one answer — the reason for the cap.
+
 ## 4. Transports
 
 **stdio** (`run_stdio`): newline-delimited JSON-RPC on stdin/stdout; stdout
@@ -102,12 +112,17 @@ Three bounds:
   envelope). The reader holds at most the line prefix plus one buffer chunk; an
   over-long line is drained to its newline and answered `-32000` (id `null`) —
   the session continues.
-- **Concurrent calls** — at most `max_in_flight_calls` `tools/call` messages (a
-  batch containing one counts as one) are in flight at once (default 8).
-  `initialize`, `ping`, the list calls and malformed input are answered inline
-  with no permit and no task, so a slow call never delays them; one call over
-  the cap is refused immediately with `-32001` (`Busy`, id echoed) instead of
-  queueing — queueing would stall the reader and the `ping` behind it. The
+- **Concurrent calls** — a message is charged one permit per `tools/call` item
+  (a single call: one; a batch: one per call item, taken together before
+  anything runs) out of `max_in_flight_calls` (default 8). `initialize`,
+  `ping`, the list calls, malformed input and a batch without `tools/call` are
+  answered inline with no permit and no task, so a slow call never delays them;
+  a `tools/call` whose params are malformed still takes its permit (charging
+  precedes dispatch). A message that cannot get all its permits is refused at
+  once with `-32001` (`Busy`) instead of queueing — queueing would stall the
+  reader and the `ping` behind it. The refusal keeps JSON-RPC's shapes: a
+  request gets one error object with its own id, a batch gets one array with
+  one error object per id-bearing item, a notification gets nothing. The
   consuming harness retries a busy call the way it retries its own `busy`.
 - **Bad bytes** — a line that is not UTF-8 is answered `-32700` (id `null`) and
   skipped; only a real I/O error ends the session.
@@ -168,4 +183,6 @@ implemented: this leg answers the legacy `initialize` shape only. Connection
 concurrency, timeouts and invocation rate limiting belong to the host — the leg
 caps request bodies and stdio lines, not request rates. Each item is a later
 addition once a consumer needs it; the contract is shaped so they fit behind
-`McpHandler` without changing the transports.
+`McpHandler` without changing the transports. (`McpServer::handle_line` is a
+public convenience — parse one line and dispatch — kept for callers that frame
+lines themselves; both legs use `handle_message`.)

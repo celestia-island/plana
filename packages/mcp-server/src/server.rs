@@ -16,6 +16,47 @@ use serde_json::{Value, json};
 use crate::handler::{CallToolResult, McpHandler};
 use crate::protocol::{ServerInfo, VersionSet};
 
+/// Default cap on items in one JSON-RPC batch array.
+///
+/// A batch is answered as one array, so its answers are materialised together
+/// (peak memory = items × one answer). 64 keeps that product small for any
+/// tool table while leaving room for every real harness batch (none of the
+/// harnesses tried sends more than a handful of items).
+pub const DEFAULT_MAX_BATCH_ITEMS: usize = 64;
+
+/// Caps on one JSON-RPC batch array. `max_batch_items` bounds every item (a
+/// dispatched batch materialises all its answers at once, so peak memory is
+/// at most `max_batch_items` × one answer); `max_batch_calls` bounds the
+/// `tools/call` items, each of which holds an in-flight permit on stdio.
+/// Both default to [`DEFAULT_MAX_BATCH_ITEMS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BatchLimits {
+    /// Maximum items in one batch, whatever their method.
+    pub max_batch_items: usize,
+    /// Maximum `tools/call` items in one batch.
+    pub max_batch_calls: usize,
+}
+
+impl Default for BatchLimits {
+    fn default() -> Self {
+        Self {
+            max_batch_items: DEFAULT_MAX_BATCH_ITEMS,
+            max_batch_calls: DEFAULT_MAX_BATCH_ITEMS,
+        }
+    }
+}
+
+/// The verdict on a batch array before any item is dispatched.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum BatchAdmission {
+    /// Dispatch item by item.
+    Dispatch,
+    /// Refuse the whole array with one `-32600` carrying this message;
+    /// `None` instead of a message when the array holds only notifications,
+    /// which are never answered.
+    Refuse(Option<String>),
+}
+
 /// An MCP server: identity, protocol revisions, instructions and the handler.
 ///
 /// Stateless by construction — no session, no per-connection state — so one
@@ -27,6 +68,7 @@ pub struct McpServer<H> {
     instructions: Option<String>,
     versions: VersionSet,
     versions_custom: bool,
+    batch_limits: BatchLimits,
     handler: Arc<H>,
 }
 
@@ -40,6 +82,7 @@ impl<H> McpServer<H> {
             instructions: None,
             versions: VersionSet::default(),
             versions_custom: false,
+            batch_limits: BatchLimits::default(),
             handler: Arc::new(handler),
         }
     }
@@ -59,6 +102,19 @@ impl<H> McpServer<H> {
         self.versions = versions;
         self.versions_custom = true;
         self
+    }
+
+    /// Replace the batch caps (default [`BatchLimits::default`]).
+    #[must_use]
+    pub fn with_batch_limits(mut self, limits: BatchLimits) -> Self {
+        self.batch_limits = limits;
+        self
+    }
+
+    /// The batch caps in force.
+    #[must_use]
+    pub fn batch_limits(&self) -> &BatchLimits {
+        &self.batch_limits
     }
 
     /// The identity answered as `serverInfo`.
@@ -98,6 +154,7 @@ impl<H> McpServer<H> {
             instructions: self.instructions.clone(),
             versions: self.versions.clone(),
             versions_custom: self.versions_custom,
+            batch_limits: self.batch_limits,
             handler: self.handler.clone(),
         };
         if !view.versions_custom {
@@ -125,27 +182,19 @@ impl<H: McpHandler> McpServer<H> {
     ///
     /// A JSON-RPC **batch array** is dispatched item by item while the newest
     /// revision this server supports still admits batching (below
-    /// [`crate::protocol::BATCHING_REMOVED_IN`]): the answers come back as one
-    /// array, or `None` when every item was a notification. A server whose
-    /// newest revision is `2025-06-18` or later refuses the array with one
-    /// `-32600` error.
+    /// [`BATCHING_REMOVED_IN`]) and the array fits [`Self::batch_limits`]:
+    /// the answers come back as one array, or `None` when every item was a
+    /// notification. A server whose newest revision is `2025-06-18` or later,
+    /// an empty array, or an array over either cap is refused whole with one
+    /// `-32600` (nothing when the array holds only notifications: a
+    /// notification is never answered). Peak memory of a dispatched batch is
+    /// bounded by `max_batch_items` × one answer.
     pub async fn handle_message(&self, message: &Value) -> Option<Value> {
         let Some(items) = message.as_array() else {
             return self.handle_item(message).await;
         };
-        if !self.versions.batching_allowed() {
-            return Some(error(
-                Value::Null,
-                error_codes::INVALID_REQUEST,
-                "Invalid Request: JSON-RPC batching was removed in 2025-06-18",
-            ));
-        }
-        if items.is_empty() {
-            return Some(error(
-                Value::Null,
-                error_codes::INVALID_REQUEST,
-                "Invalid Request: an empty batch is not allowed",
-            ));
+        if let BatchAdmission::Refuse(reason) = self.admit_batch(items) {
+            return reason.map(|reason| error(Value::Null, error_codes::INVALID_REQUEST, &reason));
         }
         let mut responses = Vec::with_capacity(items.len());
         for item in items {
@@ -154,6 +203,43 @@ impl<H: McpHandler> McpServer<H> {
             }
         }
         (!responses.is_empty()).then_some(Value::Array(responses))
+    }
+
+    /// Admit a batch array before any item runs: batching must be allowed at
+    /// the newest revision, and the array must fit both caps. An array of only
+    /// notifications is never answered, whatever the verdict.
+    pub(crate) fn admit_batch(&self, items: &[Value]) -> BatchAdmission {
+        let only_notifications = items.iter().all(is_notification);
+        if !self.versions.batching_allowed() {
+            return BatchAdmission::Refuse((!only_notifications).then(|| {
+                "Invalid Request: JSON-RPC batching is not supported at the newest revision"
+                    .to_owned()
+            }));
+        }
+        if items.is_empty() {
+            return BatchAdmission::Refuse(Some(
+                "Invalid Request: an empty batch is not allowed".to_owned(),
+            ));
+        }
+        if items.len() > self.batch_limits.max_batch_items {
+            return BatchAdmission::Refuse((!only_notifications).then(|| {
+                format!(
+                    "Invalid Request: the batch has {} items; at most {} are admitted",
+                    items.len(),
+                    self.batch_limits.max_batch_items
+                )
+            }));
+        }
+        let calls = items.iter().filter(|item| is_call(item)).count();
+        if calls > self.batch_limits.max_batch_calls {
+            return BatchAdmission::Refuse((!only_notifications).then(|| {
+                format!(
+                    "Invalid Request: the batch has {calls} tools/call items; at most {} are admitted",
+                    self.batch_limits.max_batch_calls
+                )
+            }));
+        }
+        BatchAdmission::Dispatch
     }
 
     /// Dispatch one single JSON-RPC message (never an array).
@@ -300,11 +386,31 @@ fn error(id: Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": JSONRPC_VERSION, "id": id, "error": { "code": code, "message": message } })
 }
 
+/// Whether a single message is a `tools/call` (notification or request).
+pub(crate) fn is_call(message: &Value) -> bool {
+    message
+        .as_object()
+        .is_some_and(|object| object.get("method").and_then(Value::as_str) == Some("tools/call"))
+}
+
+/// Whether a single message is a notification (no `id`, or `id: null`);
+/// a scalar counts as one for batch answering purposes (it has no id).
+pub(crate) fn is_notification(message: &Value) -> bool {
+    message
+        .as_object()
+        .is_none_or(|object| object.get("id").is_none_or(|id| id.is_null()))
+}
+
+/// The `id` of a single message, or `Value::Null` when it has none.
+pub(crate) fn id_of(message: &Value) -> Value {
+    message.get("id").cloned().unwrap_or(Value::Null)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::handler::{ToolError, ToolSpec};
-    use crate::{LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS};
+    use crate::{DEFAULT_MAX_BATCH_ITEMS, LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS};
     use async_trait::async_trait;
 
     /// Two tools: one answers, one fails at the tool level.
@@ -682,11 +788,98 @@ mod tests {
             response["error"]["message"]
                 .as_str()
                 .unwrap()
-                .contains("2025-06-18"),
+                .contains("not supported at the newest revision"),
             "{response}"
         );
         let single = dispatch(&newer, request(json!(1), "ping", json!({}))).await;
         assert_eq!(single["result"], json!({}));
+    }
+
+    /// A batch over the item cap or the `tools/call` cap is refused whole
+    /// with one `-32600` before any item runs; the caps are configurable and
+    /// default to 64/64. MUT:batch-item-cap
+    #[tokio::test]
+    async fn a_batch_over_either_cap_is_refused_whole() {
+        let server = server();
+        assert_eq!(
+            (
+                server.batch_limits().max_batch_items,
+                server.batch_limits().max_batch_calls
+            ),
+            (DEFAULT_MAX_BATCH_ITEMS, DEFAULT_MAX_BATCH_ITEMS)
+        );
+        let pings: Vec<Value> = (0..65)
+            .map(|id| request(json!(id), "ping", json!({})))
+            .collect();
+        let refused = dispatch(&server, Value::Array(pings)).await;
+        assert_eq!(refused["error"]["code"], error_codes::INVALID_REQUEST);
+        assert_eq!(refused["id"], Value::Null);
+        assert!(
+            refused.is_object(),
+            "one error object, not an array: {refused}"
+        );
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("65 items"),
+            "{refused}"
+        );
+
+        let tight = McpServer::new(ServerInfo::new("tight", "0.0.1"), Fixture).with_batch_limits(
+            BatchLimits {
+                max_batch_items: 10,
+                max_batch_calls: 1,
+            },
+        );
+        let two_calls = json!([
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "echo"}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "echo"}}
+        ]);
+        let refused = dispatch(&tight, two_calls).await;
+        assert_eq!(refused["error"]["code"], error_codes::INVALID_REQUEST);
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("2 tools/call items"),
+            "{refused}"
+        );
+        // At the cap is admitted: one call plus a ping.
+        let at_cap = json!([
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "echo"}},
+            {"jsonrpc": "2.0", "id": 2, "method": "ping"}
+        ]);
+        let admitted = dispatch(&tight, at_cap).await;
+        let answers = admitted
+            .as_array()
+            .expect("at the cap the batch is dispatched");
+        assert_eq!(answers.len(), 2);
+        assert_eq!(answers[0]["id"], 1);
+        assert_eq!(answers[1]["result"], json!({}));
+    }
+
+    /// A refused batch of only notifications answers nothing — a notification
+    /// is never replied to, whatever the verdict. MUT:batch-item-cap
+    #[tokio::test]
+    async fn an_over_cap_batch_of_only_notifications_answers_nothing() {
+        let notifications: Vec<Value> = (0..65)
+            .map(|_| json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+            .collect();
+        assert!(
+            server()
+                .handle_message(&Value::Array(notifications))
+                .await
+                .is_none()
+        );
+        let newer = McpServer::new(ServerInfo::new("newer", "0.0.1"), Fixture)
+            .with_versions(VersionSet::new(["2025-06-18"]).unwrap());
+        assert!(
+            newer
+                .handle_message(&json!([{"jsonrpc": "2.0", "method": "ping"}]))
+                .await
+                .is_none()
+        );
     }
 
     /// A server built without `with_versions` keeps the full set on stdio and

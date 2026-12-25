@@ -284,10 +284,19 @@ async fn a_flood_of_slow_calls_is_capped_and_the_overflow_is_refused() {
     }
     h.send(r#"{"jsonrpc":"2.0","id":100,"method":"ping"}"#)
         .await;
-    // The M over the cap are refused immediately, in order, with the request id.
+    // The M over the cap are refused at once with their own ids, and the
+    // ping behind the flood is answered inline while the N calls are blocked;
+    // the relative order of those M+1 lines is the scheduler's, so they are
+    // collected and matched by id.
+    let mut answered = Vec::new();
+    for _ in 0..M + 1 {
+        answered.push(h.recv().await);
+    }
     for id in N + 1..=N + M {
-        let refusal = h.recv().await;
-        assert_eq!(refusal["id"], id);
+        let refusal = answered
+            .iter()
+            .find(|r| r["id"].as_u64() == Some(id as u64))
+            .unwrap_or_else(|| panic!("no busy answer for id {id}: {answered:?}"));
         assert_eq!(refusal["error"]["code"], BUSY_CODE);
         assert!(
             refusal["error"]["message"]
@@ -297,9 +306,10 @@ async fn a_flood_of_slow_calls_is_capped_and_the_overflow_is_refused() {
             "{refusal}"
         );
     }
-    // The ping behind the flood is answered while the N calls are blocked.
-    let ping = h.recv().await;
-    assert_eq!(ping["id"], 100);
+    let ping = answered
+        .iter()
+        .find(|r| r["id"] == 100)
+        .expect("the ping answers");
     assert_eq!(ping["result"], json!({}));
     release.add_permits(N);
     let mut done = Vec::new();
@@ -369,5 +379,155 @@ async fn slow_calls_within_the_cap_all_complete() {
     done.sort_unstable();
     assert_eq!(done, (1..=M as u64).collect::<Vec<_>>());
     assert_eq!(completed.load(Ordering::SeqCst), M);
+    h.finish().await;
+}
+
+/// A batch with N `tools/call` items is charged N permits at once: with the
+/// cap at N the batch is admitted and holds every permit (its items run one
+/// after the other), so a single call sent while it is blocked is refused
+/// busy with its own id, and exactly N calls complete once released.
+/// MUT:batch-item-charge
+#[tokio::test]
+async fn a_batch_of_calls_takes_one_permit_per_call() {
+    const N: usize = 3;
+    let config = StdioConfig {
+        max_in_flight_calls: N,
+        ..StdioConfig::default()
+    };
+    let release = Arc::new(Semaphore::new(0));
+    let server = server(release.clone());
+    let completed = server.handler().completed.clone();
+    let (to_server, server_reads) = duplex(64 * 1024);
+    let (server_writes, from_server) = duplex(64 * 1024);
+    let task = tokio::spawn(run_stdio_on_with_config(
+        server,
+        server_reads,
+        server_writes,
+        config,
+    ));
+    let mut h = Harness {
+        to_server,
+        from_server: BufReader::new(from_server),
+        task,
+    };
+    let calls: Vec<String> = (1..=N)
+        .map(|id| {
+            format!(
+                r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"slow"}}}}"#
+            )
+        })
+        .collect();
+    h.send(&format!("[{}]", calls.join(","))).await;
+    // The batch holds all N permits (charged before any item runs): one more
+    // single call cannot get a permit and is refused busy with its own id.
+    h.send(r#"{"jsonrpc":"2.0","id":50,"method":"tools/call","params":{"name":"slow"}}"#)
+        .await;
+    let busy = h.recv().await;
+    assert_eq!(busy["id"], 50);
+    assert_eq!(busy["error"]["code"], BUSY_CODE);
+    assert_eq!(completed.load(Ordering::SeqCst), 0, "nothing released yet");
+    release.add_permits(N);
+    // The batch answers as ONE array line: one entry per item, ids matched.
+    let line = h.recv().await;
+    let answers = line.as_array().expect("a batch answers one array line");
+    let mut done: Vec<u64> = Vec::new();
+    for answer in answers {
+        assert_eq!(answer["result"]["content"][0]["text"], "released");
+        done.push(answer["id"].as_u64().unwrap());
+    }
+    done.sort_unstable();
+    assert_eq!(done, (1..=N as u64).collect::<Vec<_>>());
+    assert_eq!(completed.load(Ordering::SeqCst), N);
+    h.finish().await;
+}
+
+/// The busy answer keeps JSON-RPC's shapes: a notification-form `tools/call`
+/// that cannot get a permit gets **no output at all**, a batch that cannot get
+/// its permits answers one **array** with one `-32001` object per id-bearing
+/// item (ids matched), and an all-notification batch gets nothing. The eight
+/// default permits are held first and the test waits until all eight calls are
+/// really in flight, so the later messages cannot race for a permit.
+/// MUT:busy-shape
+#[tokio::test]
+async fn busy_refusals_follow_jsonrpc_shapes() {
+    let release = Arc::new(Semaphore::new(0));
+    let server = server(release.clone());
+    let in_flight = server.handler().in_flight.clone();
+    let (to_server, server_reads) = duplex(64 * 1024);
+    let (server_writes, from_server) = duplex(64 * 1024);
+    let task = tokio::spawn(run_stdio_on_with_config(
+        server,
+        server_reads,
+        server_writes,
+        StdioConfig::default(),
+    ));
+    let mut h = Harness {
+        to_server,
+        from_server: BufReader::new(from_server),
+        task,
+    };
+    for id in 1..=8 {
+        h.send(&format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"slow"}}}}"#
+        ))
+        .await;
+    }
+    timeout(Duration::from_secs(10), async {
+        while in_flight.load(Ordering::SeqCst) < 8 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the 8 calls reach the handler");
+    // A notification-form call: no id → no output.
+    h.send(r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"slow"}}"#)
+        .await;
+    // A batch with two id-bearing calls and one notification call: one array
+    // line, one error per id-bearing item.
+    h.send(r#"[{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"slow"}},{"jsonrpc":"2.0","method":"tools/call","params":{"name":"slow"}},{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"slow"}}]"#)
+        .await;
+    // An all-notification batch: no output either.
+    h.send(r#"[{"jsonrpc":"2.0","method":"tools/call","params":{"name":"slow"}}]"#)
+        .await;
+    // A ping behind all of that still answers inline.
+    h.send(r#"{"jsonrpc":"2.0","id":99,"method":"ping"}"#).await;
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        seen.push(h.recv().await);
+    }
+    assert!(
+        !seen
+            .iter()
+            .any(|r| r["id"].is_null() && r["error"]["code"] == BUSY_CODE),
+        "no id-less busy object: {seen:?}"
+    );
+    assert!(
+        timeout(Duration::from_millis(300), h.recv_inner())
+            .await
+            .is_err(),
+        "nothing else was written for the two id-less messages"
+    );
+    let ping = seen
+        .iter()
+        .find(|r| r["id"] == 99)
+        .expect("the ping answers");
+    assert_eq!(ping["result"], json!({}));
+    let batch = seen
+        .iter()
+        .find(|r| r.is_array())
+        .expect("the refused batch answers an array");
+    let items = batch.as_array().unwrap();
+    assert_eq!(items.len(), 2, "one error per id-bearing item: {batch}");
+    let ids: Vec<Value> = items.iter().map(|item| item["id"].clone()).collect();
+    assert!(
+        ids.contains(&json!(20)) && ids.contains(&json!(21)),
+        "{ids:?}"
+    );
+    assert!(items.iter().all(|item| item["error"]["code"] == BUSY_CODE));
+    release.add_permits(8);
+    for _ in 0..8 {
+        let answer = h.recv().await;
+        assert_eq!(answer["result"]["content"][0]["text"], "released");
+    }
     h.finish().await;
 }

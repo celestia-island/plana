@@ -589,3 +589,41 @@ async fn batch_answers_an_array_and_all_notification_batches_answer_202() {
     assert_eq!(refused["error"]["code"], -32600);
     assert_eq!(refused["id"], Value::Null);
 }
+
+/// A POSTed batch over the item cap is refused whole with one `-32600` object
+/// (not an array), and an over-cap batch of only notifications answers `202`
+/// with no body — the cap is checked before any item runs. MUT:batch-item-cap
+#[tokio::test]
+async fn an_over_cap_batch_posted_over_http_is_refused_whole() {
+    let leg = HttpLeg::new(server(), open()).with_max_body_bytes(2 * 1024 * 1024);
+    let url = spawn_leg(leg).await;
+    let pings: Vec<Value> = (0..65).map(|id| request(id, "ping", json!({}))).collect();
+    let response = client()
+        .post(&url)
+        .bearer_auth(TOKEN)
+        .json(&Value::Array(pings))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let refused: Value = response.json().await.unwrap();
+    assert!(
+        refused.is_object(),
+        "one error object, not an array: {refused}"
+    );
+    assert_eq!(refused["error"]["code"], -32600);
+    assert_eq!(refused["id"], Value::Null);
+
+    let notifications: Vec<Value> = (0..65)
+        .map(|_| json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+        .collect();
+    let response = client()
+        .post(&url)
+        .bearer_auth(TOKEN)
+        .json(&Value::Array(notifications))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    assert!(response.text().await.unwrap().is_empty());
+}
