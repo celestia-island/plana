@@ -41,6 +41,20 @@ pub struct PolemosDeviceInfo {
     #[serde(default)]
     #[ts(optional)]
     pub ide_id: Option<String>,
+    /// The engines this node hosts, by name and count, as evernight records
+    /// them; `None` = not declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub stack_engines: Option<std::collections::BTreeMap<String, u32>>,
+    /// The node this record was synthesised under (a bridge child of a bench);
+    /// `None` = a top-level node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub parent_node_id: Option<String>,
+    /// The node the platform is controlled FROM (evernight's marking), false
+    /// otherwise.
+    #[serde(default)]
+    pub control_plane: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -76,4 +90,81 @@ pub struct SwitchWorkspaceResponseParams {
     #[serde(default)]
     #[ts(optional)]
     pub error: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PolemosDeviceInfo;
+    use serde_json::json;
+
+    const NODE_ID: &str = "3f6c1a2b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+
+    #[test]
+    fn roster_device_without_role_fields_decodes_to_the_defaults() {
+        let legacy = json!({
+            "node_id": NODE_ID,
+            "name": "stand-a",
+            "address": "198.51.100.10",
+            "status": "online",
+            "workspace_path": "/srv/workspaces",
+            "ide_id": "ide-a",
+        });
+        let device: PolemosDeviceInfo =
+            serde_json::from_value(legacy).expect("legacy roster payload decodes");
+        assert!(device.stack_engines.is_none());
+        assert!(device.parent_node_id.is_none());
+        assert!(!device.control_plane);
+
+        // The optional role fields are omitted on the way out; the bool is
+        // emitted because only `#[serde(default)]` is on it.
+        let encoded = serde_json::to_value(&device).expect("device encodes");
+        assert!(encoded.get("stack_engines").is_none());
+        assert!(encoded.get("parent_node_id").is_none());
+        assert_eq!(encoded["control_plane"], json!(false));
+    }
+
+    #[test]
+    fn roster_device_with_role_fields_round_trips_in_deterministic_order() {
+        // Raw JSON with the stack_engines keys deliberately in reverse order:
+        // a BTreeMap re-emits them sorted regardless of the incoming order.
+        let payload = r#"{
+            "node_id": "3f6c1a2b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+            "name": "stand-a",
+            "address": "198.51.100.10",
+            "status": "online",
+            "workspace_path": "/srv/workspaces",
+            "ide_id": "ide-a",
+            "stack_engines": {"evernight": 1, "arona": 2},
+            "parent_node_id": "bench-01",
+            "control_plane": true
+        }"#;
+        let device: PolemosDeviceInfo =
+            serde_json::from_str(payload).expect("role-bearing roster payload decodes");
+        let engines: Vec<(&str, u32)> = device
+            .stack_engines
+            .as_ref()
+            .expect("stack_engines present")
+            .iter()
+            .map(|(name, count)| (name.as_str(), *count))
+            .collect();
+        assert_eq!(engines, vec![("arona", 2), ("evernight", 1)]);
+        assert_eq!(device.parent_node_id.as_deref(), Some("bench-01"));
+        assert!(device.control_plane);
+
+        let encoded = serde_json::to_string(&device).expect("device encodes");
+        let arona = encoded.find("\"arona\"").expect("arona key present");
+        let evernight = encoded
+            .find("\"evernight\"")
+            .expect("evernight key present");
+        assert!(
+            arona < evernight,
+            "stack_engines must serialise in sorted key order: {encoded}"
+        );
+
+        let expected: serde_json::Value =
+            serde_json::from_str(payload).expect("payload is valid json");
+        let actual: serde_json::Value =
+            serde_json::from_str(&encoded).expect("encoded roster is valid json");
+        assert_eq!(actual, expected);
+    }
 }
