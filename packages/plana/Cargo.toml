@@ -33,7 +33,7 @@ tracing-helpers = ["dep:chrono", "dep:tracing-subscriber"]
 
 [dependencies]
 plana-config = { path = "../config", version = "^0.9" }
-kirino-config = "^0.9"
+kirino-config = "^0.10"
 # ── absorbed from plana-jsonrpc ─────────────────────────────────
 anyhow = { workspace = true }
 axum = { workspace = true }
