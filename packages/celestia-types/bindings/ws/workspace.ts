@@ -5,12 +5,12 @@ export type PolemosDeviceInfo = { node_id: string, name: string, address: string
  * The engines this node hosts, by name and count, as evernight records
  * them; `None` = not declared.
  */
-stack_engines?: { [key in string]: number }, 
+stack_engines: { [key in string]: number } | null, 
 /**
  * The node this record was synthesised under (a bridge child of a bench);
  * `None` = a top-level node.
  */
-parent_node_id?: string, 
+parent_node_id: string | null, 
 /**
  * The node the platform is controlled FROM (evernight's marking), false
  * otherwise.

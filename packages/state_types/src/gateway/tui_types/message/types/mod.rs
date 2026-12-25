@@ -137,11 +137,11 @@ pub struct PolemosDeviceInfo {
     pub workspace_path: Option<String>,
     /// The engines this node hosts, by name and count, as evernight records
     /// them; `None` = not declared.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stack_engines: Option<std::collections::BTreeMap<String, u32>>,
+    #[serde(default)]
+    pub stack_engines: Option<BTreeMap<String, u32>>,
     /// The node this record was synthesised under (a bridge child of a bench);
     /// `None` = a top-level node.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub parent_node_id: Option<String>,
     /// The node the platform is controlled FROM (evernight's marking), false
     /// otherwise.
@@ -4365,6 +4365,16 @@ mod polemos_device_role_fields_tests {
         assert!(device.stack_engines.is_none());
         assert!(device.parent_node_id.is_none());
         assert!(!device.control_plane);
+
+        // Never omitted on the way out: an absent Option goes out as `null`,
+        // the only spelling the client merge-patch reads as "clear".
+        let encoded = serde_json::to_value(&device).expect("device encodes");
+        assert_eq!(encoded.get("stack_engines"), Some(&serde_json::Value::Null));
+        assert_eq!(
+            encoded.get("parent_node_id"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(encoded["control_plane"], serde_json::json!(false));
     }
 
     #[test]
