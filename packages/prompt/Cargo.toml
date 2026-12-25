@@ -12,7 +12,7 @@ workspace = true
 
 [dependencies]
 plana-config = { path = "../config", version = "^0.9" }
-kirino-config = "^0.9"
+kirino-config = "^0.10"
 
 plana_core = { workspace = true }
 plana_domain_agent = { workspace = true }

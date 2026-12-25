@@ -38,7 +38,7 @@ tokio-tungstenite = { workspace = true }
 tracing = { workspace = true }
 
 plana-config = { path = "../config", version = "^0.9" }
-kirino-config = "^0.9"
+kirino-config = "^0.10"
 
 [dev-dependencies]
 
