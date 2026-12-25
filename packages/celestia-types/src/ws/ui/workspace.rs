@@ -145,10 +145,15 @@ mod tests {
         }"#;
         let device: PolemosDeviceInfo =
             serde_json::from_str(payload).expect("role-bearing roster payload decodes");
-        let engines: Vec<(&str, u32)> = device
+        // The map is a BTreeMap BY TYPE, which is what makes the iteration
+        // order (and so the wire's key order) a guarantee rather than a
+        // coincidence of the hasher: a HashMap regression fails to compile
+        // here instead of passing half the time.
+        let engines_map: &std::collections::BTreeMap<String, u32> = device
             .stack_engines
             .as_ref()
-            .expect("stack_engines present")
+            .expect("stack_engines present");
+        let engines: Vec<(&str, u32)> = engines_map
             .iter()
             .map(|(name, count)| (name.as_str(), *count))
             .collect();

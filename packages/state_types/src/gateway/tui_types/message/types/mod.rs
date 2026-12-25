@@ -4382,10 +4382,13 @@ mod polemos_device_role_fields_tests {
         let payload = r#"{"node_id":"3f6c1a2b-4d5e-4f60-8a7b-9c0d1e2f3a4b","name":"stand-a","address":"198.51.100.10","status":"online","workspace_path":"/workspaces","stack_engines":{"evernight":1,"arona":2},"parent_node_id":"bench-01","control_plane":true}"#;
         let device: PolemosDeviceInfo =
             serde_json::from_str(payload).expect("role-bearing roster decodes");
-        let engines: Vec<(&str, u32)> = device
+        // A BTreeMap BY TYPE: the iteration order (the wire's key order) is
+        // a guarantee, and a HashMap regression fails to compile here.
+        let engines_map: &std::collections::BTreeMap<String, u32> = device
             .stack_engines
             .as_ref()
-            .expect("stack_engines present")
+            .expect("stack_engines present");
+        let engines: Vec<(&str, u32)> = engines_map
             .iter()
             .map(|(name, count)| (name.as_str(), *count))
             .collect();
