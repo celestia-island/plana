@@ -1,4 +1,6 @@
-//! The stateless dispatcher: one JSON-RPC message in, zero or one out.
+//! The stateless dispatcher: one JSON-RPC message in, zero or one out (a
+//! batch array answers with one array while the negotiated revision allows
+//! batching; see [`Self::handle_message`]).
 //!
 //! [`McpServer`] binds identity, protocol revisions, instructions and the
 //! handler; [`McpServer::handle_message`] is the whole protocol surface. It
@@ -24,6 +26,7 @@ pub struct McpServer<H> {
     info: ServerInfo,
     instructions: Option<String>,
     versions: VersionSet,
+    versions_custom: bool,
     handler: Arc<H>,
 }
 
@@ -36,6 +39,7 @@ impl<H> McpServer<H> {
             info,
             instructions: None,
             versions: VersionSet::default(),
+            versions_custom: false,
             handler: Arc::new(handler),
         }
     }
@@ -53,6 +57,7 @@ impl<H> McpServer<H> {
     #[must_use]
     pub fn with_versions(mut self, versions: VersionSet) -> Self {
         self.versions = versions;
+        self.versions_custom = true;
         self
     }
 
@@ -79,6 +84,34 @@ impl<H> McpServer<H> {
     pub fn handler(&self) -> &H {
         &self.handler
     }
+
+    /// A view of this server for the Streamable HTTP leg: the handler and
+    /// instructions are shared, and a server built without
+    /// [`Self::with_versions`] advertises
+    /// [`VersionSet::streamable_http_default`] instead of the stdio set —
+    /// `2024-11-05` has no Streamable HTTP transport and is never answered
+    /// there.
+    #[must_use]
+    pub(crate) fn http_view(&self) -> Self {
+        let mut view = Self {
+            info: self.info.clone(),
+            instructions: self.instructions.clone(),
+            versions: self.versions.clone(),
+            versions_custom: self.versions_custom,
+            handler: self.handler.clone(),
+        };
+        if !view.versions_custom {
+            view.versions = VersionSet::streamable_http_default();
+        }
+        view
+    }
+
+    /// Override the revisions of this server (marks them custom, so a later
+    /// HTTP view keeps them).
+    pub(crate) fn set_versions(&mut self, versions: VersionSet) {
+        self.versions = versions;
+        self.versions_custom = true;
+    }
 }
 
 impl<H: McpHandler> McpServer<H> {
@@ -89,13 +122,48 @@ impl<H: McpHandler> McpServer<H> {
     /// unidentifiable request carries `id: null`). `None` for notifications
     /// and for anything the server must not answer (a null `id` is a
     /// notification by the plana convention).
+    ///
+    /// A JSON-RPC **batch array** is dispatched item by item while the newest
+    /// revision this server supports still admits batching (below
+    /// [`crate::protocol::BATCHING_REMOVED_IN`]): the answers come back as one
+    /// array, or `None` when every item was a notification. A server whose
+    /// newest revision is `2025-06-18` or later refuses the array with one
+    /// `-32600` error.
     pub async fn handle_message(&self, message: &Value) -> Option<Value> {
-        let Some(object) = message.as_object() else {
-            // A batch array or a scalar: no single request can be identified.
+        let Some(items) = message.as_array() else {
+            return self.handle_item(message).await;
+        };
+        if !self.versions.batching_allowed() {
             return Some(error(
                 Value::Null,
                 error_codes::INVALID_REQUEST,
-                "Invalid Request: expected one JSON-RPC object (batching is not supported)",
+                "Invalid Request: JSON-RPC batching was removed in 2025-06-18",
+            ));
+        }
+        if items.is_empty() {
+            return Some(error(
+                Value::Null,
+                error_codes::INVALID_REQUEST,
+                "Invalid Request: an empty batch is not allowed",
+            ));
+        }
+        let mut responses = Vec::with_capacity(items.len());
+        for item in items {
+            if let Some(response) = self.handle_item(item).await {
+                responses.push(response);
+            }
+        }
+        (!responses.is_empty()).then_some(Value::Array(responses))
+    }
+
+    /// Dispatch one single JSON-RPC message (never an array).
+    async fn handle_item(&self, message: &Value) -> Option<Value> {
+        let Some(object) = message.as_object() else {
+            // A scalar: no single request can be identified.
+            return Some(error(
+                Value::Null,
+                error_codes::INVALID_REQUEST,
+                "Invalid Request: expected a JSON-RPC object",
             ));
         };
         let id = object.get("id").cloned().unwrap_or(Value::Null);
@@ -543,17 +611,117 @@ mod tests {
         assert!(server().handle_message(&message).await.is_none());
     }
 
+    /// A scalar (non-object) message cannot be identified as a request: one
+    /// `-32600` with a null id.
     #[tokio::test]
-    async fn batch_and_scalar_messages_are_invalid_request_with_null_id() {
-        for message in [
-            json!([{"jsonrpc": "2.0", "id": 1, "method": "ping"}]),
-            json!("x"),
-            json!(42),
-        ] {
+    async fn scalar_messages_are_invalid_request_with_null_id() {
+        for message in [json!("x"), json!(42)] {
             let response = dispatch(&server(), message.clone()).await;
             assert_eq!(response["error"]["code"], error_codes::INVALID_REQUEST);
             assert_eq!(response["id"], Value::Null, "{message}");
         }
+    }
+
+    /// While the newest supported revision is below `2025-06-18`, an array is
+    /// a JSON-RPC batch: each item is dispatched and the answers come back as
+    /// one array; all-notification batches answer nothing; an empty batch is
+    /// refused whole and an unidentifiable item answers its own `-32600`.
+    /// MUT:batch-version-gate
+    #[tokio::test]
+    async fn batch_arrays_dispatch_per_item_while_the_revision_allows_batching() {
+        let batch = json!([
+            {"jsonrpc": "2.0", "id": 1, "method": "ping"},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "echo", "arguments": {"a": 1}}},
+            "not-an-object"
+        ]);
+        let response = dispatch(&server(), batch).await;
+        let answers = response.as_array().expect("a batch answers an array");
+        assert_eq!(
+            answers.len(),
+            3,
+            "the notification contributes no entry: {answers:?}"
+        );
+        assert_eq!(answers[0]["id"], 1);
+        assert_eq!(answers[0]["result"], json!({}));
+        assert_eq!(answers[1]["id"], 2);
+        assert_eq!(answers[1]["result"]["content"][0]["text"], r#"{"a":1}"#);
+        assert_eq!(answers[2]["error"]["code"], error_codes::INVALID_REQUEST);
+        assert_eq!(answers[2]["id"], Value::Null);
+
+        let notifications_only = json!([{"jsonrpc": "2.0", "method": "notifications/initialized"}]);
+        assert!(
+            server().handle_message(&notifications_only).await.is_none(),
+            "an all-notification batch answers nothing"
+        );
+
+        let empty = dispatch(&server(), json!([])).await;
+        assert!(
+            empty.is_object(),
+            "the empty batch is refused whole: {empty}"
+        );
+        assert_eq!(empty["error"]["code"], error_codes::INVALID_REQUEST);
+        assert_eq!(empty["id"], Value::Null);
+    }
+
+    /// Once the newest supported revision is `2025-06-18`, every batch array
+    /// is refused with one `-32600` (batching was removed in that revision)
+    /// while a single object still dispatches. MUT:batch-version-gate
+    #[tokio::test]
+    async fn batch_arrays_are_refused_once_the_newest_revision_is_2025_06_18() {
+        let newer = McpServer::new(ServerInfo::new("newer", "0.0.1"), Fixture)
+            .with_versions(VersionSet::new(["2025-06-18"]).unwrap());
+        let response = dispatch(
+            &newer,
+            json!([{"jsonrpc": "2.0", "id": 1, "method": "ping"}]),
+        )
+        .await;
+        assert_eq!(response["error"]["code"], error_codes::INVALID_REQUEST);
+        assert_eq!(response["id"], Value::Null);
+        assert!(
+            response["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("2025-06-18"),
+            "{response}"
+        );
+        let single = dispatch(&newer, request(json!(1), "ping", json!({}))).await;
+        assert_eq!(single["result"], json!({}));
+    }
+
+    /// A server built without `with_versions` keeps the full set on stdio and
+    /// advertises only the Streamable HTTP set on the HTTP view (no
+    /// `2024-11-05` there); an explicit `with_versions` wins on both.
+    /// MUT:http-version-set
+    #[tokio::test]
+    async fn http_view_defaults_to_the_streamable_http_version_set() {
+        let stdio = server();
+        let http = stdio.http_view();
+        assert_eq!(
+            stdio.versions().as_slice(),
+            ["2024-11-05", "2025-03-26"],
+            "the stdio leg keeps the full supported set"
+        );
+        assert_eq!(http.versions().as_slice(), ["2025-03-26"]);
+        let response = dispatch(
+            &http,
+            request(
+                json!(1),
+                "initialize",
+                json!({"protocolVersion": "2024-11-05"}),
+            ),
+        )
+        .await;
+        assert_eq!(
+            response["result"]["protocolVersion"], "2025-03-26",
+            "an HTTP client asking 2024-11-05 is answered the Streamable HTTP revision"
+        );
+
+        let custom = server().with_versions(VersionSet::new(["2024-11-05"]).unwrap());
+        assert_eq!(custom.http_view().versions().as_slice(), ["2024-11-05"]);
+        let mut overridden = server().http_view();
+        overridden.set_versions(VersionSet::new(["2025-11-25"]).unwrap());
+        assert_eq!(overridden.versions().latest(), "2025-11-25");
     }
 
     #[tokio::test]

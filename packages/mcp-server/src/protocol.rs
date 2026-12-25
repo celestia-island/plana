@@ -20,6 +20,19 @@ pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 2] = ["2024-11-05", "2025-03-26"];
 /// The newest entry of [`SUPPORTED_PROTOCOL_VERSIONS`].
 pub const LATEST_PROTOCOL_VERSION: &str = "2025-03-26";
 
+/// The protocol revisions the **Streamable HTTP** leg answers by default.
+///
+/// `2024-11-05` belongs to the stdio leg only: that revision's HTTP transport
+/// was HTTP+SSE, which this leg does not speak (a GET is `405`). A client
+/// requesting `2024-11-05` over HTTP is therefore answered `2025-03-26`, the
+/// revision Streamable HTTP was introduced in. `McpServer::with_versions`
+/// overrides the set for both legs.
+pub const STREAMABLE_HTTP_PROTOCOL_VERSIONS: [&str; 1] = ["2025-03-26"];
+
+/// The first MCP revision that no longer admits JSON-RPC batch arrays
+/// (removed in the `2025-06-18` changelog).
+pub const BATCHING_REMOVED_IN: &str = "2025-06-18";
+
 /// Identity advertised in the `initialize` result as `serverInfo`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerInfo {
@@ -92,13 +105,48 @@ impl VersionSet {
         &self.versions
     }
 
+    /// Whether a JSON-RPC batch array is accepted at the highest revision
+    /// this set can negotiate to.
+    ///
+    /// Batching is a property of the negotiated revision: `2024-11-05` and
+    /// `2025-03-26` allow it, `2025-06-18` and later refuse it. The highest
+    /// revision the set holds is the most permissive answer a client may
+    /// receive, so the rule is "allowed while the newest supported revision
+    /// is below [`BATCHING_REMOVED_IN`]".
+    #[must_use]
+    pub fn batching_allowed(&self) -> bool {
+        self.latest() < BATCHING_REMOVED_IN
+    }
+
+    /// The default set of the **stdio** leg: every revision in
+    /// [`SUPPORTED_PROTOCOL_VERSIONS`].
+    #[must_use]
+    pub fn stdio_default() -> Self {
+        Self::default()
+    }
+
+    /// The default set of the **Streamable HTTP** leg:
+    /// [`STREAMABLE_HTTP_PROTOCOL_VERSIONS`].
+    #[must_use]
+    pub fn streamable_http_default() -> Self {
+        Self {
+            versions: STREAMABLE_HTTP_PROTOCOL_VERSIONS
+                .iter()
+                .map(|revision| (*revision).to_owned())
+                .collect(),
+        }
+    }
+
     /// Pick the revision to answer an `initialize` that asked for
     /// `requested`.
     ///
     /// Revisions compare as plain strings: MCP dates are `YYYY-MM-DD`, which
     /// sorts chronologically, and any other spelling lands on one side of
     /// them. The rule is "the highest supported revision that is not above
-    /// the request":
+    /// the request"; when every supported revision is above the request (a
+    /// request older than the oldest one) the oldest supported revision is
+    /// answered — a server may answer a revision other than the requested one,
+    /// and the client decides whether it can proceed on it:
     ///
     /// | request | answer |
     /// | --- | --- |
@@ -199,6 +247,29 @@ mod tests {
     fn default_version_set_is_the_supported_revisions() {
         assert_eq!(default().as_slice(), SUPPORTED_PROTOCOL_VERSIONS);
         assert_eq!(default().latest(), LATEST_PROTOCOL_VERSION);
+        assert_eq!(VersionSet::stdio_default(), default());
+        assert_eq!(
+            VersionSet::streamable_http_default().as_slice(),
+            ["2025-03-26"]
+        );
         assert_eq!(ServerInfo::new("a", "1").name, "a");
+    }
+
+    /// Batch acceptance follows the newest revision a set can negotiate to:
+    /// both default sets allow it, a set reaching `2025-06-18` does not.
+    /// MUT:batch-version-gate
+    #[test]
+    fn batching_is_allowed_below_the_removal_revision_only() {
+        assert!(VersionSet::stdio_default().batching_allowed());
+        assert!(VersionSet::streamable_http_default().batching_allowed());
+        assert!(VersionSet::new(["2025-03-26"]).unwrap().batching_allowed());
+        assert!(!VersionSet::new(["2025-06-18"]).unwrap().batching_allowed());
+        assert!(
+            !VersionSet::new(["2025-03-26", "2025-06-18"])
+                .unwrap()
+                .batching_allowed()
+        );
+        assert!(!VersionSet::new(["2025-11-25"]).unwrap().batching_allowed());
+        assert_eq!(BATCHING_REMOVED_IN, "2025-06-18");
     }
 }

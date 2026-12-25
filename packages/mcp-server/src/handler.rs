@@ -8,9 +8,77 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+/// Behavioural hints for one tool (MCP `ToolAnnotations`, `2025-03-26`):
+/// optional, advisory, serialized camelCase. Clients use them to place a
+/// confirmation prompt or to treat a tool as safe to retry; they are hints,
+/// not a security boundary.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolAnnotations {
+    /// A human-readable title for the tool.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The tool does not modify its environment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_only_hint: Option<bool>,
+    /// The tool may perform destructive updates (meaningful only when not
+    /// read-only; MCP default is `true`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub destructive_hint: Option<bool>,
+    /// Repeated calls with the same arguments have no additional effect.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idempotent_hint: Option<bool>,
+    /// The tool interacts with entities outside the local process.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_world_hint: Option<bool>,
+}
+
+impl ToolAnnotations {
+    /// Annotations with every hint unset.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set the human-readable title.
+    #[must_use]
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// Mark the tool as read-only (it does not modify its environment).
+    #[must_use]
+    pub fn read_only(mut self) -> Self {
+        self.read_only_hint = Some(true);
+        self
+    }
+
+    /// Set whether the tool may destroy data.
+    #[must_use]
+    pub fn destructive(mut self, destructive: bool) -> Self {
+        self.destructive_hint = Some(destructive);
+        self
+    }
+
+    /// Set whether repeated identical calls are idempotent.
+    #[must_use]
+    pub fn idempotent(mut self, idempotent: bool) -> Self {
+        self.idempotent_hint = Some(idempotent);
+        self
+    }
+
+    /// Set whether the tool reaches outside the local process.
+    #[must_use]
+    pub fn open_world(mut self, open_world: bool) -> Self {
+        self.open_world_hint = Some(open_world);
+        self
+    }
+}
+
 /// One tool as advertised by `tools/list`: its name, the description a
-/// harness shows the model, and a JSON Schema for the `arguments` object
-/// (`inputSchema` on the wire).
+/// harness shows the model, a JSON Schema for the `arguments` object
+/// (`inputSchema` on the wire), and optional [`ToolAnnotations`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolSpec {
     /// The `name` a `tools/call` names; unique within a server.
@@ -20,6 +88,9 @@ pub struct ToolSpec {
     /// JSON Schema (an `object` schema) for the call arguments.
     #[serde(rename = "inputSchema")]
     pub input_schema: Value,
+    /// Optional behavioural hints; omitted from the wire when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub annotations: Option<ToolAnnotations>,
 }
 
 impl ToolSpec {
@@ -34,7 +105,15 @@ impl ToolSpec {
             name: name.into(),
             description: description.into(),
             input_schema,
+            annotations: None,
         }
+    }
+
+    /// Attach behavioural hints to the tool.
+    #[must_use]
+    pub fn with_annotations(mut self, annotations: ToolAnnotations) -> Self {
+        self.annotations = Some(annotations);
+        self
     }
 }
 
@@ -143,7 +222,46 @@ mod tests {
             wire.get("input_schema").is_none(),
             "the snake_case field must not leak: {wire}"
         );
-        assert_eq!(serde_json::from_value::<ToolSpec>(wire).unwrap(), spec);
+        assert_eq!(
+            serde_json::from_value::<ToolSpec>(wire.clone()).unwrap(),
+            spec
+        );
+        assert!(
+            wire.get("annotations").is_none(),
+            "an unannotated tool omits the field: {wire}"
+        );
+    }
+
+    /// Annotations serialise camelCase under `annotations`, and only the set
+    /// hints appear. MUT:annotations
+    #[test]
+    fn tool_annotations_serialize_camel_case_under_annotations() {
+        let spec = ToolSpec::new("turn_run", "Run one turn.", json!({"type": "object"}))
+            .with_annotations(
+                ToolAnnotations::new()
+                    .title("Run a turn")
+                    .destructive(false)
+                    .idempotent(false)
+                    .open_world(true),
+            );
+        let wire = serde_json::to_value(&spec).unwrap();
+        assert_eq!(
+            wire["annotations"],
+            json!({
+                "title": "Run a turn",
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": true
+            }),
+            "camelCase keys, unset hints omitted: {wire}"
+        );
+        assert!(wire["annotations"].get("readOnlyHint").is_none());
+        assert!(wire["annotations"].get("read_only_hint").is_none());
+        let back: ToolSpec = serde_json::from_value(wire).unwrap();
+        assert_eq!(back, spec);
+        let read_only = ToolAnnotations::new().read_only();
+        let wire = serde_json::to_value(&read_only).unwrap();
+        assert_eq!(wire, json!({"readOnlyHint": true}));
     }
 
     #[test]

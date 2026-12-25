@@ -20,7 +20,17 @@
 //!   it has never heard of instead of refusing them.
 //! - **Fail-closed HTTP** — the Streamable HTTP leg serves nothing until a
 //!   bearer token is configured ([`Bearer::Closed`] answers `503`), and
-//!   compares presented tokens in constant time.
+//!   compares presented tokens in equal-length constant time. Its guard order
+//!   is admission (`401`/`503`) → method (`405`) → `Origin` (`403`) → body
+//!   (`413`) → dispatch.
+//! - **Bounded legs** — the stdio loop caps each input line
+//!   ([`DEFAULT_MAX_LINE_BYTES`]) and the number of concurrent `tools/call`
+//!   messages ([`DEFAULT_MAX_IN_FLIGHT_CALLS`], over the cap a call is answered
+//!   `-32001` and a light request is still served inline); the HTTP leg caps
+//!   the request body ([`DEFAULT_MAX_BODY_BYTES`]).
+//! - **Transport defaults** — without `with_versions` a server advertises the
+//!   full supported set on stdio and `{2025-03-26}` on the Streamable HTTP
+//!   leg (`2024-11-05` had no Streamable HTTP transport).
 //!
 //! # Both legs on one handler
 //!
@@ -73,10 +83,14 @@ pub mod protocol;
 pub mod server;
 pub mod stdio;
 
-pub use handler::{CallToolResult, McpHandler, ToolError, ToolSpec};
-pub use http::{Bearer, HttpLeg, ct_eq};
+pub use handler::{CallToolResult, McpHandler, ToolAnnotations, ToolError, ToolSpec};
+pub use http::{Bearer, DEFAULT_MAX_BODY_BYTES, HttpConfig, HttpLeg, ct_eq};
 pub use protocol::{
-    LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS, ServerInfo, VersionSet, VersionSetError,
+    BATCHING_REMOVED_IN, LATEST_PROTOCOL_VERSION, STREAMABLE_HTTP_PROTOCOL_VERSIONS,
+    SUPPORTED_PROTOCOL_VERSIONS, ServerInfo, VersionSet, VersionSetError,
 };
 pub use server::McpServer;
-pub use stdio::{run_stdio, run_stdio_on};
+pub use stdio::{
+    BUSY_CODE, DEFAULT_MAX_IN_FLIGHT_CALLS, DEFAULT_MAX_LINE_BYTES, LINE_TOO_LONG_CODE,
+    StdioConfig, run_stdio, run_stdio_on, run_stdio_on_with_config,
+};

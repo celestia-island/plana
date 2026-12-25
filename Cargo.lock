@@ -6922,6 +6922,7 @@ version = "0.16.0"
 dependencies = [
  "async-trait",
  "axum",
+ "http-body-util",
  "plana",
  "reqwest 0.13.5",
  "rustls",
