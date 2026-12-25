@@ -1,0 +1,39 @@
+[package]
+name = "plana-mcp-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license-file.workspace = true
+description = "Stateless Model Context Protocol server leg for the celestia fleet: JSON-RPC 2.0 dispatch with protocol-version negotiation, a stdio transport and a bearer-guarded Streamable HTTP transport, on one tool-handler contract."
+repository.workspace = true
+keywords = ["mcp", "model-context-protocol", "json-rpc", "server", "ai-agent"]
+categories = ["api-bindings", "network-programming", "development-tools"]
+
+[lints]
+workspace = true
+
+[features]
+default = []
+
+[dependencies]
+
+async-trait = { workspace = true }
+axum = { workspace = true }
+http-body-util = { workspace = true }
+plana = { workspace = true }
+secrecy = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-std"] }
+
+[dev-dependencies]
+
+reqwest = { workspace = true }
+rustls = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+
+[package.metadata.docs.rs]
+all-features = true
