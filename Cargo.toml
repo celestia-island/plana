@@ -66,12 +66,12 @@ plana-infra-utils = { path = "packages/infra_utils", version = "^0.16" }
 plana-llm-provider = { path = "packages/llm_provider", version = "^0.16" }
 plana_macros = { path = "packages/macros", version = "^0.16", package = "plana-macros" }
 plana_prompt = { path = "packages/prompt", version = "^0.16", package = "plana-prompt" }
-plana_state_sync = { path = "packages/state_types", version = "^0.15", package = "plana-state-sync" }
+plana_state_sync = { path = "packages/state_types", version = "^0.16", package = "plana-state-sync" }
 plana_text = { path = "packages/text", version = "^0.16", package = "plana-text" }
 
 plana = { version = "^0.16", path = "packages/plana" }
 # 0.13 carries the Topology.NodeOwnershipChanged path (the chest follow-up wave wires it).
-plana-celestia-types = { version = "^0.13", path = "packages/celestia-types" }
+plana-celestia-types = { version = "^0.14", path = "packages/celestia-types" }
 
 # Container toolkit extracted to the cherino repo (P1 atomic switch):
 # the former packages/container and packages/container_runtime now live at

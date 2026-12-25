@@ -135,6 +135,18 @@ pub struct PolemosDeviceInfo {
     pub status: String,
     /// Default workspace root on that host when advertised; `None` = not reported.
     pub workspace_path: Option<String>,
+    /// The engines this node hosts, by name and count, as evernight records
+    /// them; `None` = not declared.
+    #[serde(default)]
+    pub stack_engines: Option<BTreeMap<String, u32>>,
+    /// The node this record was synthesised under (a bridge child of a bench);
+    /// `None` = a top-level node.
+    #[serde(default)]
+    pub parent_node_id: Option<String>,
+    /// The node the platform is controlled FROM (evernight's marking), false
+    /// otherwise.
+    #[serde(default)]
+    pub control_plane: bool,
 }
 
 // ── Industrial telemetry / alarm / discovery / write-approval types ──
@@ -4338,5 +4350,65 @@ mod sync_method_table_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod polemos_device_role_fields_tests {
+    use super::PolemosDeviceInfo;
+
+    #[test]
+    fn roster_device_without_role_fields_defaults_them() {
+        let legacy = r#"{"node_id":"3f6c1a2b-4d5e-4f60-8a7b-9c0d1e2f3a4b","name":"stand-a","address":"198.51.100.10","status":"online"}"#;
+        let device: PolemosDeviceInfo =
+            serde_json::from_str(legacy).expect("legacy roster decodes");
+        assert!(device.stack_engines.is_none());
+        assert!(device.parent_node_id.is_none());
+        assert!(!device.control_plane);
+
+        // Never omitted on the way out: an absent Option goes out as `null`,
+        // the only spelling the client merge-patch reads as "clear".
+        let encoded = serde_json::to_value(&device).expect("device encodes");
+        assert_eq!(encoded.get("stack_engines"), Some(&serde_json::Value::Null));
+        assert_eq!(
+            encoded.get("parent_node_id"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(encoded["control_plane"], serde_json::json!(false));
+    }
+
+    #[test]
+    fn roster_device_with_role_fields_round_trips_in_deterministic_order() {
+        let payload = r#"{"node_id":"3f6c1a2b-4d5e-4f60-8a7b-9c0d1e2f3a4b","name":"stand-a","address":"198.51.100.10","status":"online","workspace_path":"/workspaces","stack_engines":{"evernight":1,"arona":2},"parent_node_id":"bench-01","control_plane":true}"#;
+        let device: PolemosDeviceInfo =
+            serde_json::from_str(payload).expect("role-bearing roster decodes");
+        // A BTreeMap BY TYPE: the iteration order (the wire's key order) is
+        // a guarantee, and a HashMap regression fails to compile here.
+        let engines_map: &std::collections::BTreeMap<String, u32> = device
+            .stack_engines
+            .as_ref()
+            .expect("stack_engines present");
+        let engines: Vec<(&str, u32)> = engines_map
+            .iter()
+            .map(|(name, count)| (name.as_str(), *count))
+            .collect();
+        assert_eq!(engines, vec![("arona", 2), ("evernight", 1)]);
+        assert_eq!(device.parent_node_id.as_deref(), Some("bench-01"));
+        assert!(device.control_plane);
+
+        let encoded = serde_json::to_string(&device).expect("device encodes");
+        let arona = encoded.find("\"arona\"").expect("arona key present");
+        let evernight = encoded
+            .find("\"evernight\"")
+            .expect("evernight key present");
+        assert!(
+            arona < evernight,
+            "stack_engines must serialise in sorted key order: {encoded}"
+        );
+        let expected: serde_json::Value =
+            serde_json::from_str(payload).expect("payload is valid json");
+        let actual: serde_json::Value =
+            serde_json::from_str(&encoded).expect("encoded roster is valid json");
+        assert_eq!(actual, expected);
     }
 }

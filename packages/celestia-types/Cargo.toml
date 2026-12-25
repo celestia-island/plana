@@ -3,7 +3,10 @@ name = "plana-celestia-types"
 # 0.13.0 adds the Topology.NodeOwnershipChanged path (evernight `device.transfer`
 # stale-snapshot refusal -32026; the chest follow-up wave wires the mapping).
 # Takes the umbrella ^0.16.
-version = "0.13.0"
+# 0.14.0 adds the roster role fields (`stack_engines`, `parent_node_id`,
+# `control_plane`) to `PolemosDeviceInfo`: a constructible struct, so the
+# added fields are major-requiring (`constructible_struct_adds_field`).
+version = "0.14.0"
 edition = "2021"
 rust-version.workspace = true
 authors.workspace = true

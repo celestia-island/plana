@@ -6613,7 +6613,7 @@ version = "0.16.0"
 
 [[package]]
 name = "plana-celestia-types"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "plana",
@@ -7001,7 +7001,7 @@ dependencies = [
 
 [[package]]
 name = "plana-state-sync"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "anyhow",
  "chrono",

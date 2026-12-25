@@ -42,7 +42,11 @@ name = "plana-state-sync"
 # plana-domain-agent ^0.16, plana-text ^0.16 and plana-celestia-types ^0.12.
 # The workspace celestia-types line moved to ^0.13 underneath (the
 # NodeOwnershipChanged path, plana #692) and this crate inherits it.
-version = "0.15.0"
+# 0.16.0 answers the roster role-fields wave (plana #695): `PolemosDeviceInfo`
+# gains `stack_engines`, `parent_node_id` and `control_plane`. The struct is
+# constructible outside the crate, so the added fields are major-requiring
+# (`constructible_struct_adds_field`) and the 0.x minor is the breaking digit.
+version = "0.16.0"
 edition.workspace = true
 rust-version.workspace = true
 publish = true
