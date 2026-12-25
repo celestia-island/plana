@@ -680,7 +680,8 @@ async fn over_cap_batches_answer_one_refusal_even_when_busy() {
     assert!(over.is_object(), "{over}");
     assert_eq!(over["error"]["code"], -32600);
     // 64 calls: admitted, then all-or-nothing permits fail → one bounded
-    // busy line (per-item array or its collapsed form), never 64 lines.
+    // busy line (per-item array or its collapsed form), never 64 lines;
+    // see MUT:admit-before-permits.
     h.send(&format!("[{}]", calls(200..264))).await;
     let busy = h.recv().await;
     assert!(
