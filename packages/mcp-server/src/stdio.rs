@@ -67,14 +67,25 @@ pub const LINE_TOO_LONG_CODE: i64 = -32000;
 /// cap, and the matching `Busy` constant name for callers.
 pub const BUSY_CODE: i64 = -32001;
 
+/// Default upper bound on the bytes of one busy-refusal line: 64 KiB. A
+/// refusal that would be larger (a batch with many id-bearing `tools/call`
+/// items refused at once) is answered by a single `-32001` object with a
+/// null id instead of one object per item, so a refused batch can never
+/// amplify its input.
+pub const DEFAULT_MAX_BUSY_BYTES: usize = 64 * 1024;
+
 /// Bounds of the stdio loop; [`StdioConfig::default`] carries the defaults
-/// [`DEFAULT_MAX_LINE_BYTES`] and [`DEFAULT_MAX_IN_FLIGHT_CALLS`].
+/// [`DEFAULT_MAX_LINE_BYTES`], [`DEFAULT_MAX_IN_FLIGHT_CALLS`] and
+/// [`DEFAULT_MAX_BUSY_BYTES`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StdioConfig {
     /// Maximum bytes of one input line, before the newline.
     pub max_line_bytes: usize,
-    /// Maximum `tools/call` messages dispatched at once.
+    /// Maximum `tools/call` items dispatched at once (each takes one permit).
     pub max_in_flight_calls: usize,
+    /// Maximum bytes of one busy-refusal line before it collapses to a
+    /// single `-32001` object (default [`DEFAULT_MAX_BUSY_BYTES`]).
+    pub max_busy_bytes: usize,
 }
 
 impl Default for StdioConfig {
@@ -82,6 +93,7 @@ impl Default for StdioConfig {
         Self {
             max_line_bytes: DEFAULT_MAX_LINE_BYTES,
             max_in_flight_calls: DEFAULT_MAX_IN_FLIGHT_CALLS,
+            max_busy_bytes: DEFAULT_MAX_BUSY_BYTES,
         }
     }
 }
@@ -124,6 +136,7 @@ where
 {
     let (responses, mut pending) = mpsc::channel::<String>(RESPONSE_QUEUE);
     let calls = Arc::new(Semaphore::new(config.max_in_flight_calls));
+    let max_busy_bytes = config.max_busy_bytes;
     let max_line_bytes = config.max_line_bytes;
     let reader = tokio::spawn(async move {
         let mut input = BufReader::new(input);
@@ -173,6 +186,14 @@ where
                     continue;
                 }
             };
+            // Batch admission runs before any permit is taken: an over-cap
+            // batch answers one -32600 whether the leg is busy or not.
+            if let Some(refusal) = server.admit_message(&message) {
+                if responses.send(refusal.to_string()).await.is_err() {
+                    break;
+                }
+                continue;
+            }
             let permits = permits_needed(&message);
             if permits == 0 {
                 if let Some(response) = server.handle_message(&message).await
@@ -185,10 +206,10 @@ where
             // Charged per item, taken together: the batch either gets every
             // permit it needs or none, so a batch never waits on itself.
             let Ok(permits) = calls.clone().try_acquire_many_owned(permits as u32) else {
-                for line in busy_lines(&message) {
-                    if responses.send(line).await.is_err() {
-                        break;
-                    }
+                if let Some(line) = busy_line(&message, max_busy_bytes)
+                    && responses.send(line).await.is_err()
+                {
+                    break;
                 }
                 continue;
             };
@@ -289,11 +310,14 @@ fn permits_needed(message: &serde_json::Value) -> usize {
     }
 }
 
-/// The busy answer for a message that could not get its permits, in
-/// JSON-RPC shape: nothing for a notification; one error object with the
-/// request's own id; for a batch, one error object per item that has an id,
-/// as a single array line (an all-notification batch gets nothing).
-fn busy_lines(message: &serde_json::Value) -> Vec<String> {
+/// The busy answer for a message that could not get its permits, as one
+/// line or none, in JSON-RPC shape: nothing for a notification; one error
+/// object with the request's own id; for a batch, one error object per
+/// id-bearing item in a single array — unless that array would exceed
+/// `max_bytes`, in which case one `-32001` object with a null id replaces it
+/// ("batch refused: busy"), so a refused batch never amplifies its input.
+/// An all-notification batch gets nothing.
+fn busy_line(message: &serde_json::Value, max_bytes: usize) -> Option<String> {
     let busy = |id: serde_json::Value| {
         error_line(
             id,
@@ -301,30 +325,29 @@ fn busy_lines(message: &serde_json::Value) -> Vec<String> {
             "Busy: too many concurrent tool calls; retry later",
         )
     };
-    match message.as_array() {
-        Some(items) => {
-            let errors: Vec<serde_json::Value> = items
-                .iter()
-                .filter(|item| !crate::server::is_notification(item))
-                .map(|item| {
-                    serde_json::from_str(&busy(crate::server::id_of(item)))
-                        .expect("error_line is JSON")
-                })
-                .collect();
-            if errors.is_empty() {
-                Vec::new()
-            } else {
-                vec![serde_json::Value::Array(errors).to_string()]
-            }
-        }
-        None => {
-            if crate::server::is_notification(message) {
-                Vec::new()
-            } else {
-                vec![busy(crate::server::id_of(message))]
-            }
-        }
+    let Some(items) = message.as_array() else {
+        let single = busy(crate::server::id_of(message));
+        return (!crate::server::is_notification(message)).then_some(single);
+    };
+    let errors: Vec<serde_json::Value> = items
+        .iter()
+        .filter(|item| !crate::server::is_notification(item))
+        .map(|item| {
+            serde_json::from_str(&busy(crate::server::id_of(item))).expect("error_line is JSON")
+        })
+        .collect();
+    if errors.is_empty() {
+        return None;
     }
+    let array = serde_json::Value::Array(errors).to_string();
+    if array.len() <= max_bytes {
+        return Some(array);
+    }
+    Some(error_line(
+        serde_json::Value::Null,
+        BUSY_CODE,
+        "Busy: batch refused, too many concurrent tool calls; retry later",
+    ))
 }
 
 fn error_line(id: serde_json::Value, code: i64, message: &str) -> String {
@@ -461,28 +484,79 @@ mod tests {
     /// one object with the request's id, an array with one object per id-bearing
     /// item for a batch, nothing for an all-notification batch.
     /// MUT:busy-shape
+    /// The busy answer keeps JSON-RPC's shapes: nothing for a notification,
+    /// one object with the request's id, an array with one object per
+    /// id-bearing item for a batch, nothing for an all-notification batch;
+    /// an array over the byte cap collapses to one object with a null id.
+    /// MUT:busy-shape
     #[test]
     fn busy_answers_follow_jsonrpc_shapes() {
-        assert!(busy_lines(&serde_json::json!({"method": "tools/call"})).is_empty());
-        assert!(busy_lines(&serde_json::json!({"method": "tools/call", "id": null})).is_empty());
-        let single = busy_lines(&serde_json::json!({"method": "tools/call", "id": "a"}));
-        assert_eq!(single.len(), 1);
-        let single: serde_json::Value = serde_json::from_str(&single[0]).unwrap();
+        let big = DEFAULT_MAX_BUSY_BYTES;
+        assert!(busy_line(&serde_json::json!({"method": "tools/call"}), big).is_none());
+        assert!(
+            busy_line(
+                &serde_json::json!({"method": "tools/call", "id": null}),
+                big
+            )
+            .is_none()
+        );
+        let single =
+            busy_line(&serde_json::json!({"method": "tools/call", "id": "a"}), big).unwrap();
+        let single: serde_json::Value = serde_json::from_str(&single).unwrap();
         assert_eq!(single["id"], "a");
         assert_eq!(single["error"]["code"], BUSY_CODE);
-        let batch = busy_lines(&serde_json::json!([
-            {"method": "tools/call", "id": 1},
-            {"method": "tools/call"},
-            {"method": "tools/call", "id": 2},
-        ]));
-        assert_eq!(batch.len(), 1);
-        let batch: serde_json::Value = serde_json::from_str(&batch[0]).unwrap();
+        let batch = busy_line(
+            &serde_json::json!([
+                {"method": "tools/call", "id": 1},
+                {"method": "tools/call"},
+                {"method": "tools/call", "id": 2},
+            ]),
+            big,
+        )
+        .unwrap();
+        let batch: serde_json::Value = serde_json::from_str(&batch).unwrap();
         let items = batch.as_array().expect("a batch answers an array");
         assert_eq!(items.len(), 2, "one per id-bearing item: {batch}");
         assert_eq!(items[0]["id"], 1);
         assert_eq!(items[1]["id"], 2);
         assert!(items.iter().all(|item| item["error"]["code"] == BUSY_CODE));
-        assert!(busy_lines(&serde_json::json!([{"method": "tools/call"}])).is_empty());
+        assert!(busy_line(&serde_json::json!([{"method": "tools/call"}]), big).is_none());
+    }
+
+    /// A busy answer is bounded in bytes: when the per-item array would exceed
+    /// the cap, one `-32001` object with a null id ("batch refused") is
+    /// answered instead — a refused batch cannot amplify its input.
+    /// MUT:busy-bound
+    #[test]
+    fn a_busy_batch_over_the_byte_cap_collapses_to_one_object() {
+        let items: Vec<serde_json::Value> = (0..3000)
+            .map(|id| serde_json::json!({"method": "tools/call", "id": id}))
+            .collect();
+        let batch = serde_json::Value::Array(items);
+        let per_item = busy_line(&batch, usize::MAX).unwrap();
+        assert!(
+            per_item.len() > DEFAULT_MAX_BUSY_BYTES,
+            "fixture must exceed the cap"
+        );
+        let collapsed = busy_line(&batch, DEFAULT_MAX_BUSY_BYTES).unwrap();
+        assert!(
+            collapsed.len() <= DEFAULT_MAX_BUSY_BYTES,
+            "{}",
+            collapsed.len()
+        );
+        let collapsed: serde_json::Value = serde_json::from_str(&collapsed).unwrap();
+        assert!(
+            collapsed.is_object(),
+            "one object, not an array: {collapsed}"
+        );
+        assert!(collapsed["id"].is_null());
+        assert_eq!(collapsed["error"]["code"], BUSY_CODE);
+        assert!(
+            collapsed["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("batch refused")
+        );
     }
 
     /// An I/O error still ends the loop with an error (only bad bytes are

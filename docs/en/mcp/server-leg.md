@@ -95,9 +95,17 @@ batch element answers its own `-32600` inside the array.
 runs — when it has more than `BatchLimits::max_batch_items` items (default
 `DEFAULT_MAX_BATCH_ITEMS` = 64) or more than `max_batch_calls` `tools/call`
 items (default 64); `McpServer::with_batch_limits` changes both. A refused
-batch answers nothing when every item is a notification. A dispatched batch
-materialises all its answers at once, so its peak memory is bounded by
-`max_batch_items` × the size of one answer — the reason for the cap.
+batch answers nothing when every item is a notification; an **empty** batch is
+always refused, whatever the revision. A dispatched batch materialises all its
+answers at once, so its peak memory is bounded by `max_batch_items` × the size
+of one answer — the reason for the cap. 64 keeps that product small for any
+tool table while leaving room for every real harness batch (none of the
+harnesses tried sends more than a handful of items). On stdio the cap runs
+**before** any in-flight permit is taken, so an over-cap batch answers the same
+single `-32600` whether the leg is busy or not; there `max_batch_calls` is a
+defensive bound only — the 8 permits are exhausted long before 64 calls, and a
+batch that passes the cap but cannot get its permits is answered busy (next
+section).
 
 ## 4. Transports
 
@@ -122,7 +130,10 @@ Three bounds:
   once with `-32001` (`Busy`) instead of queueing — queueing would stall the
   reader and the `ping` behind it. The refusal keeps JSON-RPC's shapes: a
   request gets one error object with its own id, a batch gets one array with
-  one error object per id-bearing item, a notification gets nothing. The
+  one error object per id-bearing item, a notification gets nothing; and it is
+  bounded: a busy array larger than `max_busy_bytes` (default
+  `DEFAULT_MAX_BUSY_BYTES` = 64 KiB) collapses to one `-32001` object with a
+  null id ("batch refused"), so a refused batch never amplifies its input. The
   consuming harness retries a busy call the way it retries its own `busy`.
 - **Bad bytes** — a line that is not UTF-8 is answered `-32700` (id `null`) and
   skipped; only a real I/O error ends the session.

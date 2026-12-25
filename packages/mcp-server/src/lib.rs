@@ -24,10 +24,14 @@
 //!   is admission (`401`/`503`) → method (`405`) → `Origin` (`403`) → body
 //!   (`413`) → dispatch.
 //! - **Bounded legs** — the stdio loop caps each input line
-//!   ([`DEFAULT_MAX_LINE_BYTES`]) and the number of concurrent `tools/call`
-//!   messages ([`DEFAULT_MAX_IN_FLIGHT_CALLS`], over the cap a call is answered
-//!   `-32001` and a light request is still served inline); the HTTP leg caps
-//!   the request body ([`DEFAULT_MAX_BODY_BYTES`]).
+//!   ([`DEFAULT_MAX_LINE_BYTES`]), charges one in-flight permit per `tools/call`
+//!   item ([`DEFAULT_MAX_IN_FLIGHT_CALLS`]; a message that cannot get all its
+//!   permits is answered `-32001` at once, within [`DEFAULT_MAX_BUSY_BYTES`],
+//!   while anything without a `tools/call` is served inline); the HTTP leg caps
+//!   the request body ([`DEFAULT_MAX_BODY_BYTES`]). Batches are capped on both
+//!   legs ([`BatchLimits`], default [`DEFAULT_MAX_BATCH_ITEMS`] = 64 items and
+//!   64 `tools/call` items) before any permit is taken, so the peak memory of a
+//!   dispatched batch is at most 64 × one answer.
 //! - **Transport defaults** — without `with_versions` a server advertises the
 //!   full supported set on stdio and `{2025-03-26}` on the Streamable HTTP
 //!   leg (`2024-11-05` had no Streamable HTTP transport).
@@ -91,6 +95,6 @@ pub use protocol::{
 };
 pub use server::{BatchLimits, DEFAULT_MAX_BATCH_ITEMS, McpServer};
 pub use stdio::{
-    BUSY_CODE, DEFAULT_MAX_IN_FLIGHT_CALLS, DEFAULT_MAX_LINE_BYTES, LINE_TOO_LONG_CODE,
-    StdioConfig, run_stdio, run_stdio_on, run_stdio_on_with_config,
+    BUSY_CODE, DEFAULT_MAX_BUSY_BYTES, DEFAULT_MAX_IN_FLIGHT_CALLS, DEFAULT_MAX_LINE_BYTES,
+    LINE_TOO_LONG_CODE, StdioConfig, run_stdio, run_stdio_on, run_stdio_on_with_config,
 };

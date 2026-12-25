@@ -193,8 +193,8 @@ impl<H: McpHandler> McpServer<H> {
         let Some(items) = message.as_array() else {
             return self.handle_item(message).await;
         };
-        if let BatchAdmission::Refuse(reason) = self.admit_batch(items) {
-            return reason.map(|reason| error(Value::Null, error_codes::INVALID_REQUEST, &reason));
+        if let Some(refusal) = self.admit_message(message) {
+            return Some(refusal);
         }
         let mut responses = Vec::with_capacity(items.len());
         for item in items {
@@ -205,21 +205,46 @@ impl<H: McpHandler> McpServer<H> {
         (!responses.is_empty()).then_some(Value::Array(responses))
     }
 
+    /// Admit a parsed message before any permit is taken or any item runs.
+    ///
+    /// `None` for a single message (always admitted here; the dispatcher
+    /// still validates it) and for an admitted batch. `Some(response)` is the
+    /// whole-batch refusal to write instead of dispatching: one `-32600` for
+    /// a server without batching, an empty array, or an array over either
+    /// [`BatchLimits`] cap — and `None` when the refused array holds only
+    /// notifications, which are never answered. The stdio loop calls this
+    /// **before** the in-flight permits, so an over-cap batch answers the
+    /// same single `-32600` whether the leg is busy or not.
+    pub fn admit_message(&self, message: &Value) -> Option<Value> {
+        let items = message.as_array()?;
+        match self.admit_batch(items) {
+            BatchAdmission::Dispatch => None,
+            BatchAdmission::Refuse(reason) => {
+                reason.map(|reason| error(Value::Null, error_codes::INVALID_REQUEST, &reason))
+            }
+        }
+    }
+
     /// Admit a batch array before any item runs: batching must be allowed at
-    /// the newest revision, and the array must fit both caps. An array of only
-    /// notifications is never answered, whatever the verdict.
+    /// the newest revision, and the array must fit both caps. An empty array
+    /// is always refused (an empty batch is not allowed, whatever the
+    /// revision); any other array of only notifications is never answered.
+    /// `is_call` / `is_notification` look at JSON **objects** only: a scalar
+    /// or nested array is neither a call nor a notification for these caps
+    /// (it is counted as an item and answered its own `-32600` when
+    /// dispatched).
     pub(crate) fn admit_batch(&self, items: &[Value]) -> BatchAdmission {
+        if items.is_empty() {
+            return BatchAdmission::Refuse(Some(
+                "Invalid Request: an empty batch is not allowed".to_owned(),
+            ));
+        }
         let only_notifications = items.iter().all(is_notification);
         if !self.versions.batching_allowed() {
             return BatchAdmission::Refuse((!only_notifications).then(|| {
                 "Invalid Request: JSON-RPC batching is not supported at the newest revision"
                     .to_owned()
             }));
-        }
-        if items.is_empty() {
-            return BatchAdmission::Refuse(Some(
-                "Invalid Request: an empty batch is not allowed".to_owned(),
-            ));
         }
         if items.len() > self.batch_limits.max_batch_items {
             return BatchAdmission::Refuse((!only_notifications).then(|| {
@@ -393,12 +418,13 @@ pub(crate) fn is_call(message: &Value) -> bool {
         .is_some_and(|object| object.get("method").and_then(Value::as_str) == Some("tools/call"))
 }
 
-/// Whether a single message is a notification (no `id`, or `id: null`);
-/// a scalar counts as one for batch answering purposes (it has no id).
+/// Whether a single message is a notification (no `id`, or `id: null`).
+/// Only a JSON object can be one: a scalar or nested array is neither a
+/// notification nor a call for the batch caps.
 pub(crate) fn is_notification(message: &Value) -> bool {
     message
         .as_object()
-        .is_none_or(|object| object.get("id").is_none_or(|id| id.is_null()))
+        .is_some_and(|object| object.get("id").is_none_or(|id| id.is_null()))
 }
 
 /// The `id` of a single message, or `Value::Null` when it has none.
@@ -880,6 +906,62 @@ mod tests {
                 .await
                 .is_none()
         );
+    }
+
+    /// The caps are inclusive: a batch of exactly `max_batch_items` items is
+    /// dispatched and one more is refused whole; `admit_message` lets a single
+    /// message through. MUT:batch-item-cap
+    #[tokio::test]
+    async fn a_batch_at_the_item_cap_is_dispatched_and_one_more_is_refused() {
+        let server = server();
+        let exactly: Vec<Value> = (0..DEFAULT_MAX_BATCH_ITEMS)
+            .map(|id| request(json!(id), "ping", json!({})))
+            .collect();
+        assert!(
+            server
+                .admit_message(&Value::Array(exactly.clone()))
+                .is_none()
+        );
+        let answers = dispatch(&server, Value::Array(exactly)).await;
+        assert_eq!(
+            answers.as_array().unwrap().len(),
+            DEFAULT_MAX_BATCH_ITEMS,
+            "exactly at the cap is dispatched"
+        );
+        let one_more: Vec<Value> = (0..=DEFAULT_MAX_BATCH_ITEMS)
+            .map(|id| request(json!(id), "ping", json!({})))
+            .collect();
+        let refused = server.admit_message(&Value::Array(one_more)).unwrap();
+        assert_eq!(refused["error"]["code"], error_codes::INVALID_REQUEST);
+        assert!(
+            server
+                .admit_message(&request(json!(1), "ping", json!({})))
+                .is_none()
+        );
+    }
+
+    /// An empty batch is always refused with `-32600`, whatever the newest
+    /// revision — the empty check precedes the batching check, so a server
+    /// without batching answers the same object (not silence). MUT:empty-batch
+    #[tokio::test]
+    async fn an_empty_batch_is_always_refused_whatever_the_revision() {
+        let newer = McpServer::new(ServerInfo::new("newer", "0.0.1"), Fixture)
+            .with_versions(VersionSet::new(["2025-06-18"]).unwrap());
+        for server in [&server(), &newer] {
+            let refused = dispatch(server, json!([])).await;
+            assert_eq!(
+                refused["error"]["code"],
+                error_codes::INVALID_REQUEST,
+                "{refused}"
+            );
+            assert!(refused.is_object(), "{refused}");
+            assert!(
+                refused["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("empty")
+            );
+        }
     }
 
     /// A server built without `with_versions` keeps the full set on stdio and

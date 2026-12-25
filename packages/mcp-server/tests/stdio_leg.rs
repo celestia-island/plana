@@ -531,3 +531,262 @@ async fn busy_refusals_follow_jsonrpc_shapes() {
     }
     h.finish().await;
 }
+/// Amplification probe: a ~1 MiB line of minimal `tools/call` items (the
+/// reviewer's `amp n=28888` shape) is a batch far over `max_batch_items`,
+/// so it answers ONE `-32600` object both on an idle leg and on a leg whose
+/// permits are all held — the busy path never sees it. Output is a few
+/// hundred bytes against ~1 MiB of input, and the session keeps serving.
+/// MUT:admit-before-permits
+#[tokio::test]
+async fn a_megabyte_batch_of_calls_answers_one_refusal_idle_or_busy() {
+    let mut items = String::from("[");
+    let mut n = 0;
+    while items.len() < 1024 * 1024 - 64 {
+        if n > 0 {
+            items.push(',');
+        }
+        items.push_str(&format!(r#"{{"method":"tools/call","id":{n}}}"#));
+        n += 1;
+    }
+    items.push(']');
+    assert!(
+        items.len() < 1024 * 1024,
+        "fixture must fit the default line cap"
+    );
+    let input_bytes = items.len();
+    assert!(n > 28_000, "the probe shape: {n} items");
+
+    // Idle leg (a wide pipe: the line is ~1 MiB).
+    let (to_server, server_reads) = duplex(4 * 1024 * 1024);
+    let (server_writes, from_server) = duplex(4 * 1024 * 1024);
+    let task = tokio::spawn(run_stdio_on_with_config(
+        server(Arc::new(Semaphore::new(0))),
+        server_reads,
+        server_writes,
+        StdioConfig::default(),
+    ));
+    let mut h = Harness {
+        to_server,
+        from_server: BufReader::new(from_server),
+        task,
+    };
+    h.send(&items).await;
+    let refusal = h.recv().await;
+    assert!(refusal.is_object(), "one object, not an array: {refusal}");
+    assert_eq!(refusal["error"]["code"], -32600);
+    assert!(refusal["id"].is_null());
+    assert!(
+        refusal.to_string().len() < 1024,
+        "{}",
+        refusal.to_string().len()
+    );
+    h.send(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#).await;
+    assert_eq!(h.recv().await["result"], json!({}), "the session continues");
+    h.finish().await;
+
+    // Busy leg: all 8 permits held first.
+    let release = Arc::new(Semaphore::new(0));
+    let server = server(release.clone());
+    let in_flight = server.handler().in_flight.clone();
+    let (to_server, server_reads) = duplex(4 * 1024 * 1024);
+    let (server_writes, from_server) = duplex(4 * 1024 * 1024);
+    let task = tokio::spawn(run_stdio_on_with_config(
+        server,
+        server_reads,
+        server_writes,
+        StdioConfig::default(),
+    ));
+    let mut h = Harness {
+        to_server,
+        from_server: BufReader::new(from_server),
+        task,
+    };
+    for id in 1..=8 {
+        h.send(&format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"slow"}}}}"#
+        ))
+        .await;
+    }
+    timeout(Duration::from_secs(10), async {
+        while in_flight.load(Ordering::SeqCst) < 8 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the 8 calls reach the handler");
+    h.send(&items).await;
+    let refusal = h.recv().await;
+    assert!(refusal.is_object(), "one object, not an array: {refusal}");
+    assert_eq!(refusal["error"]["code"], -32600, "not a busy answer");
+    assert!(
+        refusal.to_string().len() < 1024,
+        "{} B for {input_bytes} B in",
+        refusal.to_string().len()
+    );
+    release.add_permits(8);
+    for _ in 0..8 {
+        let answer = h.recv().await;
+        assert_eq!(answer["result"]["content"][0]["text"], "released");
+    }
+    h.finish().await;
+}
+
+/// A 65-call batch over the call cap answers ONE `-32600` on a busy leg too,
+/// and a 64-call batch (at the cap, over the 8 permits) answers one bounded
+/// busy object instead of 64 per-item ones. MUT:admit-before-permits
+#[tokio::test]
+async fn over_cap_batches_answer_one_refusal_even_when_busy() {
+    let release = Arc::new(Semaphore::new(0));
+    let server = server(release.clone());
+    let in_flight = server.handler().in_flight.clone();
+    let (to_server, server_reads) = duplex(1024 * 1024);
+    let (server_writes, from_server) = duplex(1024 * 1024);
+    let task = tokio::spawn(run_stdio_on_with_config(
+        server,
+        server_reads,
+        server_writes,
+        StdioConfig::default(),
+    ));
+    let mut h = Harness {
+        to_server,
+        from_server: BufReader::new(from_server),
+        task,
+    };
+    for id in 1..=8 {
+        h.send(&format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"slow"}}}}"#
+        ))
+        .await;
+    }
+    timeout(Duration::from_secs(10), async {
+        while in_flight.load(Ordering::SeqCst) < 8 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the 8 calls reach the handler");
+    let calls = |ids: std::ops::Range<u64>| {
+        ids.map(|id| {
+            format!(
+                r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"echo"}}}}"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+    };
+    // 65 calls: over max_batch_calls → one -32600 (admission runs first).
+    h.send(&format!("[{}]", calls(100..165))).await;
+    let over = h.recv().await;
+    assert!(over.is_object(), "{over}");
+    assert_eq!(over["error"]["code"], -32600);
+    // 64 calls: admitted, then all-or-nothing permits fail → one bounded
+    // busy line (per-item array or its collapsed form), never 64 lines.
+    h.send(&format!("[{}]", calls(200..264))).await;
+    let busy = h.recv().await;
+    assert!(
+        busy.to_string().len() <= 64 * 1024,
+        "{}",
+        busy.to_string().len()
+    );
+    let codes = match busy.as_array() {
+        Some(items) => items
+            .iter()
+            .map(|i| i["error"]["code"].clone())
+            .collect::<Vec<_>>(),
+        None => vec![busy["error"]["code"].clone()],
+    };
+    assert!(
+        !codes.is_empty() && codes.iter().all(|c| *c == BUSY_CODE),
+        "{codes:?}"
+    );
+    assert!(
+        timeout(Duration::from_millis(300), h.recv_inner())
+            .await
+            .is_err(),
+        "no further lines for the refused batch"
+    );
+    release.add_permits(8);
+    for _ in 0..8 {
+        let answer = h.recv().await;
+        assert_eq!(answer["result"]["content"][0]["text"], "released");
+    }
+    h.finish().await;
+}
+
+/// All-or-nothing: a batch needing N permits is not admitted when only M < N
+/// are free, and it takes none of them — the M free permits are still there
+/// for M single calls afterwards. MUT:batch-item-charge
+#[tokio::test]
+async fn a_batch_short_of_permits_takes_none() {
+    const N: usize = 4;
+    const M: usize = 2;
+    let config = StdioConfig {
+        max_in_flight_calls: N,
+        ..StdioConfig::default()
+    };
+    let release = Arc::new(Semaphore::new(0));
+    let server = server(release.clone());
+    let (to_server, server_reads) = duplex(1024 * 1024);
+    let (server_writes, from_server) = duplex(1024 * 1024);
+    let task = tokio::spawn(run_stdio_on_with_config(
+        server,
+        server_reads,
+        server_writes,
+        config,
+    ));
+    let mut h = Harness {
+        to_server,
+        from_server: BufReader::new(from_server),
+        task,
+    };
+    // Hold N - M = 2 permits with single blocked calls.
+    for id in 1..=N - M {
+        h.send(&format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"slow"}}}}"#
+        ))
+        .await;
+    }
+    // A batch of N calls: only M are free → refused whole, taking nothing.
+    let batch: Vec<String> = (10..10 + N)
+        .map(|id| {
+            format!(
+                r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"slow"}}}}"#
+            )
+        })
+        .collect();
+    h.send(&format!("[{}]", batch.join(","))).await;
+    let busy = h.recv().await;
+    assert!(
+        busy.is_array(),
+        "the refused batch answers an array: {busy}"
+    );
+    assert_eq!(busy.as_array().unwrap().len(), N);
+    // The M free permits are untouched: M single calls are admitted (they
+    // take the last permits and block), a further one is refused busy.
+    for id in 20..20 + M {
+        h.send(&format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"slow"}}}}"#
+        ))
+        .await;
+    }
+    h.send(r#"{"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"slow"}}"#)
+        .await;
+    let refused = h.recv().await;
+    assert_eq!(refused["id"], 99);
+    assert_eq!(refused["error"]["code"], BUSY_CODE);
+    release.add_permits(N);
+    for _ in 0..N {
+        let answer = h.recv().await;
+        assert_eq!(
+            answer["result"]["content"][0]["text"], "released",
+            "{answer}"
+        );
+    }
+    assert!(
+        timeout(Duration::from_millis(300), h.recv_inner())
+            .await
+            .is_err(),
+        "exactly N calls ran, nothing else"
+    );
+    h.finish().await;
+}
