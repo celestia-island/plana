@@ -106,7 +106,17 @@ jobs:
     needs: verify-version
     uses: celestia-island/celestia-devtools/.github/workflows/semver-checks.yml@0928033c24627c5f75b8fdb18e6657e681637046
     with:
-      runs-on-json: '["ubuntu-latest"]'
+      # The org self-hosted lane (the callee's default). Three consecutive
+      # dispatches of the 0.16.0 wave on GitHub-hosted `ubuntu-latest` lost this
+      # job: the first ~2 minutes in to a runner shutdown signal (exit 143),
+      # the next two ~47 minutes in to a vanished log (404) with the step's
+      # conclusion null — while the 2026-12-23 wave diffed 27 crates to green
+      # in ~24 minutes and the 2026-12-24 wave one crate in ~2 minutes on the
+      # same runner class. The lane is where plana's build gates (verify-
+      # versions, family-versions, ci, type gates) run and it keeps its logs;
+      # it is not immune to the shutdown signal (`_ledger/ci-state.md`
+      # records one on 2026-10-28).
+      runs-on-json: '["self-hosted", "linux", "x64", "local"]'
       # The callee enables every feature by default (its unstable-only
       # heuristic), which would pull plana-tauri's `bridge` feature → the
       # GTK/WebKit system stack. --only-explicit-features builds the pure
