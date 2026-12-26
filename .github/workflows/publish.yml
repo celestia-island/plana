@@ -104,7 +104,7 @@ jobs:
   semver-checks:
     name: Semver API diff (published crates)
     needs: verify-version
-    uses: celestia-island/celestia-devtools/.github/workflows/semver-checks.yml@0928033c24627c5f75b8fdb18e6657e681637046
+    uses: celestia-island/celestia-devtools/.github/workflows/semver-checks.yml@649f10dc21bf9054f2213f6b13160174c1430e2f
     with:
       # The org self-hosted lane (the callee's default). Three consecutive
       # dispatches of the 0.16.0 wave on GitHub-hosted `ubuntu-latest` lost this
@@ -117,6 +117,13 @@ jobs:
       # it is not immune to the shutdown signal (`_ledger/ci-state.md`
       # records one on 2026-10-28).
       runs-on-json: '["self-hosted", "linux", "x64", "local"]'
+      # 150 minutes. The callee's default 60 cancelled this gate on the 0.16.0
+      # wave (run 51939514060, annotation "exceeded the maximum execution time
+      # of 1h0m0s") while it was still compiling the baseline — plana's graph
+      # is ~1000 crates on a cold cache since the rsproxy retirement — and a
+      # cancelled reusable-call job keeps no log. The input exists since
+      # devtools #432.
+      timeout-minutes: 150
       # The callee enables every feature by default (its unstable-only
       # heuristic), which would pull plana-tauri's `bridge` feature → the
       # GTK/WebKit system stack. --only-explicit-features builds the pure
