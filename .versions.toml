@@ -24,9 +24,11 @@
 # sessions, event subscriptions and the whole-frame relay edge, and changes
 # the EdgeFrame surface, so the 0.x minor-is-breaking axis moves it
 # 0.1.18 → 0.2.0; the previous pin was left behind by the 0.1.14 release of
-# #452 and caught by #461's verify-versions run, 2026-10-21), while
+# #452 and caught by #461's verify-versions run, 2026-10-21; 0.2.0 → 0.3.0 is
+# the credential-placement wave: `wsAuth` lets header-capable transports
+# carry the Bearer on the WS/SSE request instead of `?token=`), while
 # celestia-types is exempted below as its own line.
-npm = "0.2.0"
+npm = "0.3.0"
 # The cargo baseline is pinned for the same reason as in the other family
 # repositories: inferred from the root Cargo.toml, a change to that one line
 # would agree with its own baseline and stay green (2026-11-29, ledger L14352).

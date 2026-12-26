@@ -95,10 +95,20 @@ export interface RpcClientOpts {
   /**
    * Called when a request is rejected with 401: return a fresh access token
    * to retry the request once (the callback owns persisting it), or null to
-   * give up and trigger authLost.
+  * give up and trigger authLost.
+  */
+ refreshToken?: () => Promise<string | null>;
+  /**
+   * Where the WebSocket and SSE tiers carry the credential. `"query"` (the
+   * default) appends `?token=` to the URL — the only channel a browser
+   * WebSocket / EventSource can authenticate. `"header"` sends
+   * `Authorization: Bearer` through the transport instead and leaves the URL
+   * clean, for header-capable transports (desktop bridges, Node hosts): the
+   * token then never reaches a server access log. The HTTP poll tier always
+   * used the header and is unaffected.
    */
-  refreshToken?: () => Promise<string | null>;
-  heartbeatInterval?: number;
+  wsAuth?: "query" | "header";
+ heartbeatInterval?: number;
   heartbeatTimeout?: number;
   callTimeoutMs?: number;
   pollIntervalMs?: number;
@@ -219,9 +229,10 @@ function normalizePollFactor(factor: number | undefined): number {
 
 export class RpcClient {
   readonly #baseUrl: string;
-  readonly #rpcPath: string;
-  readonly #getToken: () => string | null;
-  readonly #onAuthLost?: () => void;
+ readonly #rpcPath: string;
+ readonly #getToken: () => string | null;
+  readonly #wsAuth: "query" | "header";
+ readonly #onAuthLost?: () => void;
   readonly #refreshToken?: () => Promise<string | null>;
   readonly #transport: Transport;
   readonly #heartbeatInterval: number;
@@ -340,8 +351,9 @@ export class RpcClient {
   constructor(opts: RpcClientOpts) {
     this.#baseUrl = opts.baseUrl.replace(/\/+$/, "");
     this.#rpcPath = opts.rpcPath ?? "/api/rpc";
-    this.#getToken = opts.getToken;
-    this.#onAuthLost = opts.onAuthLost;
+   this.#getToken = opts.getToken;
+    this.#wsAuth = opts.wsAuth ?? "query";
+   this.#onAuthLost = opts.onAuthLost;
     this.#refreshToken = opts.refreshToken;
     this.#heartbeatInterval = opts.heartbeatInterval ?? HB_INTERVAL;
     const proto = opts.heartbeatProtocol ?? {};
@@ -728,23 +740,31 @@ export class RpcClient {
       const token = this.#getToken();
       if (!token) { resolve(false); return; }
 
-      // Join the query correctly: rpcPath may already carry a query
-      // string (e.g. "?workspace=<id>" — every webui consumer passes
-      // one). Appending "?token=" to such a path produced
-      // "/api/rpc?workspace=X?token=Y": the server read the token as
-      // part of the workspace value, the upgrade failed with 401, and
-      // the WS tier never connected at all.
-      const tokenJoin = this.#rpcPath.includes("?") ? "&token=" : "?token=";
-      const wsUrl =
-        this.#baseUrl.replace(/^http/, "ws") +
-        this.#rpcPath +
-        tokenJoin +
-        encodeURIComponent(token);
+      const wsUrl = this.#baseUrl.replace(/^http/, "ws") + this.#rpcPath;
       const gen = ++this.#wsGen;
       // Every primitive rides the injected transport (browser default =
       // window APIs through the receiver-safe contract; desktop shells
       // inject their host bridge). binaryType is the channel's concern.
-      const ws = this.#transport.openWs(wsUrl);
+      const ws =
+       this.#wsAuth === "header"
+         ? // Header-capable transports (desktop bridges, Node hosts) carry
+            // the credential on the upgrade request itself. The transport
+            // line this package pins carries no credential-intent member yet,
+            // so the header is the whole statement.
+           this.#transport.openWs(wsUrl, {
+             headers: { Authorization: `Bearer ${token}` },
+           })
+          : // Join the query correctly: rpcPath may already carry a query
+            // string (e.g. "?workspace=<id>" — every webui consumer passes
+            // one). Appending "?token=" to such a path produced
+            // "/api/rpc?workspace=X?token=Y": the server read the token as
+            // part of the workspace value, the upgrade failed with 401, and
+            // the WS tier never connected at all.
+            this.#transport.openWs(
+              wsUrl +
+                (this.#rpcPath.includes("?") ? "&token=" : "?token=") +
+                encodeURIComponent(token),
+            );
       this.#ws = ws;
       let settled = false;
 
@@ -1253,10 +1273,11 @@ export class RpcClient {
   async #trySseOnce(timeoutMs: number): Promise<boolean> {
     return new Promise((resolve) => {
       const cleanPath = this.#rpcPath.split("?")[0];
-      // Credential + scope ride the URL (the WS URL's ?token= precedent):
-      // EventSource cannot set an Authorization header, so without
-      // `?token=` the server cannot authenticate this GET at all; and the
-      // rpcPath's own query (every webui consumer passes
+      // Credential + scope ride the URL in the default `query` mode (the WS
+      // URL's ?token= precedent): EventSource cannot set an Authorization
+      // header, so without `?token=` the server cannot authenticate this GET
+      // at all; `header` mode sends the Bearer through the transport instead.
+      // The rpcPath's own query (every webui consumer passes
       // `?workspace=<id>`) is what scopes the stream to the caller's
       // workspace, so it must survive the join. The session id stays the
       // correlation key for the server-side session registry. Merged
@@ -1268,7 +1289,7 @@ export class RpcClient {
       const params = new URLSearchParams(
         this.#rpcPath.includes("?") ? this.#rpcPath.split("?")[1]! : "",
       );
-      if (token) params.set("token", token);
+      if (token && this.#wsAuth !== "header") params.set("token", token);
       params.set("session", this.#sessionId);
       const search = params.toString();
       const url =
@@ -1289,7 +1310,12 @@ export class RpcClient {
 
       let es: SseChannel;
       try {
-        es = this.#transport.openSse(url);
+        es =
+         this.#wsAuth === "header" && token
+           ? this.#transport.openSse(url, {
+               headers: { Authorization: `Bearer ${token}` },
+             })
+            : this.#transport.openSse(url);
         this.#eventSource = es;
       } catch {
         // openSse throws synchronously on hosts without an SSE bridge
