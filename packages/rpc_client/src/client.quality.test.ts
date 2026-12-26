@@ -142,6 +142,28 @@ class ProbeWsChannel implements WsChannel {
   }
 }
 
+/** An SSE channel that opens immediately — a healthy push lane. */
+class OpenSseChannel implements SseChannel {
+  readyState: "open" | "closed" = "open";
+
+  onOpen(cb: () => void): () => void {
+    cb();
+    return () => {};
+  }
+
+  onEvent(): () => void {
+    return () => {};
+  }
+
+  onError(): () => void {
+    return () => {};
+  }
+
+  close(): void {
+    this.readyState = "closed";
+  }
+}
+
 type RequestHandler = (req: { url: string; method?: string }) => Promise<TransportResponse>;
 
 function makeTransport(opts: {
@@ -385,6 +407,103 @@ describe("poll lane reachability", () => {
 
     expect(states).not.toContain("connected");
     expect(client.state).toBe("failed");
+    await client.disconnect();
+  });
+});
+
+describe("degraded verdict by winning tier", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Connect one client over the given transport and settle the first race. */
+  async function connectWith(transport: Transport): Promise<{
+    client: RpcClient;
+    events: ConnectionStateEvent[];
+  }> {
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport,
+    });
+    const events: ConnectionStateEvent[] = [];
+    client.on("state", (e) => events.push(e));
+    client.connect();
+    await settleConnect();
+    return { client, events };
+  }
+
+  it("does not degrade a ws winner when the sse attempt failed", async () => {
+    const { client, events } = await connectWith(
+      makeTransport({
+        request: async () => {
+          throw new Error("test: http not expected");
+        },
+        // Opens at once; no heartbeat lands inside this window, so quality stays
+        // unmeasured. No sse bridge: that attempt fails in the same race.
+        ws: new HeartbeatWsChannel(),
+      }),
+    );
+
+    expect(client.state).toBe("connected");
+    expect(client.transportTier).toBe("ws");
+    expect(client.quality).toBe("unknown");
+    expect(client.degraded).toBe(false);
+    expect(events.find((e) => e.state === "connected")).toMatchObject({
+      state: "connected",
+      transportTier: "ws",
+      degraded: false,
+    });
+    await client.disconnect();
+  });
+
+  it("does not degrade an sse winner when the ws attempt failed", async () => {
+    const { client, events } = await connectWith(
+      makeTransport({
+        request: async () => {
+          throw new Error("test: http not expected");
+        },
+        // The ws attempt fails, but SSE is a PUSH lane: it delivers notifications,
+        // so this connection is healthy and must not inherit the poll verdict just
+        // because a lower-priority attempt was lost.
+        sse: () => new OpenSseChannel(),
+      }),
+    );
+
+    expect(client.state).toBe("connected");
+    expect(client.transportTier).toBe("sse");
+    expect(client.quality).toBe("unknown");
+    expect(client.degraded).toBe(false);
+    expect(events.find((e) => e.state === "connected")).toMatchObject({
+      state: "connected",
+      transportTier: "sse",
+      degraded: false,
+    });
+    await client.disconnect();
+  });
+
+  it("degrades a poll winner that both push tiers lost", async () => {
+    const { client, events } = await connectWith(
+      makeTransport({
+        request: async (req) => {
+          if (req.url.includes("/api/health")) return healthOk();
+          throw new Error("test: rpc not expected");
+        },
+      }),
+    );
+
+    expect(client.state).toBe("connected");
+    expect(client.transportTier).toBe("poll");
+    expect(client.degraded).toBe(true);
+    expect(events.find((e) => e.state === "connected")).toMatchObject({
+      state: "connected",
+      transportTier: "poll",
+      degraded: true,
+    });
     await client.disconnect();
   });
 });

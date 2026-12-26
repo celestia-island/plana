@@ -768,12 +768,14 @@ export class RpcClient {
     const priority: TransportTier[] = ["ws", "sse", "poll"];
     for (const tier of priority) {
       if (!answered(priority.indexOf(tier))) continue;
-      // Whether THIS race's winner only exists because a push tier was tried and
-      // lost is the second half of the degraded verdict: a poll connection that is
-      // up because ws / sse never came up is alive but deaf (poll never delivers a
-      // notification). Recomputed by every winning race, so a later upgrade to ws
-      // clears it with no extra bookkeeping.
-      this.#pushTierLost = !answered(0) || !answered(1);
+      // A push tier IS up unless the winner is poll: this loop reaches poll only
+      // after ws AND sse failed, so "the winner is poll" is exactly "no push lane
+      // came up". The second half of the degraded verdict is that poll connection —
+      // alive but deaf (poll never delivers a notification). An SSE winner must not
+      // count as push-lost just because the ws attempt failed in the same race: SSE
+      // delivers notifications, so that link is a healthy push connection.
+      // Recomputed by every winning race, so a later upgrade to ws clears it.
+      this.#pushTierLost = tier === "poll";
       return tier;
     }
     return null;
