@@ -78,7 +78,8 @@ export interface ConnectionStateEvent {
   transportTier?: string;
   attemptNumber?: number;
   countdown?: number;
-  /** Round-trip time of the latest heartbeat, in milliseconds (ws tier only). */
+  /** Round-trip time of the latest heartbeat (ws) or poll health GET, in
+   *  milliseconds; absent until one is measured. */
   latencyMs?: number;
   /** Bucket the measured round trip falls in (`qualityFromLatencyMs`). */
   quality?: ConnectionQuality;
@@ -311,6 +312,13 @@ export class RpcClient {
    *  Recomputed by every winning race and cleared by a probe (a probe only asks
    *  whether the backend answers, not which lane a session would have used). */
   #pushTierLost = false;
+  /** Round trip of the most recent poll GET, kept OUT of the shared latency
+   *  until the poll tier actually wins its race: a losing health GET must never
+   *  classify a healthy ws/sse connection's quality. */
+  #lastPollRtt: number | null = null;
+  /** Generation of the one-shot anonymous probe. An explicit disconnect() (or a
+   *  newer probe) bumps it so a late reply cannot resurrect `connected`. */
+  #probeGen = 0;
   /** Resolved heartbeat protocol (defaults preserve the chest shape). */
   readonly #hbProtocol: Required<Pick<HeartbeatProtocol, "mode" | "method" | "ackMethod">> & { serverPings: Map<string, string> };
   /** Pending request-mode heartbeat ids → completion callbacks. */
@@ -351,7 +359,8 @@ export class RpcClient {
   get connected(): boolean { return this.#ws?.readyState === "open"; }
   get transportTier(): TransportTier { return this.#tier; }
   get retryCount(): number { return this.#retryCount; }
-  /** Last measured heartbeat round-trip time (ws tier only); null when unknown. */
+  /** Last measured round trip (ws heartbeat or poll health GET); null when
+   *  unknown. */
   get latencyMs(): number | null { return this.#latencyMs; }
   /** Quality bucket of the latest measured round trip; `unknown` until one lands. */
   get quality(): ConnectionQuality { return qualityFromLatencyMs(this.#latencyMs); }
@@ -452,6 +461,7 @@ export class RpcClient {
 
   connect(): void {
     this.#disposed = false;
+    this.#hostDisposed = false;
     this.#retryCount = 0;
     this.#cancelRecovery();
     this.#fromRecovery = false;
@@ -469,6 +479,10 @@ export class RpcClient {
 
   async disconnect(): Promise<void> {
     this.#disposed = true;
+    this.#hostDisposed = true;
+    // Cancel an in-flight one-shot probe: its late reply must not revive a
+    // client the host explicitly disconnected.
+    this.#probeGen += 1;
     this.#cancelRecovery();
     this.#teardownAll();
     this.#unbindResumeTriggers();
@@ -519,8 +533,13 @@ export class RpcClient {
   /** A host-killed client (logout disconnect()) must never revive;
    *  a disposed probeOnly client (its one-shot probe parked it) may. */
   get #revivable(): boolean {
-    return !this.#disposed || this.#probeOnly;
+    return !this.#hostDisposed && (!this.#disposed || this.#probeOnly);
   }
+
+  /** Set by the host's explicit disconnect(); cleared by connect(). A parked
+   *  probe is revivable, a HOST-KILLED client is not — the two share
+   *  `#disposed`, so the distinction needs its own flag. */
+  #hostDisposed = false;
 
   readonly #onVisibilityChange = (): void => {
     if (typeof document === "undefined" || document.visibilityState !== "visible") return;
@@ -544,6 +563,14 @@ export class RpcClient {
    *  owns the reconnect itself. */
   readonly #onOffline = (): void => {
     if (!this.#revivable || this.#local) return;
+    // A parked one-shot probe is not a session: the browser's offline verdict is
+    // authoritative, and leaving the parked `connected` verdict would keep the
+    // pill green while nothing can be reached.
+    if (this.#probeOnly) {
+      this.#probeGen += 1;
+      this.#setState("failed");
+      return;
+    }
     // A real drop must not park on a bare `reconnecting` label: enter the
     // SAME link-loss path used by failed requests. That path closes the
     // now untrustworthy channels (a real EventSource would otherwise keep
@@ -556,6 +583,16 @@ export class RpcClient {
 
   #onResumeTrigger(): void {
     if (!this.#revivable) return;
+    // A parked one-shot probe re-verifies reachability on the foreground/online
+    // edge (it holds no channel to upgrade). The shared debounce below keeps
+    // visibility flapping from hammering the backend.
+    if (this.#probeOnly) {
+      const now = Date.now();
+      if (now - this.#lastResumeAttemptAt < 5_000) return;
+      this.#lastResumeAttemptAt = now;
+      this.forceReconnect();
+      return;
+    }
     if (this.#state === "connected" || this.#state === "connecting") {
       // Deaf-but-green: the poll tier reports "connected" yet NEVER
       // delivers notifications (server pushes only ride ws/sse). A client
@@ -615,6 +652,10 @@ export class RpcClient {
           this.#startHeartbeat();
           this.#eventSource?.close();
           this.#eventSource = null;
+          // The poll lane's RTT measured a different lane: a fresh push tier
+          // starts unmeasured, and the poll fallback is no longer in force.
+          this.#latencyMs = null;
+          this.#pushTierLost = false;
           this.#setState("connected", undefined, "ws");
           return;
         }
@@ -623,6 +664,8 @@ export class RpcClient {
           if (this.#disposed || this.#tier !== "poll" || this.#state !== "connected") return;
           this.#tier = "sse";
           if (this.#ws) this.#cleanupWs(this.#ws, this.#wsGen);
+          this.#latencyMs = null;
+          this.#pushTierLost = false;
           this.#setState("connected", undefined, "sse");
         }
       } finally {
@@ -692,6 +735,11 @@ export class RpcClient {
               countdown: remaining,
               retryCount: roundNum,
               maxRetries: MAX_RETRIES,
+              // The countdown rebuilds the SAME snapshot shape rather than
+              // bypassing #setState: every state event carries quality +
+              // degraded, so a state-only consumer never has to guess.
+              quality: qualityFromLatencyMs(this.#latencyMs),
+              degraded: this.#computeDegraded(),
             })
           );
         }
@@ -755,7 +803,7 @@ export class RpcClient {
     const results = await Promise.allSettled([
       this.#tryWsOnce(timeoutMs).then((ok) => ({ tier: "ws" as TransportTier, ok })),
       this.#trySseOnce(timeoutMs).then((ok) => ({ tier: "sse" as TransportTier, ok })),
-      this.#tryPollOnce(timeoutMs).then((ok) => ({ tier: "poll" as TransportTier, ok })),
+      this.#tryPollOnce(timeoutMs, false, false).then((ok) => ({ tier: "poll" as TransportTier, ok })),
       // Sentinel keeps the settled-result type homogeneous ({ tier, ok }) so
       // `r.value.ok` below is well-typed; its value is never read.
       sleep(timeoutMs).then(() => ({ tier: null, ok: false })),
@@ -776,6 +824,13 @@ export class RpcClient {
       // delivers notifications, so that link is a healthy push connection.
       // Recomputed by every winning race, so a later upgrade to ws clears it.
       this.#pushTierLost = tier === "poll";
+      // Only a poll winner ADOPTS the poll GET's round trip as the link's
+      // measurement; a ws/sse winner keeps its own (the first heartbeat supplies
+      // one) so a slow losing health probe cannot paint a healthy push connection
+      // degraded for the next heartbeat interval.
+      if (tier === "poll" && this.#lastPollRtt !== null) {
+        this.#noteLatency(this.#lastPollRtt);
+      }
       return tier;
     }
     return null;
@@ -1413,7 +1468,11 @@ export class RpcClient {
   // Tier 3 — HTTP POST probe (uses health endpoint)
   // ═══════════════════════════════════════════════════════════
 
-  async #tryPollOnce(timeoutMs: number, liveness = false): Promise<boolean> {
+  async #tryPollOnce(
+    timeoutMs: number,
+    liveness = false,
+    recordLatency = true,
+  ): Promise<boolean> {
     const startedAt = performance.now();
     try {
       // The liveness beat MUST NOT be answered from the HTTP cache: a
@@ -1455,8 +1514,11 @@ export class RpcClient {
       }
 
       // The round trip feeds the quality bucket: poll has no heartbeat, so this
-      // GET is the only latency sample a poll connection ever contributes.
-      this.#noteLatency(performance.now() - startedAt);
+      // GET is the only latency sample a poll connection ever contributes. The
+      // connect race passes `recordLatency: false`: a ws/sse winner must not
+      // inherit a slower losing poll probe's measurement as its own quality.
+      this.#lastPollRtt = Math.max(0, Math.round(performance.now() - startedAt));
+      if (recordLatency) this.#noteLatency(this.#lastPollRtt);
       return true;
     } catch {
       return false;
@@ -1478,10 +1540,16 @@ export class RpcClient {
   // ═══════════════════════════════════════════════════════════
 
   async #probeHealthOnce(): Promise<void> {
+    // A newer probe (or an explicit disconnect) supersedes this one: the
+    // generation is checked after every await so a late reply can neither
+    // resurrect `connected` nor overwrite a fresher verdict.
+    const gen = ++this.#probeGen;
     // A probe is not a session: whatever a previous probe learned about the tiers
     // must not colour this verdict (a probe never degrades on its tier - only a
-    // measured round trip can degrade it).
+    // measured round trip can degrade it), and no previous RTT may leak into
+    // this verdict's one-shot state event either.
     this.#pushTierLost = false;
+    this.#latencyMs = null;
     // Preferred: one long-connection attempt over the real transport path.
     // The server replies with a success ack and actively closes the socket,
     // so the probe validates the WS upgrade + roundtrip without holding an
@@ -1489,8 +1557,12 @@ export class RpcClient {
     // The handshake's round trip is the ONLY thing a probe contributes beyond the
     // verdict itself: it classifies quality (never the tier).
     const wsRtt = await this.#probeWsOnce(5000);
+    if (gen !== this.#probeGen || this.#disposed) return;
     if (wsRtt !== null) {
       this.#tier = "ws";
+      // Measure BEFORE the state event: a probe is one-shot, so the event is
+      // the only chance a state-listening host gets to see this RTT's quality.
+      this.#noteLatency(wsRtt);
       this.#setState("connected", undefined, "ws");
       // The channel is torn down for good (a status bar only needs to know the
       // backend is reachable, and holding a connection open for anonymous
@@ -1507,7 +1579,9 @@ export class RpcClient {
     // Fallback: the SAME HTTP health lane the poll tier rides, so a probe and a
     // live poll connection agree on what "reachable" means (any status below 500;
     // a 2xx body must be a JSON object).
-    if (await this.#tryPollOnce(5000)) {
+    const reachable = await this.#tryPollOnce(5000);
+    if (gen !== this.#probeGen || this.#disposed) return;
+    if (reachable) {
       // The lane measured its own round trip; capture it before the teardown below
       // drops the measurement along with the (never held) channel.
       const rtt = this.#latencyMs;

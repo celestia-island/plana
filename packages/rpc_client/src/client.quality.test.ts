@@ -631,3 +631,172 @@ describe("probe-only verdict", () => {
     expect(client.state).toBe("connected");
   });
 });
+
+describe("verifier round 1 regressions", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("does not let a slow LOSING poll probe degrade a healthy ws winner", async () => {
+    // The race runs all three tiers in parallel; here ws wins at once while the
+    // poll GET answers 950 ms later (poor on the shared ladder). The losing poll
+    // measurement must not become the ws winner's quality - that would paint a
+    // healthy push link yellow until the next heartbeat (15 s later).
+    const ws = new HeartbeatWsChannel();
+    const transport = makeTransport({
+      request: async (req) => {
+        if (!req.url.includes("/api/health")) throw new Error("test: rpc not expected");
+        await new Promise((resolve) => setTimeout(resolve, 950));
+        return healthOk();
+      },
+      ws,
+    });
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport,
+      heartbeatInterval: 20,
+      heartbeatTimeout: 5_000,
+    });
+    const events: ConnectionStateEvent[] = [];
+    client.on("state", (e) => events.push(e));
+    client.connect();
+    await settleConnect();
+
+    expect(client.state).toBe("connected");
+    expect(client.transportTier).toBe("ws");
+    expect(client.quality).not.toBe("poor");
+    expect(client.degraded).toBe(false);
+    const connected = events.find((e) => e.state === "connected");
+    expect(connected).toMatchObject({ transportTier: "ws", degraded: false });
+    expect(connected?.quality).not.toBe("poor");
+    await client.disconnect();
+  });
+
+  it("keeps a parked probe disconnected when its reply lands after disconnect()", async () => {
+    const slowProbe = new ProbeWsChannel();
+    slowProbe.replyDelayMs = 2_000;
+    const transport = makeTransport({
+      request: async () => {
+        throw new Error("test: http not expected");
+      },
+      ws: slowProbe,
+    });
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => null,
+      transport,
+      probeOnly: true,
+    });
+    const states: string[] = [];
+    client.on("state", (e) => states.push(e.state));
+    client.connect();
+    await vi.advanceTimersByTimeAsync(100);
+    await client.disconnect();
+
+    // The reply lands AFTER the host tore the client down. Its generation is
+    // stale, so it must neither emit connected nor change the final state.
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(states).not.toContain("connected");
+    expect(client.state).toBe("disconnected");
+  });
+
+  it("carries a SLOW probe handshake's quality on its single state event", async () => {
+    // A probe is one-shot: the connected event is the only chance a
+    // state-listening host sees the quality, so the RTT must be recorded BEFORE
+    // the event (950 ms -> poor/degraded).
+    const slowProbe = new ProbeWsChannel();
+    slowProbe.replyDelayMs = 950;
+    const transport = makeTransport({
+      request: async () => {
+        throw new Error("test: http not expected");
+      },
+      ws: slowProbe,
+    });
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => null,
+      transport,
+      probeOnly: true,
+    });
+    const events: ConnectionStateEvent[] = [];
+    client.on("state", (e) => events.push(e));
+    client.connect();
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(client.state).toBe("connected");
+    expect(client.quality).toBe("poor");
+    expect(client.degraded).toBe(true);
+    expect(events.find((e) => e.state === "connected")).toMatchObject({
+      state: "connected",
+      transportTier: "ws",
+      quality: "poor",
+      degraded: true,
+    });
+  });
+});
+
+describe("poll status edge cases", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("accepts a 3xx health answer as a live poll lane (any answer below 500)", async () => {
+    const transport = makeTransport({
+      request: async (req) => {
+        if (req.url.includes("/api/health")) return jsonResponse(302, { location: "/login" });
+        throw new Error("test: rpc not expected");
+      },
+    });
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport,
+    });
+    client.connect();
+    await settleConnect();
+    expect(client.state).toBe("connected");
+    expect(client.transportTier).toBe("poll");
+    await client.disconnect();
+  });
+
+  it("does not accept a 204 no-body answer as a live poll lane", async () => {
+    const transport = makeTransport({
+      request: async (req) => {
+        if (req.url.includes("/api/health")) {
+          return {
+            ok: true,
+            status: 204,
+            statusText: "No Content",
+            headers: new Headers(),
+            text: async () => "",
+            json: async () => {
+              throw new SyntaxError("Unexpected end of JSON input");
+            },
+          };
+        }
+        throw new Error("test: rpc not expected");
+      },
+    });
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport,
+    });
+    client.connect();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(client.state).toBe("failed");
+    expect(client.degraded).toBe(false);
+    await client.disconnect();
+  });
+});
