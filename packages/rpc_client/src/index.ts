@@ -1,4 +1,4 @@
-export { RpcClient } from "./client.js";
+export { qualityFromLatencyMs, RpcClient } from "./client.js";
 export { newCallId } from "./client.js";
 export { RpcError } from "./error.js";
 export type {
@@ -6,6 +6,7 @@ export type {
   HeartbeatProtocol,
   ConnectionState,
   ConnectionStateEvent,
+  ConnectionQuality,
   RpcNotification,
 } from "./client.js";
 export type { RpcErrorKind } from "./error.js";
