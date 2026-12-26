@@ -1,0 +1,514 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  SseChannel,
+  Transport,
+  TransportResponse,
+  WsChannel,
+  WsReadyState,
+} from "@celestia-island/tairitsu-transport";
+import { qualityFromLatencyMs, RpcClient, type ConnectionStateEvent } from "./client.js";
+
+/**
+ * Connection quality and the degraded link verdict.
+ *
+ * These pin the three inputs of the verdict:
+ *
+ *  - `qualityFromLatencyMs` buckets one measurement on the shared thresholds
+ *    (hikari mirrors the same literals for hosts that only carry a latency);
+ *  - a ws heartbeat RTT sets the quality, and the latency partial event carries
+ *    quality + degraded;
+ *  - the poll lane counts ANY status below 500 as "the lane answered" (a 4xx is
+ *    a live server refusing this GET; a 5xx is the lane failing), which is what
+ *    stops a working deployment from rendering a red light;
+ *  - degraded means connected AND (poor quality OR a poll winner whose pushing
+ *    tiers were tried and lost) — never a down link, never a healthy ws;
+ *  - a probe-only client keeps its `connected` verdict after the one-shot
+ *    handshake and never degrades on its tier.
+ */
+
+function jsonResponse(status: number, body: unknown): TransportResponse {
+  const text = JSON.stringify(body);
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: "",
+    headers: new Headers({ "content-type": "application/json" }),
+    text: async () => text,
+    json: async <T = unknown>() => body as T,
+  };
+}
+
+function healthOk(): TransportResponse {
+  return jsonResponse(200, { status: "ok" });
+}
+
+/** A 2xx that is not the backend: an HTML maintenance / SPA interstitial. */
+function htmlResponse(): TransportResponse {
+  return {
+    ok: true,
+    status: 200,
+    statusText: "",
+    headers: new Headers({ "content-type": "text/html" }),
+    text: async () => "<!doctype html><html><body>maintenance</body></html>",
+    json: async () => {
+      throw new SyntaxError("Unexpected token '<'");
+    },
+  };
+}
+
+/**
+ * A ws channel that connects immediately and answers the client's heartbeats
+ * after `ackDelayMs` (fake-clock milliseconds, so the measured RTT is exact).
+ */
+class HeartbeatWsChannel implements WsChannel {
+  readyState: WsReadyState = "open";
+  ackDelayMs = 0;
+  readonly sent: string[] = [];
+  #deliver: ((data: string) => void) | null = null;
+
+  send(frame: string): void {
+    this.sent.push(frame);
+    let method: string | undefined;
+    try {
+      method = (JSON.parse(frame) as { method?: string }).method;
+    } catch {
+      return;
+    }
+    if (method !== "Base.Heartbeat") return;
+    setTimeout(() => {
+      this.#deliver?.(JSON.stringify({ jsonrpc: "2.0", method: "Base.HeartbeatAck" }));
+    }, this.ackDelayMs);
+  }
+
+  close(): void {
+    this.readyState = "closed";
+  }
+
+  onOpen(cb: () => void): () => void {
+    cb();
+    return () => {};
+  }
+
+  onMessage(cb: (data: string | ArrayBuffer) => void): () => void {
+    this.#deliver = (text) => cb(text);
+    return () => { this.#deliver = null; };
+  }
+
+  onClose(): () => void {
+    return () => {};
+  }
+
+  onError(): () => void {
+    return () => {};
+  }
+}
+
+/** A ws channel that answers the anonymous probe call after `replyDelayMs`. */
+class ProbeWsChannel implements WsChannel {
+  readyState: WsReadyState = "open";
+  replyDelayMs = 0;
+  readonly sent: string[] = [];
+  #deliver: ((data: string) => void) | null = null;
+
+  send(frame: string): void {
+    this.sent.push(frame);
+    const parsed = JSON.parse(frame) as { id?: string; method?: string };
+    if (parsed.method !== "system.probe") return;
+    setTimeout(() => {
+      this.#deliver?.(JSON.stringify({ jsonrpc: "2.0", kind: "reply", id: parsed.id, result: { ok: true } }));
+    }, this.replyDelayMs);
+  }
+
+  close(): void {
+    this.readyState = "closed";
+  }
+
+  onOpen(cb: () => void): () => void {
+    cb();
+    return () => {};
+  }
+
+  onMessage(cb: (data: string | ArrayBuffer) => void): () => void {
+    this.#deliver = (text) => cb(text);
+    return () => { this.#deliver = null; };
+  }
+
+  onClose(): () => void {
+    return () => {};
+  }
+
+  onError(): () => void {
+    return () => {};
+  }
+}
+
+type RequestHandler = (req: { url: string; method?: string }) => Promise<TransportResponse>;
+
+function makeTransport(opts: {
+  request: RequestHandler;
+  sse?: SseChannel | (() => SseChannel);
+  ws?: WsChannel | (() => WsChannel);
+}): Transport {
+  return {
+    request: opts.request,
+    openWs: () => {
+      if (!opts.ws) throw new Error("test: ws unavailable");
+      return typeof opts.ws === "function" ? opts.ws() : opts.ws;
+    },
+    openSse: () => {
+      if (!opts.sse) throw new Error("test: sse unavailable");
+      return typeof opts.sse === "function" ? opts.sse() : opts.sse;
+    },
+  };
+}
+
+async function settleConnect(): Promise<void> {
+  // #raceTransports always waits the round's full timeout (1s) even when
+  // every tier has already answered, so the fake clock must cross it.
+  await vi.advanceTimersByTimeAsync(1_000);
+}
+
+/** Drain the promise chain a one-shot probe runs on (it awaits, never timers). */
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+}
+
+describe("qualityFromLatencyMs", () => {
+  it("buckets a measurement on the shared thresholds", () => {
+    expect(qualityFromLatencyMs(0)).toBe("excellent");
+    expect(qualityFromLatencyMs(120)).toBe("excellent");
+    expect(qualityFromLatencyMs(121)).toBe("good");
+    expect(qualityFromLatencyMs(350)).toBe("good");
+    expect(qualityFromLatencyMs(351)).toBe("fair");
+    expect(qualityFromLatencyMs(900)).toBe("fair");
+    expect(qualityFromLatencyMs(901)).toBe("poor");
+    expect(qualityFromLatencyMs(9_999)).toBe("poor");
+  });
+
+  it("answers unknown for a missing, non-finite or negative measurement", () => {
+    expect(qualityFromLatencyMs(null)).toBe("unknown");
+    expect(qualityFromLatencyMs(undefined)).toBe("unknown");
+    expect(qualityFromLatencyMs(Number.NaN)).toBe("unknown");
+    expect(qualityFromLatencyMs(Number.POSITIVE_INFINITY)).toBe("unknown");
+    expect(qualityFromLatencyMs(-1)).toBe("unknown");
+  });
+});
+
+describe("ws heartbeat quality", () => {
+  beforeEach(() => {
+    // `performance` is faked so a measured RTT is the delay the test chose rather
+    // than however long the process took between two callbacks.
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("classifies the heartbeat round trip and carries it on the latency event", async () => {
+    const ws = new HeartbeatWsChannel();
+    ws.ackDelayMs = 150;
+    const transport = makeTransport({
+      request: async () => {
+        throw new Error("test: http not expected on the ws tier");
+      },
+      ws,
+    });
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport,
+      heartbeatInterval: 20,
+      heartbeatTimeout: 5_000,
+    });
+    const events: ConnectionStateEvent[] = [];
+    client.on("state", (e) => events.push(e));
+    client.connect();
+    await settleConnect();
+
+    expect(client.state).toBe("connected");
+    expect(client.transportTier).toBe("ws");
+    // Nothing measured yet: "not measured" must not read as "fast".
+    expect(client.quality).toBe("unknown");
+    expect(client.degraded).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(20);   // the first heartbeat goes out
+    await vi.advanceTimersByTimeAsync(150);  // and its ack comes back
+
+    expect(client.latencyMs).toBe(150);
+    expect(client.quality).toBe("good");
+    // A healthy ws winner is never degraded, even though the losing sse tier
+    // failed in the same race: the verdict follows the WINNING lane.
+    expect(client.degraded).toBe(false);
+    const partial = events[events.length - 1]!;
+    expect(partial).toMatchObject({
+      state: "connected",
+      latencyMs: 150,
+      quality: "good",
+      degraded: false,
+      transportTier: "ws",
+    });
+    await client.disconnect();
+  });
+
+  it("turns a slow heartbeat into poor quality and a degraded link, then recovers", async () => {
+    const ws = new HeartbeatWsChannel();
+    ws.ackDelayMs = 950;
+    const transport = makeTransport({
+      request: async () => {
+        throw new Error("test: http not expected on the ws tier");
+      },
+      ws,
+    });
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport,
+      heartbeatInterval: 20,
+      heartbeatTimeout: 5_000,
+    });
+    const events: ConnectionStateEvent[] = [];
+    client.on("state", (e) => events.push(e));
+    client.connect();
+    await settleConnect();
+
+    await vi.advanceTimersByTimeAsync(20);   // first heartbeat
+    await vi.advanceTimersByTimeAsync(950);  // 950 ms later its ack lands
+
+    expect(client.latencyMs).toBe(950);
+    expect(client.quality).toBe("poor");
+    expect(client.degraded).toBe(true);
+    expect(events[events.length - 1]).toMatchObject({ quality: "poor", degraded: true });
+
+    // The link is fine again on the next beat: quality and the verdict clear.
+    ws.ackDelayMs = 20;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(client.quality).toBe("excellent");
+    expect(client.degraded).toBe(false);
+    await client.disconnect();
+  });
+});
+
+describe("poll lane reachability", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("counts a 4xx health answer as a live poll lane and degrades the fallback", async () => {
+    const healthUrls: string[] = [];
+    const transport = makeTransport({
+      request: async (req) => {
+        if (req.url.includes("/api/health")) {
+          healthUrls.push(req.url);
+          // A live backend that simply does not mount the health route.
+          return jsonResponse(404, { error: "no such route" });
+        }
+        throw new Error("test: rpc not expected");
+      },
+    });
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport,
+    });
+    const events: ConnectionStateEvent[] = [];
+    client.on("state", (e) => events.push(e));
+    client.connect();
+    await settleConnect();
+
+    expect(client.state).toBe("connected");
+    expect(client.transportTier).toBe("poll");
+    // The round trip was measured, so the lane reports a quality instead of
+    // claiming ignorance about a lane it just used.
+    expect(client.quality).not.toBe("unknown");
+    // ws + sse were tried and lost: the fallback is alive but degraded.
+    expect(client.degraded).toBe(true);
+    const connected = events.find((e) => e.state === "connected");
+    expect(connected).toMatchObject({ state: "connected", transportTier: "poll", degraded: true });
+    expect(connected?.quality).not.toBe("unknown");
+
+    // The periodic liveness beat must keep the same verdict: a 404 is not a drop.
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(healthUrls.some((url) => url.includes("?_="))).toBe(true);
+    expect(client.state).toBe("connected");
+    expect(client.degraded).toBe(true);
+    await client.disconnect();
+  });
+
+  it("does not treat a 5xx health answer as a live poll lane", async () => {
+    const transport = makeTransport({
+      request: async (req) => {
+        if (req.url.includes("/api/health")) return jsonResponse(503, { error: "down" });
+        throw new Error("test: rpc not expected");
+      },
+    });
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport,
+    });
+    const states: string[] = [];
+    client.on("state", (e) => states.push(e.state));
+    client.connect();
+    // Three progressive rounds: 1s + 3s + 5s.
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(states).not.toContain("connected");
+    expect(client.state).toBe("failed");
+    expect(client.quality).toBe("unknown");
+    expect(client.degraded).toBe(false);
+    await client.disconnect();
+  });
+
+  it("does not adopt a 2xx whose body is not a JSON object", async () => {
+    const transport = makeTransport({
+      request: async (req) => {
+        if (req.url.includes("/api/health")) return htmlResponse();
+        throw new Error("test: rpc not expected");
+      },
+    });
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport,
+    });
+    const states: string[] = [];
+    client.on("state", (e) => states.push(e.state));
+    client.connect();
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(states).not.toContain("connected");
+    expect(client.state).toBe("failed");
+    await client.disconnect();
+  });
+});
+
+describe("probe-only verdict", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("stays connected after the one-shot ws handshake and reports its round trip", async () => {
+    const ws = new ProbeWsChannel();
+    ws.replyDelayMs = 150;
+    const transport = makeTransport({
+      request: async () => {
+        throw new Error("test: http not expected once the ws probe answers");
+      },
+      ws,
+    });
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => null,
+      transport,
+      probeOnly: true,
+    });
+    const states: string[] = [];
+    client.on("state", (e) => states.push(e.state));
+    client.connect();
+    await vi.advanceTimersByTimeAsync(200);
+    await flushMicrotasks();
+
+    expect(ws.sent.length).toBe(1);
+    // The light reads reachability, not session life: the channel is gone but the
+    // verdict is not.
+    expect(states).toEqual(["connected"]);
+    expect(client.state).toBe("connected");
+    expect(client.transportTier).toBe("ws");
+    expect(client.quality).toBe("good");
+    expect(client.degraded).toBe(false);
+  });
+
+  it("keeps connected on the fallback GET without degrading on the tier", async () => {
+    const transport = makeTransport({
+      request: async (req) => {
+        if (req.url.includes("/api/health")) return healthOk();
+        throw new Error("test: rpc not expected");
+      },
+    });
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => null,
+      transport,
+      probeOnly: true,
+    });
+    const events: ConnectionStateEvent[] = [];
+    client.on("state", (e) => events.push(e));
+    client.connect();
+    await flushMicrotasks();
+
+    expect(client.state).toBe("connected");
+    expect(client.transportTier).toBe("poll");
+    // ws/sse never came up, but a probe never ran a race: the poll tier alone
+    // must not degrade it (only a poor MEASURED round trip may).
+    expect(client.degraded).toBe(false);
+    expect(client.quality).not.toBe("unknown");
+    expect(events.map((e) => e.state)).toEqual(["connected"]);
+    expect(events[0]).toMatchObject({ state: "connected", transportTier: "poll", degraded: false });
+  });
+
+  it("still reports failed when no lane answers", async () => {
+    const transport = makeTransport({
+      request: async (req) => {
+        if (req.url.includes("/api/health")) return jsonResponse(500, { error: "down" });
+        throw new Error("test: rpc not expected");
+      },
+    });
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => null,
+      transport,
+      probeOnly: true,
+    });
+    client.connect();
+    await flushMicrotasks();
+
+    expect(client.state).toBe("failed");
+    expect(client.quality).toBe("unknown");
+    expect(client.degraded).toBe(false);
+  });
+
+  it("re-probes on forceReconnect after the verdict parked it", async () => {
+    const channels: ProbeWsChannel[] = [];
+    const transport = makeTransport({
+      request: async () => {
+        throw new Error("test: http not expected");
+      },
+      ws: () => {
+        const channel = new ProbeWsChannel();
+        channel.replyDelayMs = 10;
+        channels.push(channel);
+        return channel;
+      },
+    });
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => null,
+      transport,
+      probeOnly: true,
+    });
+    client.connect();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(client.state).toBe("connected");
+    expect(channels).toHaveLength(1);
+
+    // The parked client revives for its status-bar tap: the one-shot probe must
+    // run again instead of being a permanent no-op.
+    client.forceReconnect();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(channels).toHaveLength(2);
+    expect(client.state).toBe("connected");
+  });
+});
