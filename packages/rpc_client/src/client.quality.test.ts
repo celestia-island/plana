@@ -2657,3 +2657,48 @@ describe("verifier round 12 pins", () => {
     await client.disconnect();
   });
 });
+
+describe("verifier round 13 pins", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("an aborted probe that falls back to HTTP never reports failed over the newer probe", async () => {
+    // forceReconnect mid-handshake aborts probe A (its ws resolves null), so
+    // A continues into the HTTP fallback while probe B is in flight. Only the
+    // generation check can stop A from reporting `failed` (no HTTP lane here)
+    // under B's `connecting`.
+    let dials = 0;
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => null,
+      transport: makeTransport({
+        request: async () => {
+          throw new Error("test: no http lane");
+        },
+        ws: () => {
+          dials += 1;
+          const channel = new ProbeWsChannel();
+          channel.replyDelayMs = 2_000;
+          return channel;
+        },
+      }),
+      probeOnly: true,
+    });
+    const events: ConnectionStateEvent[] = [];
+    client.on("state", (e) => events.push(e));
+    client.connect();
+    await vi.advanceTimersByTimeAsync(100);
+    const cut = events.length;
+    client.forceReconnect();
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(client.state).toBe("connected");
+    expect(events.slice(cut).map((e) => e.state)).toEqual(["connecting", "connected"]); 
+  });
+});
