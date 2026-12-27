@@ -2603,3 +2603,57 @@ describe("verifier round 11 pins", () => {
     await client.disconnect();
   });
 });
+
+describe("verifier round 12 pins", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("a liveness beat that outlived its own guard generation is dropped even on a live poll lane", async () => {
+    // The beat's GET is slow (4 s); an offline edge starts recovery and the new
+    // ladder adopts poll BEFORE the stale beat lands. When it lands, state and
+    // tier read exactly like the lane it was started on - only the guard
+    // generation can tell that it belongs to a torn-down guard.
+    let beatGets = 0;
+    const listeners = stubLifecycle();
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport: makeTransport({
+        request: async (req) => {
+          if (!req.url.includes("/api/health")) throw new Error("test: rpc not expected");
+          if (req.url.includes("?_=")) {
+            beatGets += 1;
+            await new Promise((resolve) => setTimeout(resolve, 4_000));
+            return healthOk();
+          }
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          return healthOk();
+        },
+      }),
+    });
+    client.connect();
+    await settleConnect();
+    expect(client.quality).toBe("excellent");
+
+    await vi.advanceTimersByTimeAsync(15_100); // the slow beat is in flight
+    expect(beatGets).toBe(1);
+    listeners.offline?.();
+    await vi.advanceTimersByTimeAsync(3_000); // recovery + the new poll win (10 ms)
+    expect(client.state).toBe("connected");
+    expect(client.transportTier).toBe("poll");
+    expect(client.latencyMs).toBe(10);
+
+    await vi.advanceTimersByTimeAsync(2_000); // the stale 4 s beat lands now
+    expect(client.latencyMs).toBe(10);
+    expect(client.quality).toBe("excellent");
+    await client.disconnect();
+  });
+});
