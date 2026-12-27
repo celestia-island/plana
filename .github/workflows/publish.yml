@@ -207,7 +207,7 @@ jobs:
       max-parallel: 1
       matrix:
         crate: ${{ fromJSON(needs.plan-crates.outputs.crates) }}
-    uses: celestia-island/celestia-devtools/.github/workflows/semver-checks.yml@b892432209c4eed8ecc5beeb32e4fa53b30dda6c
+    uses: celestia-island/celestia-devtools/.github/workflows/semver-checks.yml@9dad3bcf541f1b0c99a7887f48ed75048f25457a
     with:
       # The callee diffs only the named crate; the plan job already ranked
       # every other member as shipped / unreleased / proc-macro-only.
@@ -215,15 +215,12 @@ jobs:
       # GitHub-hosted. The self-hosted lane ran this gate out of memory: the
       # CI VMs have 9.9 GB and `cargo-semver-checks` peaked at 9.2–9.4 GB RSS on
       # the 0.16.0 wave (kernel `Out of memory: Killed process … cargo-semver-ch`,
-      # 2026-12-27), with a second slot's build on the same VM eating the swap.
-      # GitHub reports that as `runner has received a shutdown signal` /
-      # `cancelled`, not as OOM. A hosted runner has 16 GB. The hosted
-      # precedent on this graph is 24 minutes for 27 crates (2026-12-23, run
-      # 51300877914 — with a warm rust-cache, so a cold first run is longer by
-      # an unmeasured margin). Two earlier hosted failures on this wave died
-      # at 46m49s into the semver step, both — a deterministic ~47-minute
-      # infra cut, not memory — that `timeout-minutes` cannot defend against;
-      # a run under that line is the expectation, 150 minutes the ceiling.
+      # 2026-12-27). GitHub reports that as `runner has received a shutdown
+      # signal` / `cancelled`, not as OOM. A hosted runner has 16 GB. The ~47
+      # minute deaths on this wave (46m49s, twice) were memory as well, not an
+      # infra cut: a cold compile that had just reached its fourth crate's
+      # rustdoc JSON from rustdoc 1.101.0 — see `toolchain` below. 150 minutes
+      # is the ceiling.
       runs-on-json: '["ubuntu-latest"]'
       # 150 minutes. The callee's default 60 cancelled this gate on the 0.16.0
       # wave (run 51939514060, annotation "exceeded the maximum execution time
@@ -237,6 +234,23 @@ jobs:
       # GTK/WebKit system stack. --only-explicit-features builds the pure
       # battery surface on BOTH sides (current and baseline alike).
       feature-flags: '{"plana-tauri": "--only-explicit-features"}'
+      # 1.100.1, not stable — and the legs above are not enough without it.
+      # cargo-semver-checks 0.51.0 builds its index over the private `use`
+      # items that rustdoc 1.101.0 exports, and that build explodes in memory:
+      # 0.49 GB peak on 1.100.1's JSON against ≥20.5 GB on 1.101.0's, same
+      # command, single-threaded
+      # (_reports/harness-bridge-20261225/semver-cold-cache-plan.md). Splitting
+      # the gate per crate (#706) makes each leg smaller; this pin makes the
+      # rustdoc JSON go back to the shape the gate can index. Both are needed —
+      # the first leg is plana-celestia-types, which blew up on 1.101.0 too.
+      # The callee applies the pin to this checkout as well (devtools #444):
+      # rust-toolchain.toml at the root says `stable` and would outrank it.
+      # Expect the first leg to build cold (45–70 minutes) and the second to
+      # restore its cache (2–10): 50–80 minutes in total, and no cold run of
+      # this gate has completed on a hosted runner yet. Raise this pin
+      # deliberately once the callee's cargo-semver-checks can index 1.101.0's
+      # rustdoc (0.52.0 is the candidate).
+      toolchain: 1.100.1
 
   # ── Real publish, one crate at a time, skipping what is already shipped ──
   publish:
