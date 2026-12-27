@@ -106,17 +106,19 @@ jobs:
     needs: verify-version
     uses: celestia-island/celestia-devtools/.github/workflows/semver-checks.yml@649f10dc21bf9054f2213f6b13160174c1430e2f
     with:
-      # The org self-hosted lane (the callee's default). Three consecutive
-      # dispatches of the 0.16.0 wave on GitHub-hosted `ubuntu-latest` lost this
-      # job: the first ~2 minutes in to a runner shutdown signal (exit 143),
-      # the next two ~47 minutes in to a vanished log (404) with the step's
-      # conclusion null — while the 2026-12-23 wave diffed 27 crates to green
-      # in ~24 minutes and the 2026-12-24 wave one crate in ~2 minutes on the
-      # same runner class. The lane is where plana's build gates (verify-
-      # versions, family-versions, ci, type gates) run and it keeps its logs;
-      # it is not immune to the shutdown signal (`_ledger/ci-state.md`
-      # records one on 2026-10-28).
-      runs-on-json: '["self-hosted", "linux", "x64", "local"]'
+      # GitHub-hosted. The self-hosted lane ran this gate out of memory: the
+      # CI VMs have 9.9 GB and `cargo-semver-checks` peaked at 9.2–9.4 GB RSS on
+      # the 0.16.0 wave (kernel `Out of memory: Killed process … cargo-semver-ch`,
+      # 2026-12-27), with a second slot's build on the same VM eating the swap.
+      # GitHub reports that as `runner has received a shutdown signal` /
+      # `cancelled`, not as OOM. A hosted runner has 16 GB. The hosted
+      # precedent on this graph is 24 minutes for 27 crates (2026-12-23, run
+      # 51300877914 — with a warm rust-cache, so a cold first run is longer by
+      # an unmeasured margin). Two earlier hosted failures on this wave died
+      # at 46m49s into the semver step, both — a deterministic ~47-minute
+      # infra cut, not memory — that `timeout-minutes` cannot defend against;
+      # a run under that line is the expectation, 150 minutes the ceiling.
+      runs-on-json: '["ubuntu-latest"]'
       # 150 minutes. The callee's default 60 cancelled this gate on the 0.16.0
       # wave (run 51939514060, annotation "exceeded the maximum execution time
       # of 1h0m0s") while it was still compiling the baseline — plana's graph
