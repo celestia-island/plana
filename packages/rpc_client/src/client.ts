@@ -95,8 +95,8 @@ export interface RpcClientOpts {
   /**
    * Called when a request is rejected with 401: return a fresh access token
    * to retry the request once (the callback owns persisting it), or null to
-  * give up and trigger authLost.
-  */
+   * give up and trigger authLost.
+   */
   refreshToken?: () => Promise<string | null>;
   /**
    * Where the WebSocket and SSE tiers carry the credential. `"query"` (the
@@ -384,7 +384,7 @@ export class RpcClient {
     this.#pollIntervalMs = opts.pollIntervalMs ?? POLL_INTERVAL;
     this.#sessionId = randomSessionId();
     this.#transport = opts.transport ?? createBrowserTransport();
-    if (opts.wsAuth === "header" && opts.transport === undefined) {
+    if (opts.wsAuth === "header" && opts.transport == null) {
       // The default browser transport cannot carry a header: in header mode
       // its push tiers would authenticate as nobody and the client would
       // settle on the poll tier without a word. Say it once.
