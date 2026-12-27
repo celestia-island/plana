@@ -2533,12 +2533,16 @@ describe("verifier round 11 pins", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   it("a superseded socket's late negotiate answer never overwrites the live dialect", async () => {
-    // Dial #1 opens but its legacy refusal lands 900 ms later; forceReconnect
-    // at 300 ms starts ladder B whose dial #2 settles the kind dialect at once.
-    // The stale answer used to write `legacy` over the live socket's `kind`.
+    // Dial #1 opens but its legacy refusal lands 900 ms later. An offline edge
+    // at 300 ms restarts the ladder WITHOUT a teardown (so the stale handshake
+    // stays pending until its budget runs out); ladder B's dial #2 settles the
+    // kind dialect at once. The stale settle used to write `legacy` over the
+    // live socket's `kind` a second later.
+    const listeners = stubLifecycle();
     let dials = 0;
     const client = new RpcClient({
       baseUrl: "https://backend.example.com",
@@ -2555,8 +2559,8 @@ describe("verifier round 11 pins", () => {
     });
     client.connect();
     await vi.advanceTimersByTimeAsync(300);
-    client.forceReconnect();
-    await vi.advanceTimersByTimeAsync(2_000); // dial #1's answer landed at ~900 ms
+    listeners.offline?.();
+    await vi.advanceTimersByTimeAsync(3_000); // dial #1's handshake budget ran out at ~1 s
     expect(client.state).toBe("connected");
     expect(client.transportTier).toBe("ws");
     expect(client.dialect).toBe("kind");
