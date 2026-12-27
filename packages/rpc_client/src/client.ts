@@ -320,8 +320,9 @@ export class RpcClient {
    *  after its own guard. A losing health GET must never classify a healthy
    *  ws/sse connection's quality. */
   #lastPollRtt: number | null = null;
-  /** Generation of the one-shot anonymous probe. An explicit disconnect() (or a
-   *  newer probe) bumps it so a late reply cannot resurrect `connected`. */
+  /** Generation of the one-shot anonymous probe. An explicit disconnect(), the
+   *  probe-only `offline` edge, or a newer probe bumps it so a late reply can
+   *  neither resurrect `connected` nor overwrite a fresher verdict. */
   #probeGen = 0;
   /** Cancels the in-flight anonymous WS handshake (timer + half-open socket);
    *  the teardown calls it so a host disconnect leaves nothing behind. */
@@ -744,7 +745,7 @@ export class RpcClient {
       const roundNum = round + 1;
       this.#retryCount = roundNum;
 
-      this.#setState("connecting", undefined, undefined, roundNum, Math.ceil(timeoutMs / 1000));
+      this.#setState("connecting", undefined, this.#tier, roundNum, Math.ceil(timeoutMs / 1000));
 
       let remaining = Math.ceil(timeoutMs / 1000);
       const countdownTimer = setInterval(() => {
@@ -762,10 +763,13 @@ export class RpcClient {
               retryCount: roundNum,
               maxRetries: MAX_RETRIES,
               // The countdown rebuilds the SAME snapshot shape rather than
-              // bypassing #setState: every state event carries quality +
-              // degraded, so a state-only consumer never has to guess.
+              // bypassing #setState: every state event carries quality,
+              // degraded, the measurement and the tier, so a state-only
+              // consumer never has to ask the getters.
               quality: qualityFromLatencyMs(this.#latencyMs),
               degraded: this.#computeDegraded(),
+              latencyMs: this.#latencyMs === null ? undefined : this.#latencyMs,
+              transportTier: this.#tier,
             })
           );
         }
@@ -1581,12 +1585,17 @@ export class RpcClient {
     // this verdict's one-shot state event either.
     this.#pushTierLost = false;
     this.#latencyMs = null;
+    // A probe announces that it is probing: up to 5 s of ws handshake plus 5 s
+    // of HTTP fallback can pass before the verdict, and a tap on a red light
+    // used to give no feedback for that whole window.
+    this.#setState("connecting");
     // Preferred: one long-connection attempt over the real transport path.
     // The server replies with a success ack and actively closes the socket,
     // so the probe validates the WS upgrade + roundtrip without holding an
     // anonymous connection open (no connection storm on login pages).
     // The handshake's round trip is the ONLY thing a probe contributes beyond the
-    // verdict itself: it classifies quality (never the tier).
+    // verdict itself: it classifies quality - the lane that answered is reported
+    // as the tier, but a probe never runs the race that degrades a poll winner.
     const wsRtt = await this.#probeWsOnce(5000);
     if (gen !== this.#probeGen || this.#disposed) return;
     if (wsRtt !== null) {
@@ -1617,17 +1626,24 @@ export class RpcClient {
     const reachable = await this.#tryPollOnce(5000, false, false);
     if (gen !== this.#probeGen || this.#disposed) return;
     if (reachable) {
-      // The lane measured its own round trip; adopt it before the teardown below
-      // drops the (never held) channel.
       const rtt = this.#lastPollRtt;
       this.#tier = "poll";
+      // Measure BEFORE the state event, exactly like the ws branch: a probe is
+      // one-shot, so this event is the only chance a state-listening host gets
+      // to see the fallback GET's quality (a slow health GET is a degraded
+      // verdict, and the event used to say `unknown` while the getter said poor).
+      if (rtt !== null) this.#noteLatency(rtt);
       this.#setState("connected", undefined, "poll");
       this.#disposed = true;
       this.#teardownAll();
+      // #teardownAll drops the measurement with the (never held) channel; the
+      // verdict's quality must outlive it.
       if (rtt !== null) this.#noteLatency(rtt);
       return;
     }
-    this.#setState("failed");
+    // The event carries the same tier the getter would (the ladder's `failed`
+    // event does the same), so a state-only consumer never has to ask.
+    this.#setState("failed", undefined, this.#tier);
   }
 
   // ═══════════════════════════════════════════════════════════
@@ -1635,7 +1651,8 @@ export class RpcClient {
   // ═══════════════════════════════════════════════════════════
 
   /** One anonymous WS handshake; resolves to its round trip in ms, or null.
-   *  The latency is what the probe reports as quality (it never reports a tier). */
+   *  The latency is what the probe reports as quality; the tier it reports on
+   *  its event is a fact (which lane answered), never a degraded verdict. */
   async #probeWsOnce(timeoutMs: number): Promise<number | null> {
     return new Promise((resolve) => {
       let ws: WsChannel | null = null;

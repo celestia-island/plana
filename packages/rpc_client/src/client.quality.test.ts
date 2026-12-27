@@ -542,8 +542,9 @@ describe("probe-only verdict", () => {
 
     expect(ws.sent.length).toBe(1);
     // The light reads reachability, not session life: the channel is gone but the
-    // verdict is not.
-    expect(states).toEqual(["connected"]);
+    // verdict is not. The probe announces `connecting` first (it may take up to
+    // 10 s to answer), then its one verdict.
+    expect(states).toEqual(["connecting", "connected"]);
     expect(client.state).toBe("connected");
     expect(client.transportTier).toBe("ws");
     expect(client.quality).toBe("good");
@@ -574,8 +575,8 @@ describe("probe-only verdict", () => {
     // must not degrade it (only a poor MEASURED round trip may).
     expect(client.degraded).toBe(false);
     expect(client.quality).not.toBe("unknown");
-    expect(events.map((e) => e.state)).toEqual(["connected"]);
-    expect(events[0]).toMatchObject({ state: "connected", transportTier: "poll", degraded: false });
+    expect(events.map((e) => e.state)).toEqual(["connecting", "connected"]);
+    expect(events[1]).toMatchObject({ state: "connected", transportTier: "poll", degraded: false });
   });
 
   it("still reports failed when no lane answers", async () => {
@@ -1287,8 +1288,8 @@ describe("verifier round 3 pins", () => {
     client.connect();
     await vi.advanceTimersByTimeAsync(300);
 
-    expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({ state: "connected", latencyMs: 150, quality: "good", degraded: false });
+    expect(events).toHaveLength(2);
+    expect(events[1]).toMatchObject({ state: "connected", latencyMs: 150, quality: "good", degraded: false });
   });
 
   it("never emits an orphan countdown tick after the host disconnected mid-round", async () => {
@@ -1545,5 +1546,110 @@ describe("verifier round 4 pins", () => {
     expect(vi.getTimerCount()).toBe(0);
     expect(hanging.readyState).toBe("closed");
     expect(client.state).toBe("disconnected");
+  });
+});
+
+describe("verifier round 5 pins", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("carries a SLOW fallback GET's quality on the probe's single connected event", async () => {
+    // The HTTP fallback used to emit before adopting its round trip, so a
+    // state-only consumer read `unknown / not degraded` while the getters said
+    // poor / degraded - a green pill for a 950 ms probe.
+    const transport = makeTransport({
+      request: async (req) => {
+        if (!req.url.includes("/api/health")) throw new Error("test: rpc not expected");
+        await new Promise((resolve) => setTimeout(resolve, 950));
+        return healthOk();
+      },
+    });
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => null,
+      transport,
+      probeOnly: true,
+    });
+    const events: ConnectionStateEvent[] = [];
+    client.on("state", (e) => events.push(e));
+    client.connect();
+    await vi.advanceTimersByTimeAsync(6_000);
+
+    expect(client.state).toBe("connected");
+    expect(client.quality).toBe("poor");
+    expect(client.degraded).toBe(true);
+    const connected = events.filter((e) => e.state === "connected");
+    expect(connected).toHaveLength(1);
+    expect(connected[0]).toMatchObject({ state: "connected", transportTier: "poll", latencyMs: 950, quality: "poor", degraded: true });
+  });
+
+  it("announces connecting the moment a probe starts, so a tap on a red light answers at once", async () => {
+    // A black-holed backend: the ws handshake and the GET both hang until their
+    // timeouts. The tap used to give no feedback for the whole 10 s window.
+    const transport = makeTransport({
+      request: async (req) => {
+        if (!req.url.includes("/api/health")) throw new Error("test: rpc not expected");
+        // The black-holed GET ends at the probe's 5 s budget (a real transport
+        // honours the abort signal; AbortSignal.timeout is not on the fake clock).
+        await new Promise((_, reject) => setTimeout(() => reject(new Error("test: aborted")), 5_000));
+        return healthOk();
+      },
+      ws: () => new HangingWsChannel(),
+    });
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => null,
+      transport,
+      probeOnly: true,
+    });
+    const events: ConnectionStateEvent[] = [];
+    client.on("state", (e) => events.push(e));
+    client.connect();
+    await flushMicrotasks();
+    expect(events.map((e) => e.state)).toEqual(["connecting"]);
+
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(client.state).toBe("failed");
+    expect(events[events.length - 1]).toMatchObject({ state: "failed", degraded: false });
+
+    // The user taps the red light: the re-probe is visible immediately.
+    events.length = 0;
+    client.forceReconnect();
+    await flushMicrotasks();
+    expect(events.map((e) => e.state)).toEqual(["connecting"]);
+    expect(client.state).toBe("connecting");
+    await client.disconnect();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("a ladder's connecting events carry the tier the getter reports", async () => {
+    const transport = makeTransport({
+      request: async (req) => {
+        if (req.url.includes("/api/health")) await new Promise((resolve) => setTimeout(resolve, 2_500));
+        return healthOk();
+      },
+    });
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport,
+    });
+    const events: ConnectionStateEvent[] = [];
+    client.on("state", (e) => events.push(e));
+    client.connect();
+    await vi.advanceTimersByTimeAsync(1_500);
+    const connecting = events.filter((e) => e.state === "connecting");
+    expect(connecting.length).toBeGreaterThan(0);
+    for (const e of connecting) {
+      expect(e.transportTier).toBe(client.transportTier);
+    }
+    await client.disconnect();
   });
 });
