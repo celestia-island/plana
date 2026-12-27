@@ -762,7 +762,10 @@ export class RpcClient {
         // is cleared only when the round settles: without this guard the
         // orphan tick kept emitting a hardcoded `connecting` under a client
         // whose state is `disconnected`.
-        if (remaining >= 0 && this.#state === "connecting") {
+        // ...and a superseded ladder's tick must not speak either: the newer
+        // ladder also sits on `connecting`, so the state alone cannot tell the
+        // two apart - the generation can.
+        if (remaining >= 0 && this.#state === "connecting" && current()) {
           this.#stateHandlers.forEach((h) =>
             h({
               state: "connecting",
@@ -1027,19 +1030,25 @@ export class RpcClient {
       features: ClientFeatures.names(this.#declared),
     };
     const answer = this.#awaitReply(id, NEGOTIATE_METHOD, budgetMs);
+    // The dialect belongs to THIS socket only while it is the current one: a
+    // superseded socket's late answer (or its timeout) must not overwrite the
+    // dialect the live socket already settled.
+    const settle = (value: Negotiated): void => {
+      if (this.#ws === ws) this.#negotiated = value;
+    };
     try {
       ws.send(JSON.stringify(callFrame(id, NEGOTIATE_METHOD, params)));
     } catch {
       this.#dropPending(id);
-      this.#negotiated = legacyNegotiated(this.#declared);
+      settle(legacyNegotiated(this.#declared));
       return;
     }
     try {
       // A refusal (-32601 from a pre-wire release, an auth denial), a timeout, or
       // another protocol revision all leave the connection on the legacy dialect.
-      this.#negotiated = readNegotiateAnswer(await answer) ?? legacyNegotiated(this.#declared);
+      settle(readNegotiateAnswer(await answer) ?? legacyNegotiated(this.#declared));
     } catch {
-      this.#negotiated = legacyNegotiated(this.#declared);
+      settle(legacyNegotiated(this.#declared));
     }
   }
 

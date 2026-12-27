@@ -2482,3 +2482,120 @@ describe("verifier round 10 pins", () => {
     await client.disconnect();
   });
 });
+
+/** A ws channel that opens at once but answers the negotiate handshake LATE
+ *  and in the legacy refusal shape (a pre-wire server, slow on the uptake). */
+class SlowRefuseWsChannel implements WsChannel {
+  readyState: WsReadyState = "open";
+  #deliver: ((data: string) => void) | null = null;
+
+  send(frame: string): void {
+    const parsed = JSON.parse(frame) as { id?: string; method?: string };
+    if (parsed.method !== "rpc.negotiate" || parsed.id === undefined) return;
+    setTimeout(() => {
+      this.#deliver?.(
+        JSON.stringify({ jsonrpc: "2.0", id: parsed.id, error: { code: -32601, message: "method not found" } }),
+      );
+    }, 900);
+  }
+
+  close(): void {
+    this.readyState = "closed";
+  }
+
+  onOpen(cb: () => void): () => void {
+    cb();
+    return () => {};
+  }
+
+  onMessage(cb: (data: string | ArrayBuffer) => void): () => void {
+    this.#deliver = (text) => cb(text);
+    return () => {
+      this.#deliver = null;
+    };
+  }
+
+  onClose(): () => void {
+    return () => {};
+  }
+
+  onError(): () => void {
+    return () => {};
+  }
+}
+
+describe("verifier round 11 pins", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("a superseded socket's late negotiate answer never overwrites the live dialect", async () => {
+    // Dial #1 opens but its legacy refusal lands 900 ms later; forceReconnect
+    // at 300 ms starts ladder B whose dial #2 settles the kind dialect at once.
+    // The stale answer used to write `legacy` over the live socket's `kind`.
+    let dials = 0;
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport: makeTransport({
+        request: async () => {
+          throw new Error("test: http not expected");
+        },
+        ws: () => {
+          dials += 1;
+          return dials === 1 ? new SlowRefuseWsChannel() : new KindServerWsChannel();
+        },
+      }),
+    });
+    client.connect();
+    await vi.advanceTimersByTimeAsync(300);
+    client.forceReconnect();
+    await vi.advanceTimersByTimeAsync(2_000); // dial #1's answer landed at ~900 ms
+    expect(client.state).toBe("connected");
+    expect(client.transportTier).toBe("ws");
+    expect(client.dialect).toBe("kind");
+    await client.disconnect();
+  });
+
+  it("a superseded ladder's countdown ticks fall silent", async () => {
+    // Ladder A reaches its 3 s round (attempt 2); forceReconnect starts ladder
+    // B, which adopts sse in its first round. A's round-2 tick used to fire
+    // `connecting / attempt 2 / countdown 2` while B was still in round 1 -
+    // the state alone (connecting) could not tell the two ladders apart.
+    let sseDials = 0;
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport: makeTransport({
+        request: async (req) => {
+          if (!req.url.includes("/api/health")) throw new Error("test: rpc not expected");
+          throw new TransportError("network", "test: no poll lane");
+        },
+        sse: () => {
+          sseDials += 1;
+          // sse is refused for ladder A's rounds and answers ladder B's.
+          if (sseDials <= 2) throw new Error("test: sse refused for ladder A");
+          return new OpenSseChannel();
+        },
+      }),
+    });
+    const events: ConnectionStateEvent[] = [];
+    client.on("state", (e) => events.push(e));
+    client.connect();
+    await vi.advanceTimersByTimeAsync(1_500); // A: round 1 done, round 2 (attempt 2) running
+    expect(client.state).toBe("connecting");
+    client.forceReconnect();
+    const cut = events.length;
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(client.transportTier).toBe("sse");
+    const stale = events.slice(cut).filter((e) => e.state === "connecting" && e.attemptNumber === 2 && e.countdown !== undefined);
+    expect(stale).toEqual([]);
+    await client.disconnect();
+  });
+});
