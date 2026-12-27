@@ -777,6 +777,12 @@ export class RpcClient {
 
       const tier = await this.#raceTransports(timeoutMs);
       clearInterval(countdownTimer);
+      // A host disconnect() (or a forceReconnect that started a fresh ladder)
+      // while the race was in flight supersedes this round: adopting a lane
+      // now would resurrect `connected` on a client the host tore down - and
+      // because the poll tier can win long after a fast disconnect(), it stayed
+      // "connected" for good.
+      if (this.#disposed) return;
 
       if (tier) {
         this.#tier = tier;
@@ -833,7 +839,7 @@ export class RpcClient {
     const results = await Promise.allSettled([
       this.#tryWsOnce(timeoutMs).then((ok) => ({ tier: "ws" as TransportTier, ok })),
       this.#trySseOnce(timeoutMs).then((ok) => ({ tier: "sse" as TransportTier, ok })),
-      this.#tryPollOnce(timeoutMs, false, false).then((ok) => ({ tier: "poll" as TransportTier, ok })),
+      this.#tryPollOnce(timeoutMs, false).then((ok) => ({ tier: "poll" as TransportTier, ok })), 
       // Sentinel keeps the settled-result type homogeneous ({ tier, ok }) so
       // `r.value.ok` below is well-typed; its value is never read.
       sleep(timeoutMs).then(() => ({ tier: null, ok: false })),
@@ -1503,11 +1509,7 @@ export class RpcClient {
   // Tier 3 — HTTP POST probe (uses health endpoint)
   // ═══════════════════════════════════════════════════════════
 
-  async #tryPollOnce(
-    timeoutMs: number,
-    liveness: boolean,
-    recordLatency: boolean,
-  ): Promise<boolean> {
+  async #tryPollOnce(timeoutMs: number, liveness: boolean): Promise<boolean> {
     const startedAt = performance.now();
     try {
       // The liveness beat MUST NOT be answered from the HTTP cache: a
@@ -1548,12 +1550,12 @@ export class RpcClient {
         }
       }
 
-      // The round trip feeds the quality bucket: poll has no heartbeat, so this
-      // GET is the only latency sample a poll connection ever contributes. The
-      // connect race passes `recordLatency: false`: a ws/sse winner must not
-      // inherit a slower losing poll probe's measurement as its own quality.
+      // The round trip is PARKED, never adopted here: poll has no heartbeat, so
+      // this GET is the only latency sample a poll connection ever contributes,
+      // but which lane (if any) may adopt it is decided by the caller after its
+      // own generation check - a losing poll probe must not classify a ws/sse
+      // winner, and a beat that outlived its lane must not classify the next one.
       this.#lastPollRtt = Math.max(0, Math.round(performance.now() - startedAt));
-      if (recordLatency) this.#noteLatency(this.#lastPollRtt);
       return true;
     } catch {
       return false;
@@ -1619,11 +1621,10 @@ export class RpcClient {
     // Fallback: the SAME HTTP health lane the poll tier rides, so a probe and a
     // live poll connection agree on what "reachable" means (any status below 500;
     // a 2xx body must be a JSON object).
-    // `recordLatency: false`: the probe's GET must not leave a measurement on
-    // the client before this generation is known to be current (a reply that
-    // lands after a disconnect() would otherwise stamp a quality on a dead
-    // client); the round trip is adopted below, after the guard.
-    const reachable = await this.#tryPollOnce(5000, false, false);
+    // The GET parks its round trip; it is adopted below only after the
+    // generation guard, so a reply that lands after a disconnect() leaves no
+    // measurement on a dead client.
+    const reachable = await this.#tryPollOnce(5000, false);
     if (gen !== this.#probeGen || this.#disposed) return;
     if (reachable) {
       const rtt = this.#lastPollRtt;
@@ -1716,9 +1717,9 @@ export class RpcClient {
         clearTimeout(timer);
         releaseAbort();
         if (!settled) {
-              settled = true;
-              resolve(null);
-            }
+          settled = true;
+          resolve(null);
+        }
       });
       void offClose;
     });
@@ -2046,7 +2047,7 @@ export class RpcClient {
     this.#pollGuardInFlight = true;
     const gen = this.#pollGuardGen;
     try {
-      const healthy = await this.#tryPollOnce(POLL_LIVENESS_TIMEOUT_MS, true, false);
+      const healthy = await this.#tryPollOnce(POLL_LIVENESS_TIMEOUT_MS, true);
       if (
         this.#pollGuardGen !== gen ||
         this.#disposed ||

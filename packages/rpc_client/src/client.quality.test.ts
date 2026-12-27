@@ -196,6 +196,26 @@ async function flushMicrotasks(): Promise<void> {
   for (let i = 0; i < 10; i++) await Promise.resolve();
 }
 
+/** The minimal browser lifecycle surface the client binds its resume edges to
+ *  (a sibling of the liveness suite's stubPageLifecycle). */
+function stubLifecycle(): Record<string, () => void> {
+  const listeners: Record<string, () => void> = {};
+  vi.stubGlobal("window", {
+    addEventListener: (type: string, cb: () => void) => {
+      listeners[type] = cb;
+    },
+    removeEventListener: (type: string) => {
+      delete listeners[type];
+    },
+  });
+  vi.stubGlobal("document", {
+    visibilityState: "visible",
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  });
+  return listeners;
+}
+
 describe("qualityFromLatencyMs", () => {
   it("buckets a measurement on the shared thresholds", () => {
     expect(qualityFromLatencyMs(0)).toBe("excellent");
@@ -815,26 +835,6 @@ describe("verifier round 2 pins", () => {
     vi.unstubAllGlobals();
   });
 
-  /** The minimal browser lifecycle surface the client binds its resume edges
-   *  to (the same stub the liveness suite uses). */
-  function stubLifecycle(): Record<string, () => void> {
-    const listeners: Record<string, () => void> = {};
-    vi.stubGlobal("window", {
-      addEventListener: (type: string, cb: () => void) => {
-        listeners[type] = cb;
-      },
-      removeEventListener: (type: string) => {
-        delete listeners[type];
-      },
-    });
-    vi.stubGlobal("document", {
-      visibilityState: "visible",
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    });
-    return listeners;
-  }
-
   it("drops a parked probe to failed on the offline edge and re-probes on the next online edge", async () => {
     const listeners = stubLifecycle();
     const channels: ProbeWsChannel[] = [];
@@ -1104,24 +1104,6 @@ describe("verifier round 3 pins", () => {
     vi.unstubAllGlobals();
   });
 
-  function stubLifecycle(): Record<string, () => void> {
-    const listeners: Record<string, () => void> = {};
-    vi.stubGlobal("window", {
-      addEventListener: (type: string, cb: () => void) => {
-        listeners[type] = cb;
-      },
-      removeEventListener: (type: string) => {
-        delete listeners[type];
-      },
-    });
-    vi.stubGlobal("document", {
-      visibilityState: "visible",
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    });
-    return listeners;
-  }
-
   /** Cross the recovery delay (1s + <=0.5s jitter) and one 1s connect round. */
   async function settleRecovery(): Promise<void> {
     await vi.advanceTimersByTimeAsync(3_000);
@@ -1360,24 +1342,6 @@ describe("verifier round 4 pins", () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
-
-  function stubLifecycle(): Record<string, () => void> {
-    const listeners: Record<string, () => void> = {};
-    vi.stubGlobal("window", {
-      addEventListener: (type: string, cb: () => void) => {
-        listeners[type] = cb;
-      },
-      removeEventListener: (type: string) => {
-        delete listeners[type];
-      },
-    });
-    vi.stubGlobal("document", {
-      visibilityState: "visible",
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    });
-    return listeners;
-  }
 
   it("ignores a liveness GET that lands after the lane upgraded from poll to sse", async () => {
     // Timeline: poll wins at 1 s (ws hangs, sse refused); the deferred upgrade's
@@ -1652,6 +1616,9 @@ describe("verifier round 5 pins", () => {
       expect(e.transportTier).toBe(client.transportTier);
     }
     await client.disconnect();
+    // Let the in-flight round settle so no client timer outlives the test.
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 
@@ -1738,5 +1705,48 @@ describe("verifier round 6 pins", () => {
     await vi.advanceTimersByTimeAsync(10); // B's own close event task
     expect(vi.getTimerCount()).toBe(0);
     expect(client.state).toBe("disconnected");
+  });
+});
+
+describe("verifier round 7 pins", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("never resurrects connected when a poll win lands after the host disconnected mid-round", async () => {
+    // The health GET answers 300 ms in - inside the first round - but the host
+    // tears the client down before the race settles. The race used to adopt
+    // the lane anyway, leaving a host-disconnected client `connected` for good.
+    const transport = makeTransport({
+      request: async (req) => {
+        if (!req.url.includes("/api/health")) throw new Error("test: rpc not expected");
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        return healthOk();
+      },
+    });
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport,
+    });
+    const events: ConnectionStateEvent[] = [];
+    client.on("state", (e) => events.push(e));
+    client.connect();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(client.state).toBe("connecting");
+    await client.disconnect();
+    const cut = events.length;
+
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(events.slice(cut)).toEqual([]);
+    expect(client.state).toBe("disconnected");
+    expect(client.degraded).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
