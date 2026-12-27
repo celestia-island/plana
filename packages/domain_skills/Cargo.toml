@@ -1,6 +1,13 @@
 [package]
 name = "plana-domain-skills"
-version.workspace = true
+# Re-ship only, no code change. The 0.16.0 copy on the registry still
+# requires plana-state-sync ^0.15, and the workspace pin has since moved to
+# ^0.16; a consumer whose graph unifies on state-sync 0.16 cannot use that
+# copy, and keeping both lines in one graph splits type identity (E0053 /
+# E0308 downstream). 0.16.1 carries nothing but the ^0.16 requirement. It
+# no longer tracks [workspace.package], so the next wave moves this line
+# with it.
+version = "0.16.1"
 edition.workspace = true
 rust-version.workspace = true
 publish = true
