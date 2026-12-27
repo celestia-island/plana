@@ -1047,3 +1047,275 @@ describe("verifier round 2 pins", () => {
     expect(client.quality).toBe("unknown");
   });
 });
+
+/** A ws channel in REQUEST heartbeat mode: it answers the `ping` request with
+ *  an id-correlated reply after `replyDelayMs` (fake-clock milliseconds). */
+class RequestPingWsChannel implements WsChannel {
+  readyState: WsReadyState = "open";
+  replyDelayMs = 0;
+  #deliver: ((data: string) => void) | null = null;
+
+  send(frame: string): void {
+    const parsed = JSON.parse(frame) as { id?: string | number; method?: string };
+    if (parsed.method !== "ping" || parsed.id === undefined) return;
+    setTimeout(() => {
+      this.#deliver?.(
+        JSON.stringify({ jsonrpc: "2.0", kind: "reply", id: parsed.id, result: { ok: true } }),
+      );
+    }, this.replyDelayMs);
+  }
+
+  close(): void {
+    this.readyState = "closed";
+  }
+
+  onOpen(cb: () => void): () => void {
+    cb();
+    return () => {};
+  }
+
+  onMessage(cb: (data: string | ArrayBuffer) => void): () => void {
+    this.#deliver = (text) => cb(text);
+    return () => {
+      this.#deliver = null;
+    };
+  }
+
+  onClose(): () => void {
+    return () => {};
+  }
+
+  onError(): () => void {
+    return () => {};
+  }
+}
+
+describe("verifier round 3 pins", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  function stubLifecycle(): Record<string, () => void> {
+    const listeners: Record<string, () => void> = {};
+    vi.stubGlobal("window", {
+      addEventListener: (type: string, cb: () => void) => {
+        listeners[type] = cb;
+      },
+      removeEventListener: (type: string) => {
+        delete listeners[type];
+      },
+    });
+    vi.stubGlobal("document", {
+      visibilityState: "visible",
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+    return listeners;
+  }
+
+  /** Cross the recovery delay (1s + <=0.5s jitter) and one 1s connect round. */
+  async function settleRecovery(): Promise<void> {
+    await vi.advanceTimersByTimeAsync(3_000);
+  }
+
+  /** The first `connected` event after the last `reconnecting` one. */
+  function connectedAfterRecovery(events: ConnectionStateEvent[]): ConnectionStateEvent {
+    let lastReconnecting = -1;
+    events.forEach((e, i) => {
+      if (e.state === "reconnecting") lastReconnecting = i;
+    });
+    const next = events.slice(lastReconnecting + 1).find((e) => e.state === "connected");
+    if (!next) throw new Error("test: no connected event after the recovery");
+    return next;
+  }
+
+  it("starts a recovered ws link unmeasured instead of inheriting the dropped socket's poor round trip", async () => {
+    const listeners = stubLifecycle();
+    let dials = 0;
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport: makeTransport({
+        request: async () => {
+          throw new Error("test: http not expected");
+        },
+        ws: () => {
+          dials += 1;
+          const channel = new HeartbeatWsChannel();
+          // The link that drops measured poor; the recovered one is fast.
+          channel.ackDelayMs = dials === 1 ? 950 : 20;
+          return channel;
+        },
+      }),
+      heartbeatInterval: 20,
+      heartbeatTimeout: 5_000,
+    });
+    const events: ConnectionStateEvent[] = [];
+    client.on("state", (e) => events.push(e));
+    client.connect();
+    await settleConnect();
+    await vi.advanceTimersByTimeAsync(20);
+    await vi.advanceTimersByTimeAsync(950);
+    expect(client.quality).toBe("poor");
+    expect(client.degraded).toBe(true);
+
+    listeners.offline?.();
+    expect(client.state).toBe("reconnecting");
+    await settleRecovery();
+
+    expect(client.state).toBe("connected");
+    expect(client.transportTier).toBe("ws");
+    // The recovered channel had not measured anything yet: its `connected`
+    // event must say so, not reuse the dropped link's 950 ms.
+    expect(connectedAfterRecovery(events)).toMatchObject({
+      state: "connected",
+      transportTier: "ws",
+      quality: "unknown",
+      degraded: false,
+    });
+    await client.disconnect();
+  });
+
+  it("keeps a recovered sse link healthy for good - sse never measures, so a stale round trip would be permanent", async () => {
+    const listeners = stubLifecycle();
+    let dials = 0;
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport: makeTransport({
+        request: async () => {
+          throw new Error("test: http not expected");
+        },
+        // ws wins the first race and measures poor; on recovery it cannot dial
+        // any more and the healthy sse lane wins.
+        ws: () => {
+          dials += 1;
+          if (dials > 1) throw new Error("test: ws gone after the drop");
+          const channel = new HeartbeatWsChannel();
+          channel.ackDelayMs = 950;
+          return channel;
+        },
+        sse: () => new OpenSseChannel(),
+      }),
+      heartbeatInterval: 20,
+      heartbeatTimeout: 5_000,
+    });
+    const events: ConnectionStateEvent[] = [];
+    client.on("state", (e) => events.push(e));
+    client.connect();
+    await settleConnect();
+    expect(client.transportTier).toBe("ws");
+    await vi.advanceTimersByTimeAsync(20);
+    await vi.advanceTimersByTimeAsync(950);
+    expect(client.degraded).toBe(true);
+
+    listeners.offline?.();
+    await settleRecovery();
+
+    expect(client.state).toBe("connected");
+    expect(client.transportTier).toBe("sse");
+    expect(connectedAfterRecovery(events)).toMatchObject({
+      state: "connected",
+      transportTier: "sse",
+      quality: "unknown",
+      degraded: false,
+    });
+    // Two minutes later the sse lane has measured nothing and is not degraded.
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(client.state).toBe("connected");
+    expect(client.degraded).toBe(false);
+    expect(client.quality).toBe("unknown");
+    await client.disconnect();
+  });
+
+  it("classifies a REQUEST-mode heartbeat's round trip like a notify-mode one", async () => {
+    const ws = new RequestPingWsChannel();
+    ws.replyDelayMs = 950;
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport: makeTransport({
+        request: async () => {
+          throw new Error("test: http not expected");
+        },
+        ws,
+      }),
+      heartbeatProtocol: { mode: "request" },
+      heartbeatInterval: 20,
+      heartbeatTimeout: 5_000,
+    });
+    const events: ConnectionStateEvent[] = [];
+    client.on("state", (e) => events.push(e));
+    client.connect();
+    await settleConnect();
+
+    await vi.advanceTimersByTimeAsync(20);
+    await vi.advanceTimersByTimeAsync(950);
+
+    expect(client.latencyMs).toBe(950);
+    expect(client.quality).toBe("poor");
+    expect(client.degraded).toBe(true);
+    expect(events[events.length - 1]).toMatchObject({ quality: "poor", degraded: true, latencyMs: 950 });
+    await client.disconnect();
+  });
+
+  it("carries the measured round trip on a state event, not only on the latency partial", async () => {
+    // A probe is one-shot: its single `connected` event is everything a
+    // state-only consumer ever sees, so the measurement must ride it.
+    const ws = new ProbeWsChannel();
+    ws.replyDelayMs = 150;
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => null,
+      transport: makeTransport({
+        request: async () => {
+          throw new Error("test: http not expected");
+        },
+        ws,
+      }),
+      probeOnly: true,
+    });
+    const events: ConnectionStateEvent[] = [];
+    client.on("state", (e) => events.push(e));
+    client.connect();
+    await vi.advanceTimersByTimeAsync(300);
+
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ state: "connected", latencyMs: 150, quality: "good", degraded: false });
+  });
+
+  it("never emits an orphan countdown tick after the host disconnected mid-round", async () => {
+    // Every tier is slow, so the first connect round is still racing when the
+    // host tears the client down. The round's 1s countdown tick used to fire
+    // afterwards with a hardcoded `connecting` under a `disconnected` client.
+    const transport = makeTransport({
+      request: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5_000));
+        return jsonResponse(500, { error: "down" });
+      },
+    });
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport,
+    });
+    const events: ConnectionStateEvent[] = [];
+    client.on("state", (e) => events.push(e));
+    client.connect();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(client.state).toBe("connecting");
+    await client.disconnect();
+    const cut = events.length;
+
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(events.slice(cut)).toEqual([]);
+    expect(client.state).toBe("disconnected");
+  });
+});

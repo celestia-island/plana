@@ -727,7 +727,11 @@ export class RpcClient {
       let remaining = Math.ceil(timeoutMs / 1000);
       const countdownTimer = setInterval(() => {
         remaining--;
-        if (remaining >= 0) {
+        // A host disconnect() mid-round stops the ladder, but this interval
+        // is cleared only when the round settles: without this guard the
+        // orphan tick kept emitting a hardcoded `connecting` under a client
+        // whose state is `disconnected`.
+        if (remaining >= 0 && this.#state === "connecting") {
           this.#stateHandlers.forEach((h) =>
             h({
               state: "connecting",
@@ -824,6 +828,11 @@ export class RpcClient {
       // delivers notifications, so that link is a healthy push connection.
       // Recomputed by every winning race, so a later upgrade to ws clears it.
       this.#pushTierLost = tier === "poll";
+      // A fresh channel starts UNMEASURED: the previous socket's round trip
+      // describes a link that dropped, and carrying it into the new
+      // `connected` event would paint a healthy recovery degraded - on sse
+      // permanently, since sse never measures a round trip.
+      this.#latencyMs = null;
       // Only a poll winner ADOPTS the poll GET's round trip as the link's
       // measurement; a ws/sse winner keeps its own (the first heartbeat supplies
       // one) so a slow losing health probe cannot paint a healthy push connection
@@ -2018,6 +2027,9 @@ export class RpcClient {
       // so a consumer that only listens for state changes still sees quality move.
       quality: qualityFromLatencyMs(this.#latencyMs),
       degraded: this.#computeDegraded(),
+      // The measurement the two verdicts above were derived from, so a
+      // state-only consumer can show the same latency chip the getters would.
+      latencyMs: this.#latencyMs === null ? undefined : this.#latencyMs,
     }));
   }
 
