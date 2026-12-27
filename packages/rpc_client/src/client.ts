@@ -1579,12 +1579,16 @@ export class RpcClient {
     // Fallback: the SAME HTTP health lane the poll tier rides, so a probe and a
     // live poll connection agree on what "reachable" means (any status below 500;
     // a 2xx body must be a JSON object).
-    const reachable = await this.#tryPollOnce(5000);
+    // `recordLatency: false`: the probe's GET must not leave a measurement on
+    // the client before this generation is known to be current (a reply that
+    // lands after a disconnect() would otherwise stamp a quality on a dead
+    // client); the round trip is adopted below, after the guard.
+    const reachable = await this.#tryPollOnce(5000, false, false);
     if (gen !== this.#probeGen || this.#disposed) return;
     if (reachable) {
-      // The lane measured its own round trip; capture it before the teardown below
-      // drops the measurement along with the (never held) channel.
-      const rtt = this.#latencyMs;
+      // The lane measured its own round trip; adopt it before the teardown below
+      // drops the (never held) channel.
+      const rtt = this.#lastPollRtt;
       this.#tier = "poll";
       this.#setState("connected", undefined, "poll");
       this.#disposed = true;

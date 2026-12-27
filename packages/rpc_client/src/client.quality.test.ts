@@ -800,3 +800,217 @@ describe("poll status edge cases", () => {
     await client.disconnect();
   });
 });
+
+describe("verifier round 2 pins", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  /** The minimal browser lifecycle surface the client binds its resume edges
+   *  to (the same stub the liveness suite uses). */
+  function stubLifecycle(): Record<string, () => void> {
+    const listeners: Record<string, () => void> = {};
+    vi.stubGlobal("window", {
+      addEventListener: (type: string, cb: () => void) => {
+        listeners[type] = cb;
+      },
+      removeEventListener: (type: string) => {
+        delete listeners[type];
+      },
+    });
+    vi.stubGlobal("document", {
+      visibilityState: "visible",
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+    return listeners;
+  }
+
+  it("drops a parked probe to failed on the offline edge and re-probes on the next online edge", async () => {
+    const listeners = stubLifecycle();
+    const channels: ProbeWsChannel[] = [];
+    const transport = makeTransport({
+      request: async () => {
+        throw new Error("test: http not expected");
+      },
+      ws: () => {
+        const channel = new ProbeWsChannel();
+        channel.replyDelayMs = 10;
+        channels.push(channel);
+        return channel;
+      },
+    });
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => null,
+      transport,
+      probeOnly: true,
+    });
+    const events: ConnectionStateEvent[] = [];
+    client.on("state", (e) => events.push(e));
+    client.connect();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(client.state).toBe("connected");
+    expect(channels).toHaveLength(1);
+
+    // The browser says the network is gone: a parked verdict is not a licence
+    // to keep the light green while nothing can be reached.
+    listeners.offline?.();
+    expect(client.state).toBe("failed");
+    expect(events[events.length - 1]).toMatchObject({ state: "failed", degraded: false });
+
+    // Back online (foreground): the one-shot probe runs again instead of
+    // waiting for the user to tap the light.
+    listeners.online?.();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(channels).toHaveLength(2);
+    expect(client.state).toBe("connected");
+  });
+
+  it("never revives a host-disconnected client through forceReconnect", async () => {
+    const channels: ProbeWsChannel[] = [];
+    const probeTransport = makeTransport({
+      request: async () => {
+        throw new Error("test: http not expected");
+      },
+      ws: () => {
+        const channel = new ProbeWsChannel();
+        channels.push(channel);
+        return channel;
+      },
+    });
+    const probe = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => null,
+      transport: probeTransport,
+      probeOnly: true,
+    });
+    probe.connect();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(probe.state).toBe("connected");
+    await probe.disconnect();
+    // A probe parked by ITS OWN verdict may revive; one the HOST tore down may
+    // not - the two share `#disposed`, so this pins the #hostDisposed split.
+    probe.forceReconnect();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(probe.state).toBe("disconnected");
+    expect(channels).toHaveLength(1);
+
+    const live = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport: makeTransport({
+        request: async (req) => {
+          if (req.url.includes("/api/health")) return healthOk();
+          throw new Error("test: rpc not expected");
+        },
+      }),
+    });
+    live.connect();
+    await settleConnect();
+    expect(live.state).toBe("connected");
+    await live.disconnect();
+    live.forceReconnect();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(live.state).toBe("disconnected");
+  });
+
+  it("never reports a down link as degraded, whatever it measured before the drop", async () => {
+    // A poll winner IS degraded while up (both push tiers lost); the moment the
+    // link is down, red is the verdict and `degraded` must be false - the
+    // connected guard in #computeDegraded is what makes that so.
+    const poll = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport: makeTransport({
+        request: async (req) => {
+          if (req.url.includes("/api/health")) return healthOk();
+          throw new Error("test: rpc not expected");
+        },
+      }),
+    });
+    poll.connect();
+    await settleConnect();
+    expect(poll.degraded).toBe(true);
+    const pollEvents: ConnectionStateEvent[] = [];
+    poll.on("state", (e) => pollEvents.push(e));
+    await poll.disconnect();
+    expect(poll.state).toBe("disconnected");
+    expect(poll.degraded).toBe(false);
+    expect(pollEvents[pollEvents.length - 1]).toMatchObject({ state: "disconnected", degraded: false });
+
+    // A poor ws measurement survives into the drop as a number (the RTT was
+    // real) but never as a degraded verdict.
+    const listeners = stubLifecycle();
+    const ws = new HeartbeatWsChannel();
+    ws.ackDelayMs = 950;
+    const push = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport: makeTransport({
+        request: async () => {
+          throw new Error("test: http not expected");
+        },
+        ws,
+      }),
+      heartbeatInterval: 20,
+      heartbeatTimeout: 5_000,
+    });
+    const pushEvents: ConnectionStateEvent[] = [];
+    push.on("state", (e) => pushEvents.push(e));
+    push.connect();
+    await settleConnect();
+    await vi.advanceTimersByTimeAsync(20);
+    await vi.advanceTimersByTimeAsync(950);
+    expect(push.quality).toBe("poor");
+    expect(push.degraded).toBe(true);
+
+    listeners.offline?.();
+    expect(push.state).toBe("reconnecting");
+    expect(push.quality).toBe("poor");
+    expect(push.degraded).toBe(false);
+    expect(pushEvents[pushEvents.length - 1]).toMatchObject({
+      state: "reconnecting",
+      quality: "poor",
+      degraded: false,
+    });
+    await push.disconnect();
+  });
+
+  it("does not let a late poll-fallback probe reply leave a measurement on a disconnected client", async () => {
+    // No ws bridge: the probe falls back to a SLOW health GET (2 s). The host
+    // disconnects while it is in flight; the reply lands afterwards and must
+    // change nothing - not the state, and not the quality either.
+    const transport = makeTransport({
+      request: async (req) => {
+        if (!req.url.includes("/api/health")) throw new Error("test: rpc not expected");
+        await new Promise((resolve) => setTimeout(resolve, 2_000));
+        return healthOk();
+      },
+    });
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => null,
+      transport,
+      probeOnly: true,
+    });
+    const states: string[] = [];
+    client.on("state", (e) => states.push(e.state));
+    client.connect();
+    await vi.advanceTimersByTimeAsync(100);
+    await client.disconnect();
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(states).not.toContain("connected");
+    expect(client.state).toBe("disconnected");
+    expect(client.latencyMs).toBeNull();
+    expect(client.quality).toBe("unknown");
+  });
+});
