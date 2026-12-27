@@ -783,23 +783,32 @@ export class RpcClient {
         }
       }, 1000);
 
-      const tier = await this.#raceTransports(timeoutMs);
+      const won = await this.#raceTransports(timeoutMs);
       clearInterval(countdownTimer);
       // A host disconnect() (or a forceReconnect that started a fresh ladder)
-      // while the race was in flight supersedes this round: adopting a lane
-      // now would resurrect `connected` on a client the host tore down - and
-      // because the poll tier can win long after a fast disconnect(), it stayed
-      // "connected" for good.
-      if (!current()) {
-        // A superseded round (newer ladder, probe or disconnect) must not adopt
-        // a lane, a measurement or an upgrade guard: the client already belongs
-        // to something newer, and carrying this round's verdict would overwrite
-        // it - and arm a #pollUpgradeTimer the newer round will orphan.
-        return;
-      }
+      // while the race was in flight supersedes this round. The race is PURE -
+      // it only reports what it saw - so this is the ONE place a round touches
+      // the client: adopting a lane, its measurement and its verdict. A
+      // superseded round bows out here before any of that, so it can neither
+      // resurrect `connected` on a torn-down client nor stamp its latency onto
+      // the newer ladder's live lane (sse never measures: that stamp would have
+      // been permanent).
+      if (!current()) return;
 
-      if (tier) {
+      if (won) {
+        const tier = won.tier;
         this.#tier = tier;
+        this.#pushTierLost = tier === "poll";
+        // A fresh channel starts UNMEASURED: the previous socket's round trip
+        // describes a link that dropped, and carrying it into the new
+        // `connected` event would paint a healthy recovery degraded - on sse
+        // permanently, since sse never measures a round trip.
+        this.#latencyMs = null;
+        // Only a poll winner ADOPTS the poll GET's round trip as the link's
+        // measurement; a ws/sse winner keeps its own (the first heartbeat
+        // supplies one) so a slow losing health probe cannot paint a healthy
+        // push connection degraded for the next heartbeat interval.
+        if (won.rtt !== null) this.#noteLatency(won.rtt);
         // Close only the LOSING push channels. The old blanket else-branch
         // closed `#eventSource` even when SSE had just WON the race — the
         // client then reported connected/sse with its notification lane
@@ -847,9 +856,13 @@ export class RpcClient {
     this.#setState("failed", undefined, "poll", undefined, undefined);
   }
 
-  /** Try ws, sse, poll in parallel. Return highest-priority tier that succeeded.
-   *  Always waits the full timeout so the countdown is visible. */
-  async #raceTransports(timeoutMs: number): Promise<TransportTier | null> {
+  /** Try ws, sse, poll in parallel. Return the highest-priority tier that
+   *  succeeded together with the poll GET's own round trip (null for a push
+   *  winner). Always waits the full timeout so the countdown is visible.
+   *  PURE: it writes nothing on the client - the caller adopts the result only
+   *  after its generation check, so a superseded race cannot clobber the lane
+   *  a newer round already adopted. */
+  async #raceTransports(timeoutMs: number): Promise<{ tier: TransportTier; rtt: number | null } | null> {
     type Attempt = { tier: TransportTier | null; ok: boolean; rtt: number | null };
     const results = await Promise.allSettled<Attempt>([
       this.#tryWsOnce(timeoutMs).then((ok) => ({ tier: "ws" as TransportTier, ok, rtt: null })),
@@ -870,27 +883,11 @@ export class RpcClient {
     for (const tier of priority) {
       const won = attempt(priority.indexOf(tier));
       if (!won || !won.ok) continue;
-      // A push tier IS up unless the winner is poll: this loop reaches poll only
-      // after ws AND sse failed, so "the winner is poll" is exactly "no push lane
-      // came up". The second half of the degraded verdict is that poll connection —
-      // alive but deaf (poll never delivers a notification). An SSE winner must not
-      // count as push-lost just because the ws attempt failed in the same race: SSE
-      // delivers notifications, so that link is a healthy push connection.
-      // Recomputed by every winning race, so a later upgrade to ws clears it.
-      this.#pushTierLost = tier === "poll";
-      // A fresh channel starts UNMEASURED: the previous socket's round trip
-      // describes a link that dropped, and carrying it into the new
-      // `connected` event would paint a healthy recovery degraded - on sse
-      // permanently, since sse never measures a round trip.
-      this.#latencyMs = null;
-      // Only a poll winner ADOPTS the poll GET's round trip as the link's
-      // measurement; a ws/sse winner keeps its own (the first heartbeat supplies
-      // one) so a slow losing health probe cannot paint a healthy push connection
-      // degraded for the next heartbeat interval.
-      if (tier === "poll" && won.rtt !== null) {
-        this.#noteLatency(won.rtt);
-      }
-      return tier;
+      // The caller derives the push-lost verdict from this tier: this loop
+      // reaches poll only after ws AND sse failed, so "the winner is poll" is
+      // exactly "no push lane came up". An SSE winner is a push tier (it
+      // delivers notifications) even though the ws attempt lost the same race.
+      return { tier, rtt: won.rtt };
     }
     return null;
   }

@@ -614,12 +614,16 @@ describe("probe-only verdict", () => {
       transport,
       probeOnly: true,
     });
+    const events: ConnectionStateEvent[] = [];
+    client.on("state", (e) => events.push(e));
     client.connect();
     await flushMicrotasks();
 
     expect(client.state).toBe("failed");
     expect(client.quality).toBe("unknown");
     expect(client.degraded).toBe(false);
+    // The failed event carries the same tier the getter reports.
+    expect(events[events.length - 1]).toMatchObject({ state: "failed", transportTier: client.transportTier });
   });
 
   it("re-probes on forceReconnect after the verdict parked it", async () => {
@@ -1748,6 +1752,9 @@ describe("verifier round 7 pins", () => {
     expect(events.slice(cut)).toEqual([]);
     expect(client.state).toBe("disconnected");
     expect(client.degraded).toBe(false);
+    // Nor may the late round leave its measurement on the dead client.
+    expect(client.latencyMs).toBeNull();
+    expect(client.quality).toBe("unknown");
     expect(vi.getTimerCount()).toBe(0);
   });
 });
@@ -2202,6 +2209,276 @@ describe("verifier round 9 pins", () => {
     release("fresh");
     await pending;
     expect(posts).toBe(1);
+    await client.disconnect();
+  });
+});
+
+
+describe("verifier round 10 pins", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("a superseded round that settles AFTER the newer ladder adopted never stamps the live lane", async () => {
+    // Ladder A: round 1 fails outright, round 2 (3 s) has a slow poll GET in
+    // flight. forceReconnect at 2 s starts ladder B, which adopts sse at 3 s.
+    // A's race settles at 4 s with a 2.4 s poll round trip; the race used to
+    // write that measurement (and the push-lost flag) onto the client even
+    // though B's sse lane was already live - permanently, since sse never measures.
+    let gets = 0;
+    let sseDials = 0;
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport: makeTransport({
+        request: async (req) => {
+          if (!req.url.includes("/api/health")) throw new Error("test: rpc not expected");
+          gets += 1;
+          if (gets === 1) throw new TransportError("network", "test: round 1 unreachable");
+          if (gets === 2) await new Promise((resolve) => setTimeout(resolve, 2_400));
+          return healthOk();
+        },
+        sse: () => {
+          sseDials += 1;
+          if (sseDials <= 2) throw new Error("test: sse refused for ladder A");
+          return new OpenSseChannel();
+        },
+      }),
+    });
+    const events: ConnectionStateEvent[] = [];
+    client.on("state", (e) => events.push(e));
+    client.connect();
+    await vi.advanceTimersByTimeAsync(2_000);
+    client.forceReconnect();
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(client.transportTier).toBe("sse");
+    expect(client.quality).toBe("unknown");
+    expect(client.degraded).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(3_000); // A's round-2 race settles here
+    expect(client.transportTier).toBe("sse");
+    expect(client.latencyMs).toBeNull();
+    expect(client.quality).toBe("unknown");
+    expect(client.degraded).toBe(false);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(client.degraded).toBe(false);
+    await client.disconnect();
+  });
+
+  it("tears a pending resume re-probe down with the client", async () => {
+    // A probe parked red, two online edges inside the debounce window (one
+    // re-probe now, one trailing), then disconnect() + connect(): the stale
+    // trailing timer must not fire into the fresh cycle.
+    const listeners = stubLifecycle();
+    let dials = 0;
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => null,
+      transport: makeTransport({
+        request: async () => {
+          throw new Error("test: http not expected");
+        },
+        ws: () => {
+          dials += 1;
+          const channel = new ProbeWsChannel();
+          channel.replyDelayMs = 10;
+          return channel;
+        },
+      }),
+      probeOnly: true,
+    });
+    client.connect();
+    await vi.advanceTimersByTimeAsync(50);
+    listeners.offline?.();
+    listeners.online?.();
+    await vi.advanceTimersByTimeAsync(100);
+    listeners.online?.(); // debounced: a trailing re-probe is scheduled
+    await vi.advanceTimersByTimeAsync(100);
+    expect(dials).toBe(2);
+    await client.disconnect();
+    expect(vi.getTimerCount()).toBe(0);
+    client.connect();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(dials).toBe(3);
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(dials).toBe(3);
+    expect(client.state).toBe("connected");
+    await client.disconnect();
+  });
+
+  it("a poll -> ws upgrade starts the fresh lane unmeasured", async () => {
+    // The poll lane measured 950 ms (poor). The deferred upgrade climbs onto
+    // a kind-speaking ws; its connected event must say unknown, not poor.
+    let gets = 0;
+    let wsDials = 0;
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport: makeTransport({
+        request: async (req) => {
+          if (!req.url.includes("/api/health")) throw new Error("test: rpc not expected");
+          gets += 1;
+          if (gets === 1) await new Promise((resolve) => setTimeout(resolve, 950));
+          return healthOk();
+        },
+        // ws is refused at the connect race and answers the deferred upgrade.
+        ws: () => {
+          wsDials += 1;
+          if (wsDials === 1) throw new Error("test: ws refused at connect");
+          return new KindServerWsChannel();
+        },
+      }),
+      heartbeatInterval: 60_000,
+      heartbeatTimeout: 120_000,
+    });
+    const events: ConnectionStateEvent[] = [];
+    client.on("state", (e) => events.push(e));
+    client.connect();
+    await settleConnect();
+    expect(client.transportTier).toBe("poll");
+    expect(client.quality).toBe("poor");
+    await vi.advanceTimersByTimeAsync(11_000); // the deferred upgrade runs
+    expect(client.transportTier).toBe("ws");
+    const upgraded = events.filter((e) => e.state === "connected").pop();
+    expect(upgraded).toMatchObject({ transportTier: "ws", quality: "unknown", degraded: false });
+    await client.disconnect();
+  });
+
+  it("a recovery ladder's countdown ticks carry the measurement they were derived from", async () => {
+    // A poor ws link drops; the recovery ladder's rounds are slow enough for
+    // a tick to fire. The tick must carry the same latency / quality snapshot
+    // as the round-start event does.
+    const listeners = stubLifecycle();
+    const ws = new HeartbeatWsChannel();
+    ws.ackDelayMs = 950;
+    let slowRecovery = false;
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport: makeTransport({
+        request: async (req) => {
+          if (!req.url.includes("/api/health")) throw new Error("test: rpc not expected");
+          if (slowRecovery) await new Promise((resolve) => setTimeout(resolve, 4_000));
+          throw new TransportError("network", "test: no poll lane");
+        },
+        ws: () => {
+          if (slowRecovery) return new HangingWsChannel();
+          return ws;
+        },
+      }),
+      heartbeatInterval: 20,
+      heartbeatTimeout: 5_000,
+    });
+    const events: ConnectionStateEvent[] = [];
+    client.on("state", (e) => events.push(e));
+    client.connect();
+    await settleConnect();
+    await vi.advanceTimersByTimeAsync(20);
+    await vi.advanceTimersByTimeAsync(950);
+    expect(client.quality).toBe("poor");
+    slowRecovery = true;
+    listeners.offline?.();
+    expect(client.state).toBe("reconnecting");
+    const cut = events.length;
+    await vi.advanceTimersByTimeAsync(5_000);
+    const ticks = events.slice(cut).filter((e) => e.state === "connecting" && e.countdown !== undefined);
+    expect(ticks.length).toBeGreaterThan(1);
+    for (const tick of ticks) {
+      expect(tick).toMatchObject({ latencyMs: 950, quality: "poor", degraded: false });
+    }
+    await client.disconnect();
+  });
+
+  it("a bare connect() on a parked poor probe starts the new probe unmeasured", async () => {
+    // The parked verdict measured 950 ms; the re-probe's connecting event
+    // must not inherit that number as its quality.
+    let dials = 0;
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => null,
+      transport: makeTransport({
+        request: async () => {
+          throw new Error("test: http not expected");
+        },
+        ws: () => {
+          dials += 1;
+          const channel = new ProbeWsChannel();
+          channel.replyDelayMs = dials === 1 ? 950 : 10;
+          return channel;
+        },
+      }),
+      probeOnly: true,
+    });
+    const events: ConnectionStateEvent[] = [];
+    client.on("state", (e) => events.push(e));
+    client.connect();
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(client.quality).toBe("poor");
+    events.length = 0;
+    client.connect();
+    expect(events[0]).toMatchObject({ state: "connecting", quality: "unknown", degraded: false });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(client.state).toBe("connected");
+    expect(client.quality).toBe("excellent");
+  });
+
+  it("connect() revives a host-disconnected probe client", async () => {
+    let dials = 0;
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => null,
+      transport: makeTransport({
+        request: async () => {
+          throw new Error("test: http not expected");
+        },
+        ws: () => {
+          dials += 1;
+          return new ProbeWsChannel();
+        },
+      }),
+      probeOnly: true,
+    });
+    client.connect();
+    await vi.advanceTimersByTimeAsync(50);
+    await client.disconnect();
+    client.connect();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(dials).toBe(2);
+    client.forceReconnect();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(dials).toBe(3);
+  });
+
+  it("a 404 with a non-JSON body still counts as an answered lane", async () => {
+    // A proxy or maintenance page answers 404 in HTML: the lane answered,
+    // and the 2xx-only body rule must not turn that into a red light.
+    const transport = makeTransport({
+      request: async (req) => {
+        if (!req.url.includes("/api/health")) throw new Error("test: rpc not expected");
+        return {
+          ok: false,
+          status: 404,
+          statusText: "Not Found",
+          headers: new Headers({ "content-type": "text/html" }),
+          text: async () => "<html>not found</html>",
+          json: async () => {
+            throw new SyntaxError("Unexpected token '<'");
+          },
+        };
+      },
+    });
+    const client = new RpcClient({ baseUrl: "https://backend.example.com", getToken: () => "t", transport });
+    client.connect();
+    await settleConnect();
+    expect(client.state).toBe("connected");
+    expect(client.transportTier).toBe("poll");
     await client.disconnect();
   });
 });
