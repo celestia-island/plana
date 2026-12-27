@@ -874,6 +874,39 @@ describe("verifier round 2 pins", () => {
     expect(client.state).toBe("connected");
   });
 
+  it("re-verifies a parked probe's reachability on the online edge without an offline event", async () => {
+    // The verdict parked green; the browser reports the network edge (or the
+    // foreground return) - the light must FOLLOW the backend, not record one
+    // handshake for the page's whole life.
+    const listeners = stubLifecycle();
+    const channels: ProbeWsChannel[] = [];
+    const transport = makeTransport({
+      request: async () => {
+        throw new Error("test: http not expected");
+      },
+      ws: () => {
+        const channel = new ProbeWsChannel();
+        channel.replyDelayMs = 10;
+        channels.push(channel);
+        return channel;
+      },
+    });
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => null,
+      transport,
+      probeOnly: true,
+    });
+    client.connect();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(client.state).toBe("connected");
+    expect(channels).toHaveLength(1);
+
+    listeners.online?.();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(channels).toHaveLength(2);
+    expect(client.state).toBe("connected");
+  });
   it("never revives a host-disconnected client through forceReconnect", async () => {
     const channels: ProbeWsChannel[] = [];
     const probeTransport = makeTransport({
