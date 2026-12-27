@@ -432,6 +432,10 @@ describe("Credential placement (wsAuth)", () => {
         getToken: () => "tok en&1",
         wsAuth: "header",
       }).disconnect();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]?.[0])).toMatch(/header-capable transport/);
+      // A given transport is the caller's statement that it can carry the
+      // header: the same options with one stay silent.
       new RpcClient({
         baseUrl: "https://backend.example.com",
         getToken: () => "tok en&1",
@@ -439,7 +443,17 @@ describe("Credential placement (wsAuth)", () => {
         transport: recordingTransport({ ws: [], sse: [] }, true),
       }).disconnect();
       expect(warn).toHaveBeenCalledTimes(1);
-      expect(String(warn.mock.calls[0]?.[0])).toMatch(/header-capable transport/);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("an explicit 'query' on the default browser transport stays silent", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      new RpcClient({ baseUrl: "https://backend.example.com", getToken: () => "tok en&1", wsAuth: "query" }).disconnect();
+      new RpcClient({ baseUrl: "https://backend.example.com", getToken: () => "tok en&1" }).disconnect();
+      expect(warn).not.toHaveBeenCalled();
     } finally {
       warn.mockRestore();
     }

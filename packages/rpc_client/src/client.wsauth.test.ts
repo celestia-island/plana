@@ -64,6 +64,7 @@ describe("Credential placement (wsAuth): recovery and the explicit 'query'", () 
   it("'header' keeps the Bearer off the URL when the WS tier reconnects", async () => {
     const opened: Opened = { ws: [], sse: [] };
     const wsChannels: ProbeWsChannel[] = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const client = new RpcClient({
       baseUrl: "https://backend.example.com",
       rpcPath: "/api/rpc?workspace=ws-123",
@@ -86,6 +87,10 @@ describe("Credential placement (wsAuth): recovery and the explicit 'query'", () 
       expect(call.url).toBe("wss://backend.example.com/api/rpc?workspace=ws-123");
       expect(call.opts).toEqual(HEADER);
     }
+    // The warning is the constructor's, for a transport that cannot carry the
+    // header; a dial or a reconnect on a capable transport says nothing.
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
     await client.disconnect();
   });
 
