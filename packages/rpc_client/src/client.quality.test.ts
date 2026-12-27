@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  SseChannel,
-  Transport,
-  TransportResponse,
-  WsChannel,
-  WsCloseInfo,
-  WsReadyState,
+import {
+  TransportError,
+  type SseChannel,
+  type Transport,
+  type TransportResponse,
+  type WsChannel,
+  type WsCloseInfo,
+  type WsReadyState,
 } from "@celestia-island/tairitsu-transport";
 import { qualityFromLatencyMs, RpcClient, type ConnectionStateEvent } from "./client.js";
 
@@ -1994,5 +1995,213 @@ describe("verifier round 8 secondary pins", () => {
     await vi.advanceTimersByTimeAsync(3_000);
     expect(states.slice(cut)).toEqual([]);
     expect(client.state).toBe("failed");
+  });
+});
+
+
+/** A ws channel that opens at once and answers the `rpc.negotiate` handshake in
+ *  the wire-v1 `kind` shape (a strict server), so the client settles dialect
+ *  `kind` on it. */
+class KindServerWsChannel implements WsChannel {
+  readyState: WsReadyState = "open";
+  #deliver: ((data: string) => void) | null = null;
+
+  send(frame: string): void {
+    const parsed = JSON.parse(frame) as { id?: string; method?: string; params?: { features?: string[] } };
+    if (parsed.method !== "rpc.negotiate" || parsed.id === undefined) return;
+    setTimeout(() => {
+      this.#deliver?.(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          kind: "reply",
+          id: parsed.id,
+          result: {
+            protocol_version: 1,
+            features: ["kind", "op", "event-fanout"],
+            client_features: parsed.params?.features ?? [],
+            wire_mode: "strict",
+          },
+        }),
+      );
+    }, 0);
+  }
+
+  close(): void {
+    this.readyState = "closed";
+  }
+
+  onOpen(cb: () => void): () => void {
+    cb();
+    return () => {};
+  }
+
+  onMessage(cb: (data: string | ArrayBuffer) => void): () => void {
+    this.#deliver = (text) => cb(text);
+    return () => {
+      this.#deliver = null;
+    };
+  }
+
+  onClose(): () => void {
+    return () => {};
+  }
+
+  onError(): () => void {
+    return () => {};
+  }
+}
+
+describe("verifier round 9 pins", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("an offline edge mid-connect supersedes the running round AND keeps a ladder running", async () => {
+    // The first health GET (the old round's) answers fast; after the browser's
+    // offline edge every further GET hangs (the network is down). The old round
+    // used to adopt its lane after the edge; bumping the generation without a
+    // restart would instead park the client on connecting for good.
+    let gets = 0;
+    const listeners = stubLifecycle();
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport: makeTransport({
+        request: async (req) => {
+          if (!req.url.includes("/api/health")) throw new Error("test: rpc not expected");
+          gets += 1;
+          if (gets === 1) return healthOk();
+          // The network is down: a real transport fails the GET at once.
+          throw new TransportError("network", "test: network down after the offline edge");
+        },
+      }),
+    });
+    const events: ConnectionStateEvent[] = [];
+    client.on("state", (e) => events.push(e));
+    client.connect();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(client.state).toBe("connecting");
+    listeners.offline?.();
+    const cut = events.length;
+
+    await vi.advanceTimersByTimeAsync(12_000); // 1 s + 3 s + 5 s of hanging rounds
+    expect(events.slice(cut).some((e) => e.state === "connected")).toBe(false);
+    expect(client.state).toBe("failed");
+    expect(gets).toBeGreaterThan(1); // the fresh ladder really ran
+    await client.disconnect();
+  });
+
+  it("a superseded ws dial's late cleanup leaves the live socket's dialect alone", async () => {
+    // Dial #1 never opens; forceReconnect starts ladder B whose dial #2 settles
+    // the kind dialect. Dial #1's own attempt timer fires later and used to
+    // clear the shared negotiated dialect (and reject pending calls) as if it
+    // were still the current socket.
+    let dials = 0;
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport: makeTransport({
+        request: async () => {
+          throw new Error("test: http not expected");
+        },
+        ws: () => {
+          dials += 1;
+          return dials === 1 ? new HangingWsChannel() : new KindServerWsChannel();
+        },
+      }),
+    });
+    client.connect();
+    await vi.advanceTimersByTimeAsync(500);
+    client.forceReconnect();
+    await vi.advanceTimersByTimeAsync(2_000); // dial #1's timer fires at ~1 s, B adopts at ~1.5 s
+    expect(client.state).toBe("connected");
+    expect(client.transportTier).toBe("ws");
+    expect(client.dialect).toBe("kind");
+    await client.disconnect();
+  });
+
+  it("a stale liveness beat's round trip never reaches the next poll winner", async () => {
+    // Poll connected on a 10 ms link. The 15 s beat starts a SLOW GET (1.5 s);
+    // an offline edge starts recovery whose ladder adopts poll BEFORE that GET
+    // lands. The stale 1.5 s measurement used to sit in a shared slot the new
+    // race read from, painting a 10 ms link poor.
+    let beatGets = 0;
+    const listeners = stubLifecycle();
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport: makeTransport({
+        request: async (req) => {
+          if (!req.url.includes("/api/health")) throw new Error("test: rpc not expected");
+          if (req.url.includes("?_=")) {
+            beatGets += 1;
+            await new Promise((resolve) => setTimeout(resolve, 1_500));
+            return healthOk();
+          }
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          return healthOk();
+        },
+      }),
+    });
+    const events: ConnectionStateEvent[] = [];
+    client.on("state", (e) => events.push(e));
+    client.connect();
+    await settleConnect();
+    expect(client.quality).toBe("excellent");
+
+    await vi.advanceTimersByTimeAsync(15_100); // the slow beat is in flight
+    expect(beatGets).toBe(1);
+    listeners.offline?.();
+    await vi.advanceTimersByTimeAsync(6_000); // recovery + the new ladder's poll win
+    expect(client.state).toBe("connected");
+    expect(client.transportTier).toBe("poll");
+    const adopted = events.filter((e) => e.state === "connected").pop();
+    expect(adopted?.quality).not.toBe("poor");
+    expect(adopted?.latencyMs).not.toBe(1_500);
+    expect(client.quality).not.toBe("poor");
+    await client.disconnect();
+  });
+
+  it("a 401 token refresh that lands after a NEWER attempt cycle does not retry", async () => {
+    let posts = 0;
+    let release: (token: string | null) => void = () => {};
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport: makeTransport({
+        request: async (req) => {
+          // The fresh ladder's health GET is not a retry of the 401 call.
+          if (req.url.includes("/api/health")) return healthOk();
+          posts += 1;
+          return {
+            ok: false,
+            status: 401,
+            statusText: "Unauthorized",
+            headers: new Headers(),
+            text: async () => "",
+            json: async <T = unknown>() => ({} as T),
+          } satisfies TransportResponse;
+        },
+      }),
+      refreshToken: () =>
+        new Promise<string | null>((resolve) => {
+          release = resolve;
+        }),
+    });
+    const pending = client.call("M", {}).catch((e) => e);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(posts).toBe(1);
+    client.forceReconnect(); // a newer cycle, NOT a disconnect
+    release("fresh");
+    await pending;
+    expect(posts).toBe(1);
+    await client.disconnect();
   });
 });

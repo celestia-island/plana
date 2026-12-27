@@ -314,12 +314,6 @@ export class RpcClient {
    *  push lane is not deaf) and by a probe (a probe only asks whether the
    *  backend answers, not which lane a session would have used). */
   #pushTierLost = false;
-  /** Round trip of the most recent poll GET, kept OUT of the shared latency
-   *  until something legitimately adopts it: a poll winner after its race, the
-   *  liveness beat after its generation check, or the probe's HTTP fallback
-   *  after its own guard. A losing health GET must never classify a healthy
-   *  ws/sse connection's quality. */
-  #lastPollRtt: number | null = null;
   /** Generation of the one-shot anonymous probe. An explicit disconnect(), the
    *  probe-only `offline` edge, or a newer probe bumps it so a late reply can
    *  neither resurrect `connected` nor overwrite a fresher verdict. */
@@ -477,7 +471,6 @@ export class RpcClient {
   connect(): void {
     this.#disposed = false;
     this.#hostDisposed = false;
-    this.#connectGen += 1;
     this.#retryCount = 0;
     this.#cancelRecovery();
     this.#fromRecovery = false;
@@ -496,7 +489,6 @@ export class RpcClient {
   async disconnect(): Promise<void> {
     this.#disposed = true;
     this.#hostDisposed = true;
-    this.#connectGen += 1;
     // Cancel an in-flight one-shot probe: its late reply must not revive a
     // client the host explicitly disconnected.
     this.#probeGen += 1;
@@ -524,7 +516,6 @@ export class RpcClient {
       // health probe succeeds; without this revive the status-bar tap
       // on a red light was a permanent no-op (nothing ever re-probed).
       this.#disposed = false;
-      this.#connectGen += 1;
       this.#probeHealthOnce();
       return;
     }
@@ -581,9 +572,6 @@ export class RpcClient {
    *  owns the reconnect itself. */
   readonly #onOffline = (): void => {
     if (!this.#revivable || this.#local) return;
-    // The link verdict changed under every in-flight attempt: bump the cycle
-    // so a round that settles later cannot adopt a lane measured before it.
-    this.#connectGen += 1;
     // A parked one-shot probe is not a session: the browser's offline verdict is
     // authoritative, and leaving the parked `connected` verdict would keep the
     // pill green while nothing can be reached.
@@ -599,7 +587,15 @@ export class RpcClient {
     // pending calls and arms the recovery loop. (While `connecting` the
     // ladder is already running; the light is already yellow and must not
     // be restarted underneath it.)
-    if (this.#state === "connected") this.#noteNetworkFailure();
+    if (this.#state === "connected") {
+      this.#noteNetworkFailure();
+      return;
+    }
+    // A ladder in flight measured a link the browser just reported down: its
+    // round must not adopt a lane when it settles. A fresh ladder supersedes it
+    // (each ladder owns a generation), so the client is never left parked on
+    // `connecting` with no round left to run.
+    if (this.#state === "connecting") this.#progressiveConnect();
   };
 
   #onResumeTrigger(): void {
@@ -799,7 +795,6 @@ export class RpcClient {
         // a lane, a measurement or an upgrade guard: the client already belongs
         // to something newer, and carrying this round's verdict would overwrite
         // it - and arm a #pollUpgradeTimer the newer round will orphan.
-        this.#lastPollRtt = null;
         return;
       }
 
@@ -855,25 +850,26 @@ export class RpcClient {
   /** Try ws, sse, poll in parallel. Return highest-priority tier that succeeded.
    *  Always waits the full timeout so the countdown is visible. */
   async #raceTransports(timeoutMs: number): Promise<TransportTier | null> {
-    const results = await Promise.allSettled([
-      this.#tryWsOnce(timeoutMs).then((ok) => ({ tier: "ws" as TransportTier, ok })),
-      this.#trySseOnce(timeoutMs).then((ok) => ({ tier: "sse" as TransportTier, ok })),
-      this.#tryPollOnce(timeoutMs, false).then((ok) => ({ tier: "poll" as TransportTier, ok })), 
-      // Sentinel keeps the settled-result type homogeneous ({ tier, ok }) so
+    type Attempt = { tier: TransportTier | null; ok: boolean; rtt: number | null };
+    const results = await Promise.allSettled<Attempt>([
+      this.#tryWsOnce(timeoutMs).then((ok) => ({ tier: "ws" as TransportTier, ok, rtt: null })),
+      this.#trySseOnce(timeoutMs).then((ok) => ({ tier: "sse" as TransportTier, ok, rtt: null })),
+      // The poll attempt's round trip travels WITH its result: a shared slot
+      // would let a stale liveness beat leak its measurement into this race.
+      this.#tryPollOnce(timeoutMs, false).then((rtt) => ({ tier: "poll" as TransportTier, ok: rtt !== null, rtt })),
+      // Sentinel keeps the settled-result type homogeneous ({ tier, ok, rtt }) so
       // `r.value.ok` below is well-typed; its value is never read.
-      sleep(timeoutMs).then(() => ({ tier: null, ok: false })),
+      sleep(timeoutMs).then(() => ({ tier: null, ok: false, rtt: null })),
     ]);
 
-    const answered = (index: number): boolean => {
+    const attempt = (index: number): Attempt | null => {
       const settled = results[index];
-      return settled !== undefined && settled.status === "fulfilled" && settled.value.ok;
+      return settled !== undefined && settled.status === "fulfilled" ? settled.value : null;
     };
-    // The poll attempt's round trip travels WITH its result: a shared park
-    // would let a stale beat leak its measurement into the next poll winner.
-    const pollRtt = this.#lastPollRtt;
     const priority: TransportTier[] = ["ws", "sse", "poll"];
     for (const tier of priority) {
-      if (!answered(priority.indexOf(tier))) continue;
+      const won = attempt(priority.indexOf(tier));
+      if (!won || !won.ok) continue;
       // A push tier IS up unless the winner is poll: this loop reaches poll only
       // after ws AND sse failed, so "the winner is poll" is exactly "no push lane
       // came up". The second half of the degraded verdict is that poll connection —
@@ -891,8 +887,8 @@ export class RpcClient {
       // measurement; a ws/sse winner keeps its own (the first heartbeat supplies
       // one) so a slow losing health probe cannot paint a healthy push connection
       // degraded for the next heartbeat interval.
-      if (tier === "poll" && pollRtt !== null) {
-        this.#noteLatency(pollRtt);
+      if (tier === "poll" && won.rtt !== null) {
+        this.#noteLatency(won.rtt);
       }
       return tier;
     }
@@ -1540,7 +1536,7 @@ export class RpcClient {
   // Tier 3 — HTTP POST probe (uses health endpoint)
   // ═══════════════════════════════════════════════════════════
 
-  async #tryPollOnce(timeoutMs: number, liveness: boolean): Promise<boolean> {
+  async #tryPollOnce(timeoutMs: number, liveness: boolean): Promise<number | null> {
     const startedAt = performance.now();
     try {
       // The liveness beat MUST NOT be answered from the HTTP cache: a
@@ -1566,7 +1562,7 @@ export class RpcClient {
       // permanent red light while every other RPC over the same lane kept
       // succeeding. A 5xx is the lane failing. A status below 200 (0 included) is
       // not a completed HTTP exchange at all, so it stays a failure.
-      if (resp.status < 200 || resp.status >= 500) return false;
+      if (resp.status < 200 || resp.status >= 500) return null;
       // A 2xx from something that is not the backend (maintenance page,
       // intercepting proxy) is not a live poll lane. Validate the body on
       // BOTH phases: a lax connect probe plus a strict beat flaps forever
@@ -1575,21 +1571,20 @@ export class RpcClient {
       if (resp.status < 300) {
         try {
           const body = await resp.json();
-          if (body === null || typeof body !== "object" || Array.isArray(body)) return false;
+          if (body === null || typeof body !== "object" || Array.isArray(body)) return null;
         } catch {
-          return false;
+          return null;
         }
       }
 
-      // The round trip is PARKED, never adopted here: poll has no heartbeat, so
+      // The round trip is RETURNED, never adopted here: poll has no heartbeat, so
       // this GET is the only latency sample a poll connection ever contributes,
       // but which lane (if any) may adopt it is decided by the caller after its
       // own generation check - a losing poll probe must not classify a ws/sse
       // winner, and a beat that outlived its lane must not classify the next one.
-      this.#lastPollRtt = Math.max(0, Math.round(performance.now() - startedAt));
-      return true;
+      return Math.max(0, Math.round(performance.now() - startedAt));
     } catch {
-      return false;
+      return null;
     }
   }
 
@@ -1655,12 +1650,9 @@ export class RpcClient {
     // The GET parks its round trip; it is adopted below only after the
     // generation guard, so a reply that lands after a disconnect() leaves no
     // measurement on a dead client.
-    this.#lastPollRtt = null;
-    const reachable = await this.#tryPollOnce(5000, false);
-    const probedRtt = this.#lastPollRtt;
-    this.#lastPollRtt = null;
+    const probedRtt = await this.#tryPollOnce(5000, false);
     if (gen !== this.#probeGen || this.#disposed) return;
-    if (reachable) {
+    if (probedRtt !== null) {
       const rtt = probedRtt;
       this.#tier = "poll";
       // Measure BEFORE the state event, exactly like the ws branch: a probe is
@@ -2088,10 +2080,8 @@ export class RpcClient {
     this.#pollGuardInFlight = true;
     const gen = this.#pollGuardGen;
     try {
-      this.#lastPollRtt = null;
-      const healthy = await this.#tryPollOnce(POLL_LIVENESS_TIMEOUT_MS, true);
-      const beatRtt = this.#lastPollRtt;
-      this.#lastPollRtt = null;
+      const beatRtt = await this.#tryPollOnce(POLL_LIVENESS_TIMEOUT_MS, true);
+      const healthy = beatRtt !== null;
       if (
         this.#pollGuardGen !== gen ||
         this.#disposed ||
@@ -2105,7 +2095,6 @@ export class RpcClient {
         return;
       }
       const before = qualityFromLatencyMs(this.#latencyMs);
-      if (beatRtt === null) return;
       this.#noteLatency(beatRtt);
       if (qualityFromLatencyMs(this.#latencyMs) !== before) this.#emitLatency();
     } finally {
