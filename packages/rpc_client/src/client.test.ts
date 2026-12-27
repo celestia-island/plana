@@ -384,6 +384,8 @@ async function connectedClient(
 }
 
 describe("Credential placement (wsAuth)", () => {
+  // Pinned below: in header mode the token never appears in an open URL — not
+  // on the first attempt, not on a recovery (evidence: client.wsauth.test.ts:63-118).
   it("default keeps the credential on the WS URL (a browser WebSocket cannot send headers)", async () => {
     const { client, opened } = await connectedClient({ wsWins: true });
     expect(opened.ws).toHaveLength(1);
