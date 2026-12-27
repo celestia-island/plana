@@ -4,6 +4,7 @@ import type {
   Transport,
   TransportResponse,
   WsChannel,
+  WsCloseInfo,
   WsReadyState,
 } from "@celestia-island/tairitsu-transport";
 import { qualityFromLatencyMs, RpcClient, type ConnectionStateEvent } from "./client.js";
@@ -1651,5 +1652,91 @@ describe("verifier round 5 pins", () => {
       expect(e.transportTier).toBe(client.transportTier);
     }
     await client.disconnect();
+  });
+});
+
+/** A ws channel whose close() delivers its close event on a LATER task, the
+ *  way a real WebSocket does. */
+class AsyncCloseWsChannel implements WsChannel {
+  readyState: WsReadyState = "connecting";
+  closeCalls = 0;
+  #closeCb: (() => void) | null = null;
+
+  send(): void {}
+
+  close(): void {
+    this.closeCalls += 1;
+    this.readyState = "closed";
+    setTimeout(() => this.#closeCb?.(), 0);
+  }
+
+  onOpen(): () => void {
+    return () => {};
+  }
+
+  onMessage(): () => void {
+    return () => {};
+  }
+
+  onClose(cb: (info: WsCloseInfo) => void): () => void {
+    this.#closeCb = () => cb({ code: 1005, reason: "", wasClean: false });
+    return () => {
+      this.#closeCb = null;
+    };
+  }
+
+  onError(): () => void {
+    return () => {};
+  }
+}
+
+describe("verifier round 6 pins", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("a stale socket's close event does not disarm the next probe's abort handle", async () => {
+    // Tap inside the probing window: probe A is aborted (its close event is a
+    // queued task), probe B arms its own handle, THEN A's close event lands.
+    // That event used to null the shared handle, so a later host disconnect()
+    // left B's timer and half-open socket alive.
+    const channels: AsyncCloseWsChannel[] = [];
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => null,
+      transport: makeTransport({
+        request: async () => {
+          throw new Error("test: http not expected");
+        },
+        ws: () => {
+          const channel = new AsyncCloseWsChannel();
+          channels.push(channel);
+          return channel;
+        },
+      }),
+      probeOnly: true,
+    });
+    client.connect();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(channels).toHaveLength(1);
+
+    client.forceReconnect();
+    await vi.advanceTimersByTimeAsync(100); // A's close event lands after B armed
+    expect(channels).toHaveLength(2);
+    expect(channels[0]!.closeCalls).toBe(1);
+    expect(channels[1]!.closeCalls).toBe(0);
+
+    await client.disconnect();
+    expect(channels[1]!.closeCalls).toBe(1);
+    expect(channels[1]!.readyState).toBe("closed");
+    await vi.advanceTimersByTimeAsync(10); // B's own close event task
+    expect(vi.getTimerCount()).toBe(0);
+    expect(client.state).toBe("disconnected");
   });
 });

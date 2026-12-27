@@ -1505,8 +1505,8 @@ export class RpcClient {
 
   async #tryPollOnce(
     timeoutMs: number,
-    liveness = false,
-    recordLatency = true,
+    liveness: boolean,
+    recordLatency: boolean,
   ): Promise<boolean> {
     const startedAt = performance.now();
     try {
@@ -1664,11 +1664,18 @@ export class RpcClient {
       }
       let settled = false;
       let sentAt: number | null = null;
+      // This handshake's own abort handle. It is cleared by IDENTITY only: a
+      // stale socket's close event (queued when a newer probe's teardown closed
+      // the previous one) must not disarm the newer probe's handle.
+      const abortHandle = (): void => finish(null);
+      const releaseAbort = (): void => {
+        if (this.#probeAbort === abortHandle) this.#probeAbort = null;
+      };
       const finish = (latencyMs: number | null): void => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        this.#probeAbort = null;
+        releaseAbort();
         try { ws?.close(); } catch { /* ignore */ }
         resolve(latencyMs);
       };
@@ -1676,7 +1683,7 @@ export class RpcClient {
       // The host's teardown can land mid-handshake; without this handle the
       // probe kept its own 5 s timer and the half-open socket alive until
       // they expired on their own.
-      this.#probeAbort = () => finish(null);
+      this.#probeAbort = abortHandle;
 
       const offOpen = ws.onOpen?.(() => {
         try {
@@ -1707,7 +1714,7 @@ export class RpcClient {
       void offError;
       const offClose = ws.onClose(() => {
         clearTimeout(timer);
-        this.#probeAbort = null;
+        releaseAbort();
         if (!settled) {
               settled = true;
               resolve(null);
