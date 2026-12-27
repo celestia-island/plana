@@ -118,7 +118,14 @@ jobs:
       # at 46m49s into the semver step, both — a deterministic ~47-minute
       # infra cut, not memory — that `timeout-minutes` cannot defend against;
       # a run under that line is the expectation, 150 minutes the ceiling.
-      runs-on-json: '["ubuntu-latest"]'
+      # A GitHub larger runner (32 GB, 8 vCPU). Four hosted `ubuntu-latest`
+      # runs on this wave were cut at 46m49s–47m01s each — a deterministic
+      # ~47-minute line the job cannot outlive — and a cold run on the
+      # standard runner needs longer than that, so its rust-cache never gets
+      # saved. The 2m26s death before that was at `Parsed -> Checking`, not
+      # memory (the compare peaks at ~1.5 GB). Larger runners are not on that
+      # line; per the user, GitHub CI only (2026-12-27).
+      runs-on-json: '["ubuntu-latest-8-cores"]'
       # 150 minutes. The callee's default 60 cancelled this gate on the 0.16.0
       # wave (run 51939514060, annotation "exceeded the maximum execution time
       # of 1h0m0s") while it was still compiling the baseline — plana's graph
