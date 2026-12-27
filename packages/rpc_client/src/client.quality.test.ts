@@ -1870,12 +1870,19 @@ describe("verifier round 8 pins", () => {
     const authLost: string[] = [];
     let posts = 0;
     const transport = makeTransport({
-      request: async (req) => {
+      request: async () => {
         posts += 1;
-        return { ok: false, status: 401, statusText: "Unauthorized", headers: new Headers(), text: async () => "", json: async () => ({}) };
+        return {
+          ok: false,
+          status: 401,
+          statusText: "Unauthorized",
+          headers: new Headers(),
+          text: async () => "",
+          json: async <T = unknown>() => ({} as T),
+        } satisfies TransportResponse;
       },
     });
-    let release: ((token: string | null) => void) | null = null;
+    let release: (token: string | null) => void = () => {};
     const client = new RpcClient({
       baseUrl: "https://backend.example.com",
       getToken: () => "t",
@@ -1889,7 +1896,7 @@ describe("verifier round 8 pins", () => {
     await vi.advanceTimersByTimeAsync(50);
     expect(posts).toBe(1);
     await client.disconnect();
-    release?.("fresh");
+    release("fresh");
     const outcome = await pending;
     expect(posts).toBe(1);
     expect(authLost).toHaveLength(0);
