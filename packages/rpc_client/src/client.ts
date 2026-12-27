@@ -1620,8 +1620,9 @@ export class RpcClient {
     this.#pushTierLost = false;
     this.#latencyMs = null;
     // A probe announces that it is probing: up to 5 s of ws handshake plus 5 s
-    // of HTTP fallback can pass before the verdict, and a tap on a red light
-    // used to give no feedback for that whole window.
+    // of HTTP fallback can pass before the verdict. Every probe start (the
+    // connect, a tap on a red light, a resume edge) re-announces it, so the
+    // pill never sits on a verdict the probe is already superseding.
     this.#setState("connecting");
     // Preferred: one long-connection attempt over the real transport path.
     // The server replies with a success ack and actively closes the socket,
