@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
-import type { SseChannel, Transport, TransportResponse, WsChannel, WsReadyState } from "@celestia-island/tairitsu-transport";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SseChannel, SseOptions, Transport, TransportResponse, WsChannel, WsOptions, WsReadyState } from "@celestia-island/tairitsu-transport";
 import { RpcClient, RpcError } from "./client.js";
 
 /**
@@ -326,5 +326,140 @@ describe("SSE URL construction (credential + scope on the URL)", () => {
     expect(params.get("token")).toBeNull();
     expect(params.get("session")).toBeTruthy();
     await client.disconnect();
+  });
+});
+
+// ── Credential placement (wsAuth): URL query by default, header on request ──
+
+/** What the transport was asked to open, per tier — the assertion surface. */
+interface Opened {
+  ws: { url: string; opts: WsOptions | undefined }[];
+  sse: { url: string; opts: SseOptions | undefined }[];
+}
+
+function recordingTransport(opened: Opened, wsWins: boolean): Transport {
+  return {
+    request: async () => {
+      throw new Error("test: http not expected on this lane");
+    },
+    openWs: (url, opts) => {
+      opened.ws.push({ url, opts });
+      if (!wsWins) throw new Error("test: ws not expected on this lane");
+      return new FakeOpenWsChannel();
+    },
+    openSse: (url, opts) => {
+      opened.sse.push({ url, opts });
+      return new RecordingOpenSseChannel(url);
+    },
+  };
+}
+
+/**
+ * Connect through a recording transport and resolve once any tier is
+ * adopted. The negotiate budget is short so a fake channel that stays
+ * silent on the handshake cannot hold the case for the default 5 s.
+ */
+async function connectedClient(
+  opts: { wsAuth?: "query" | "header"; wsWins: boolean; token?: string | null },
+): Promise<{ client: RpcClient; opened: Opened }> {
+  const opened: Opened = { ws: [], sse: [] };
+  const client = new RpcClient({
+    baseUrl: "https://backend.example.com",
+    rpcPath: "/api/rpc?workspace=ws-123",
+    getToken: () => (opts.token === undefined ? "tok en&1" : opts.token),
+    wsAuth: opts.wsAuth,
+    negotiateTimeoutMs: 50,
+    transport: recordingTransport(opened, opts.wsWins),
+  });
+  client.connect();
+  await new Promise((resolve) => {
+    const off = client.on("state", (e) => {
+      if (e.state === "connected") {
+        off();
+        resolve(null);
+      }
+    });
+  });
+  return { client, opened };
+}
+
+describe("Credential placement (wsAuth)", () => {
+  // Pinned below: in header mode the token never appears in an open URL — not
+  // on the first attempt, not on a recovery. Mutation anchors: MUT:M7a (the
+  // WS header only on the first attempt) and MUT:M7b (the SSE header only on
+  // the first round), both killed by client.wsauth.test.ts.
+  it("default keeps the credential on the WS URL (a browser WebSocket cannot send headers)", async () => {
+    const { client, opened } = await connectedClient({ wsWins: true });
+    expect(opened.ws).toHaveLength(1);
+    const [call] = opened.ws;
+    expect(call.url).toBe("wss://backend.example.com/api/rpc?workspace=ws-123&token=tok%20en%261");
+    expect(call.opts).toBeUndefined();
+    await client.disconnect();
+  });
+
+  it("'header' sends the Bearer on the upgrade and leaves the URL untouched", async () => {
+    const { client, opened } = await connectedClient({ wsAuth: "header", wsWins: true });
+    const [call] = opened.ws;
+    expect(call.url).toBe("wss://backend.example.com/api/rpc?workspace=ws-123");
+    expect(call.opts).toEqual({ headers: { Authorization: "Bearer tok en&1" }, auth: "none" });
+    await client.disconnect();
+  });
+
+  it("'header' does the same on the SSE tier", async () => {
+    const { client, opened } = await connectedClient({ wsAuth: "header", wsWins: false });
+    expect(opened.sse).toHaveLength(1);
+    const [call] = opened.sse;
+    expect(call.url.startsWith("https://backend.example.com/api/rpc/events?")).toBe(true);
+    const params = new URLSearchParams(call.url.split("?")[1] ?? "");
+    expect(params.get("token")).toBeNull();
+    expect(params.get("workspace")).toBe("ws-123");
+    expect(params.get("session")).toBeTruthy();
+    expect(call.opts).toEqual({ headers: { Authorization: "Bearer tok en&1" }, auth: "none" });
+    await client.disconnect();
+  });
+
+  it("'header' without a token sends no Authorization and no ?token=", async () => {
+    const { client, opened } = await connectedClient({ wsAuth: "header", wsWins: true, token: null });
+    expect(opened.ws).toHaveLength(0);
+    const [call] = opened.sse;
+    const params = new URLSearchParams(call.url.split("?")[1] ?? "");
+    expect(params.get("token")).toBeNull();
+    expect(call.opts).toBeUndefined();
+    await client.disconnect();
+  });
+
+  it("'header' on the default browser transport warns that nothing can carry the credential", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      new RpcClient({
+        baseUrl: "https://backend.example.com",
+        getToken: () => "tok en&1",
+        wsAuth: "header",
+      }).disconnect();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]?.[0])).toMatch(/header-capable transport/);
+      // A given transport is the caller's statement that it can carry the
+      // header: the same options with one stay silent.
+      new RpcClient({
+        baseUrl: "https://backend.example.com",
+        getToken: () => "tok en&1",
+        wsAuth: "header",
+        transport: recordingTransport({ ws: [], sse: [] }, true),
+      }).disconnect();
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("an explicit 'query' on the default browser transport stays silent", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      new RpcClient({ baseUrl: "https://backend.example.com", getToken: () => "tok en&1", wsAuth: "query" }).disconnect();
+      new RpcClient({ baseUrl: "https://backend.example.com", getToken: () => "tok en&1" }).disconnect();
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
