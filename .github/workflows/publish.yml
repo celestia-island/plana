@@ -101,13 +101,14 @@ jobs:
   # L970 fix. Origin of the whole gate: #484 removed 15 public enum
   # variants with zero bump and nothing caught it (2026-10-26 arch
   # review T1).
-  # Split into one leg per crate that still has to ship (2026-12-27). A
-  # hosted job on this org is cut at ~47 minutes — three dispatches died at
-  # 46m49s, 46m49s and 46m48s into the gate step (47m00s–47m01s from job
-  # start), which is the deterministic infra cut `timeout-minutes` cannot
-  # defend against, not
-  # memory — and one cold leg over this ~1000-crate graph does not fit
-  # inside it. The plan job applies the same "still has to ship" rule the
+  # Split into one leg per crate that still has to ship (2026-12-27). Three
+  # dispatches died at 46m49s, 46m49s and 46m48s into the gate step
+  # (47m00s–47m01s from job start). That was memory, not an infra cut: a
+  # cold compile that had just reached its fourth crate's rustdoc JSON from
+  # rustdoc 1.101.0, which cargo-semver-checks 0.51.0 cannot index without
+  # blowing up — see the `toolchain` input below. Splitting makes each leg
+  # smaller; the pin hands the gate the rustdoc JSON it can index. Both are
+  # needed. The plan job applies the same "still has to ship" rule the
   # publish job uses (manifest version != crates.io max_version), so the
   # legs cover exactly the crates the gate would have diffed anyway; every
   # other publishable member is skipped by the callee either way (already
@@ -207,7 +208,7 @@ jobs:
       max-parallel: 1
       matrix:
         crate: ${{ fromJSON(needs.plan-crates.outputs.crates) }}
-    uses: celestia-island/celestia-devtools/.github/workflows/semver-checks.yml@9dad3bcf541f1b0c99a7887f48ed75048f25457a
+    uses: celestia-island/celestia-devtools/.github/workflows/semver-checks.yml@bb0afd028a8afacdfe43e9db8175c30c79923c5a
     with:
       # The callee diffs only the named crate; the plan job already ranked
       # every other member as shipped / unreleased / proc-macro-only.
