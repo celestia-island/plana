@@ -118,7 +118,12 @@ jobs:
       # at 46m49s into the semver step, both — a deterministic ~47-minute
       # infra cut, not memory — that `timeout-minutes` cannot defend against;
       # a run under that line is the expectation, 150 minutes the ceiling.
-      runs-on-json: '["ubuntu-latest"]'
+      # `ubuntu-24.04`, not `ubuntu-latest`: the floating label moved to the
+      # 26.04 image (20261214.36.1) and the first run on it died between
+      # `Parsed` and `Checked` with a shutdown signal after 2m26s — not
+      # memory (both rustdoc builds had finished), not the ~47-minute cut.
+      # The 12-23 green run was on 24.04. Pin the image the precedent ran on.
+      runs-on-json: '["ubuntu-24.04"]'
       # 150 minutes. The callee's default 60 cancelled this gate on the 0.16.0
       # wave (run 51939514060, annotation "exceeded the maximum execution time
       # of 1h0m0s") while it was still compiling the baseline — plana's graph
