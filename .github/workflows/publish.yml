@@ -101,11 +101,117 @@ jobs:
   # L970 fix. Origin of the whole gate: #484 removed 15 public enum
   # variants with zero bump and nothing caught it (2026-10-26 arch
   # review T1).
-  semver-checks:
-    name: Semver API diff (published crates)
+  # Split into one leg per crate that still has to ship (2026-12-27). A
+  # hosted job on this org is cut at ~47 minutes — three dispatches died at
+  # 46m49s, 46m49s and 46m48s into the gate step (47m00s–47m01s from job
+  # start), which is the deterministic infra cut `timeout-minutes` cannot
+  # defend against, not
+  # memory — and one cold leg over this ~1000-crate graph does not fit
+  # inside it. The plan job applies the same "still has to ship" rule the
+  # publish job uses (manifest version != crates.io max_version), so the
+  # legs cover exactly the crates the gate would have diffed anyway; every
+  # other publishable member is skipped by the callee either way (already
+  # shipped / never released / proc-macro-only). A wave with nothing left
+  # to ship yields an empty list and skips the legs.
+  plan-crates:
+    name: Plan the semver legs
     needs: verify-version
-    uses: celestia-island/celestia-devtools/.github/workflows/semver-checks.yml@649f10dc21bf9054f2213f6b13160174c1430e2f
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      crates: ${{ steps.plan.outputs.crates }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: List the crates whose manifest version is ahead of crates.io
+        id: plan
+        run: |
+          set -euo pipefail
+
+          # The member list comes from cargo metadata (which resolves
+          # `version.workspace = true` and `publish = false` for us); the
+          # baseline comes from crates.io with the callee's fail-closed rule:
+          # 404 = never released (the callee prints a notice and skips it),
+          # anything else after retries = die, never guess.
+          python3 - <<'PY'
+          import json, os, subprocess, sys, time, urllib.error, urllib.request
+
+          LIBRARY_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib"}
+
+          meta = json.loads(subprocess.check_output(
+              ["cargo", "metadata", "--no-deps", "--format-version", "1"]))
+          members = []
+          for pkg in meta["packages"]:
+              if pkg.get("publish") == []:
+                  continue                      # publish = false: off the line
+              if not any(LIBRARY_KINDS & set(t.get("kind") or []) for t in pkg["targets"]):
+                  continue                      # no library target: nothing to diff
+              members.append((pkg["name"], pkg["version"]))
+
+          # crates.io answers its REST API at one request per second and
+          # refuses a burst; the members are probed back to back, so every
+          # call waits its turn first (the retry below is for the network,
+          # not for a self-inflicted 429).
+          last_request = [0.0]
+
+          def max_version(name):
+              req = urllib.request.Request(
+                  "https://crates.io/api/v1/crates/" + name,
+                  headers={"User-Agent": "celestia-semver-gate/1.0",
+                           "Accept": "application/json"})
+              problem = "no attempt"
+              for _ in range(3):
+                  time.sleep(max(0.0, 1.1 - (time.monotonic() - last_request[0])))
+                  last_request[0] = time.monotonic()
+                  try:
+                      with urllib.request.urlopen(req, timeout=20) as resp:
+                          return json.load(resp)["crate"]["max_version"]
+                  except urllib.error.HTTPError as exc:
+                      if exc.code == 404:
+                          return None
+                      problem = "HTTP %d" % exc.code
+                  except Exception as exc:      # noqa: BLE001 - reported below
+                      problem = repr(exc)
+                  time.sleep(5)
+              sys.exit("::error::crates.io query for %s failed after 3 attempts (%s) "
+                       "- refusing to guess, a published crate misread as never "
+                       "released would skip its API diff" % (name, problem))
+
+          legs = []
+          for name, version in members:
+              base = max_version(name)
+              if base is None:
+                  print("never released: %s@%s has no baseline to diff" % (name, version))
+              elif base == version:
+                  print("already shipped: %s@%s (the publish job skips it too)" % (name, version))
+              else:
+                  print("leg: %s: %s (crates.io) -> %s (manifest)" % (name, base, version))
+                  legs.append(name)
+          print("legs=%d of %d publishable members" % (len(legs), len(members)))
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write("crates=" + json.dumps(legs) + "\n")
+          PY
+
+  semver-checks:
+    name: Semver API diff (${{ matrix.crate }})
+    needs: [verify-version, plan-crates]
+    # GitHub skips a job whose matrix is empty, so the plan decides whether
+    # this runs — and only a plan that succeeded may say "nothing left". A
+    # dead plan has no output at all and must not be read as an empty list.
+    if: needs.plan-crates.result == 'success' && needs.plan-crates.outputs.crates != '[]'
+    strategy:
+      fail-fast: false
+      # One leg at a time on purpose: each leg saves the rust-cache it built,
+      # and the next leg restores it, so only the first leg pays the cold
+      # build. Parallel legs would each pay it again on a cold cache.
+      max-parallel: 1
+      matrix:
+        crate: ${{ fromJSON(needs.plan-crates.outputs.crates) }}
+    uses: celestia-island/celestia-devtools/.github/workflows/semver-checks.yml@b892432209c4eed8ecc5beeb32e4fa53b30dda6c
     with:
+      # The callee diffs only the named crate; the plan job already ranked
+      # every other member as shipped / unreleased / proc-macro-only.
+      only-crates: ${{ matrix.crate }}
       # GitHub-hosted. The self-hosted lane ran this gate out of memory: the
       # CI VMs have 9.9 GB and `cargo-semver-checks` peaked at 9.2–9.4 GB RSS on
       # the 0.16.0 wave (kernel `Out of memory: Killed process … cargo-semver-ch`,
@@ -137,7 +243,20 @@ jobs:
     name: Publish the crates
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    needs: [verify-version, semver-checks]
+    needs: [verify-version, plan-crates, semver-checks]
+    # A wave with nothing left to ship skips every leg above, and a skipped
+    # dependency would otherwise skip this job too — a re-dispatch after a
+    # finished wave must still reach the (idempotent) publish loop. The
+    # plan's own result is required as well: a dead plan skips the legs the
+    # same way an empty wave does, and `!cancelled()` below removes the
+    # implicit success() that would otherwise stop this job for it — without
+    # that line a failed plan reads as "nothing to gate" and publishes every
+    # crate with no API diff at all.
+    if: >-
+      !cancelled()
+      && needs.verify-version.result == 'success'
+      && needs.plan-crates.result == 'success'
+      && (needs.semver-checks.result == 'success' || needs.semver-checks.result == 'skipped')
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
