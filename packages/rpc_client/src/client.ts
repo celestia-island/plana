@@ -324,6 +324,10 @@ export class RpcClient {
    *  probe-only `offline` edge, or a newer probe bumps it so a late reply can
    *  neither resurrect `connected` nor overwrite a fresher verdict. */
   #probeGen = 0;
+  /** Generation of the latest ladder / probe attempt cycle. A superseded
+   *  round (a newer ladder, a probe, or a disconnect) must not adopt a lane,
+   *  arm a guard or write a verdict when it finally settles. */
+  #connectGen = 0;
   /** Cancels the in-flight anonymous WS handshake (timer + half-open socket);
    *  the teardown calls it so a host disconnect leaves nothing behind. */
   #probeAbort: (() => void) | null = null;
@@ -473,6 +477,7 @@ export class RpcClient {
   connect(): void {
     this.#disposed = false;
     this.#hostDisposed = false;
+    this.#connectGen += 1;
     this.#retryCount = 0;
     this.#cancelRecovery();
     this.#fromRecovery = false;
@@ -491,6 +496,7 @@ export class RpcClient {
   async disconnect(): Promise<void> {
     this.#disposed = true;
     this.#hostDisposed = true;
+    this.#connectGen += 1;
     // Cancel an in-flight one-shot probe: its late reply must not revive a
     // client the host explicitly disconnected.
     this.#probeGen += 1;
@@ -518,6 +524,7 @@ export class RpcClient {
       // health probe succeeds; without this revive the status-bar tap
       // on a red light was a permanent no-op (nothing ever re-probed).
       this.#disposed = false;
+      this.#connectGen += 1;
       this.#probeHealthOnce();
       return;
     }
@@ -574,6 +581,9 @@ export class RpcClient {
    *  owns the reconnect itself. */
   readonly #onOffline = (): void => {
     if (!this.#revivable || this.#local) return;
+    // The link verdict changed under every in-flight attempt: bump the cycle
+    // so a round that settles later cannot adopt a lane measured before it.
+    this.#connectGen += 1;
     // A parked one-shot probe is not a session: the browser's offline verdict is
     // authoritative, and leaving the parked `connected` verdict would keep the
     // pill green while nothing can be reached.
@@ -738,9 +748,11 @@ export class RpcClient {
   // ═══════════════════════════════════════════════════════════
 
   async #progressiveConnect(): Promise<void> {
+    const ladderGen = ++this.#connectGen;
+    const current = (): boolean => !this.#disposed && this.#connectGen === ladderGen;
     this.#tier = "poll";
     for (let round = 0; round < MAX_RETRIES; round++) {
-      if (this.#disposed) return;
+      if (!current()) return;
       const timeoutMs = ATTEMPT_TIMEOUTS[round];
       const roundNum = round + 1;
       this.#retryCount = roundNum;
@@ -782,7 +794,14 @@ export class RpcClient {
       // now would resurrect `connected` on a client the host tore down - and
       // because the poll tier can win long after a fast disconnect(), it stayed
       // "connected" for good.
-      if (this.#disposed) return;
+      if (!current()) {
+        // A superseded round (newer ladder, probe or disconnect) must not adopt
+        // a lane, a measurement or an upgrade guard: the client already belongs
+        // to something newer, and carrying this round's verdict would overwrite
+        // it - and arm a #pollUpgradeTimer the newer round will orphan.
+        this.#lastPollRtt = null;
+        return;
+      }
 
       if (tier) {
         this.#tier = tier;
@@ -849,6 +868,9 @@ export class RpcClient {
       const settled = results[index];
       return settled !== undefined && settled.status === "fulfilled" && settled.value.ok;
     };
+    // The poll attempt's round trip travels WITH its result: a shared park
+    // would let a stale beat leak its measurement into the next poll winner.
+    const pollRtt = this.#lastPollRtt;
     const priority: TransportTier[] = ["ws", "sse", "poll"];
     for (const tier of priority) {
       if (!answered(priority.indexOf(tier))) continue;
@@ -869,8 +891,8 @@ export class RpcClient {
       // measurement; a ws/sse winner keeps its own (the first heartbeat supplies
       // one) so a slow losing health probe cannot paint a healthy push connection
       // degraded for the next heartbeat interval.
-      if (tier === "poll" && this.#lastPollRtt !== null) {
-        this.#noteLatency(this.#lastPollRtt);
+      if (tier === "poll" && pollRtt !== null) {
+        this.#noteLatency(pollRtt);
       }
       return tier;
     }
@@ -1358,7 +1380,13 @@ export class RpcClient {
     // recovery ladder is armed (the SSE sibling is guarded for the same
     // reason).
     try { ws.close(); } catch { /* already closing */ }
-    if (this.#ws === ws) this.#ws = null;
+    if (this.#ws !== ws) {
+      // A SUPERSEDED attempt (its dial was orphaned by a newer ladder) must not
+      // clear the live socket's dialect, heartbeat or in-flight calls: only the
+      // current channel may take the shared state with it.
+      return;
+    }
+    this.#ws = null;
     // The dialect belonged to this connection: a replacement dials undecided, and
     // "legacy" is the only safe assumption in between.
     this.#negotiated = null;
@@ -1491,6 +1519,9 @@ export class RpcClient {
       void offError;
 
       const offEvent = es.onEvent((event: { event?: string; data: string; id?: string }) => {
+        // A torn-down / superseded channel's queued event must not fan out:
+        // the browser transport does not unbind on close().
+        if (this.#disposed || this.#eventSource !== es) return;
         try {
           const data = JSON.parse(event.data);
           if (data.method && data.params !== undefined) {
@@ -1624,10 +1655,13 @@ export class RpcClient {
     // The GET parks its round trip; it is adopted below only after the
     // generation guard, so a reply that lands after a disconnect() leaves no
     // measurement on a dead client.
+    this.#lastPollRtt = null;
     const reachable = await this.#tryPollOnce(5000, false);
+    const probedRtt = this.#lastPollRtt;
+    this.#lastPollRtt = null;
     if (gen !== this.#probeGen || this.#disposed) return;
     if (reachable) {
-      const rtt = this.#lastPollRtt;
+      const rtt = probedRtt;
       this.#tier = "poll";
       // Measure BEFORE the state event, exactly like the ws branch: a probe is
       // one-shot, so this event is the only chance a state-listening host gets
@@ -1765,7 +1799,14 @@ export class RpcClient {
 
       if (resp.status === 401) {
         if (this.#refreshToken && !retried) {
+          const gen = this.#connectGen;
           const fresh = await this.#refreshToken();
+          // A disconnect() or a newer attempt cycle superseded this call while
+          // the token refresh was in flight: do not retry, do not fan out
+          // authLost on a session that no longer exists.
+          if (this.#disposed || this.#connectGen !== gen) {
+            throw new RpcError("transport", method, "connection superseded while refreshing the token");
+          }
           if (fresh) {
             return this.#sendOverHttp(method, params, timeoutMs, true);
           }
@@ -2047,7 +2088,10 @@ export class RpcClient {
     this.#pollGuardInFlight = true;
     const gen = this.#pollGuardGen;
     try {
+      this.#lastPollRtt = null;
       const healthy = await this.#tryPollOnce(POLL_LIVENESS_TIMEOUT_MS, true);
+      const beatRtt = this.#lastPollRtt;
+      this.#lastPollRtt = null;
       if (
         this.#pollGuardGen !== gen ||
         this.#disposed ||
@@ -2061,8 +2105,8 @@ export class RpcClient {
         return;
       }
       const before = qualityFromLatencyMs(this.#latencyMs);
-      if (this.#lastPollRtt === null) return;
-      this.#noteLatency(this.#lastPollRtt);
+      if (beatRtt === null) return;
+      this.#noteLatency(beatRtt);
       if (qualityFromLatencyMs(this.#latencyMs) !== before) this.#emitLatency();
     } finally {
       if (this.#pollGuardGen === gen) this.#pollGuardInFlight = false;

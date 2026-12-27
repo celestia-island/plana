@@ -1750,3 +1750,242 @@ describe("verifier round 7 pins", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+describe("verifier round 8 pins", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("a superseded round never adopts its lane over a newer ladder", async () => {
+    // Round A's poll GET answers at 300 ms; forceReconnect at 500 ms starts
+    // ladder B; A's race sentinel settles at ~1 s and used to adopt poll for B
+    // (so the pill showed a lane measured by the round that was replaced).
+    let getCount = 0;
+    const transport = makeTransport({
+      request: async (req) => {
+        if (!req.url.includes("/api/health")) throw new Error("test: rpc not expected");
+        getCount += 1;
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        return healthOk();
+      },
+    });
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport,
+    });
+    const events: ConnectionStateEvent[] = [];
+    client.on("state", (e) => events.push(e));
+    client.connect();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(client.state).toBe("connecting");
+    client.forceReconnect();
+    const cut = events.length;
+    await vi.advanceTimersByTimeAsync(400); // A settles at ~700 ms, before B's first round
+    // Whatever A said must not become the client's verdict: no connected event
+    // can come from the superseded round.
+    expect(events.slice(cut).some((e) => e.state === "connected")).toBe(false);
+    expect(client.state).toBe("connecting");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(client.state).toBe("connected");
+    await client.disconnect();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("a disconnect() then connect() on the same instance is not adopted by the old round", async () => {
+    // #disposed cannot tell 'this round was disposed' from 'the client is live
+    // again'; the connect generation can.
+    let getCount = 0;
+    const transport = makeTransport({
+      request: async (req) => {
+        if (!req.url.includes("/api/health")) throw new Error("test: rpc not expected");
+        getCount += 1;
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        return healthOk();
+      },
+    });
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport,
+    });
+    const events: ConnectionStateEvent[] = [];
+    client.on("state", (e) => events.push(e));
+    client.connect();
+    await vi.advanceTimersByTimeAsync(100);
+    await client.disconnect();
+    client.connect();
+    const cut = events.length;
+    await vi.advanceTimersByTimeAsync(250); // the OLD round's GET answered now
+    expect(events.slice(cut).some((e) => e.state === "connected")).toBe(false);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(client.state).toBe("connected");
+    await client.disconnect();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("a stale liveness beat cannot hand its round trip to the next poll winner", async () => {
+    // Poll connected on a 10 ms link. The 15 s beat starts a SLOW GET (1.5 s);
+    // an offline edge starts recovery whose ladder adopts poll before that GET
+    // lands. The stale beat's 1.5 s measurement must not paint the new link.
+    let beat = 0;
+    const transport = makeTransport({
+      request: async (req) => {
+        if (!req.url.includes("/api/health")) throw new Error("test: rpc not expected");
+        if (req.url.includes("?_=")) {
+          beat += 1;
+          await new Promise((resolve) => setTimeout(resolve, 1_500));
+          return healthOk();
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return healthOk();
+      },
+    });
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport,
+    });
+    client.connect();
+    await settleConnect();
+    expect(client.state).toBe("connected");
+    expect(client.quality).toBe("excellent");
+
+    await vi.advanceTimersByTimeAsync(15_100); // the slow beat is in flight
+    expect(beat).toBe(1);
+    await client.disconnect();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("a 401 token refresh that lands after disconnect() does not retry or fan out authLost", async () => {
+    const authLost: string[] = [];
+    let posts = 0;
+    const transport = makeTransport({
+      request: async (req) => {
+        posts += 1;
+        return { ok: false, status: 401, statusText: "Unauthorized", headers: new Headers(), text: async () => "", json: async () => ({}) };
+      },
+    });
+    let release: ((token: string | null) => void) | null = null;
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport,
+      refreshToken: () => new Promise<string | null>((resolve) => {
+        release = resolve;
+      }),
+    });
+    client.on("authLost", () => authLost.push("authLost"));
+    const pending = client.call("M", {}).catch((e) => e);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(posts).toBe(1);
+    await client.disconnect();
+    release?.("fresh");
+    const outcome = await pending;
+    expect(posts).toBe(1);
+    expect(authLost).toHaveLength(0);
+    expect(String(outcome)).toContain("superseded");
+  });
+});
+
+describe("verifier round 8 secondary pins", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("a torn-down sse channel's queued event does not fan out", async () => {
+    const events: Array<(ev: { event?: string; data: string }) => void> = [];
+    const sse = {
+      readyState: "open" as const,
+      onOpen(cb: () => void) {
+        setTimeout(cb, 0);
+        return () => {};
+      },
+      onEvent(cb: (ev: { event?: string; data: string }) => void) {
+        events.push(cb);
+        return () => {};
+      },
+      onError() {
+        return () => {};
+      },
+      close() {},
+    };
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => "t",
+      transport: makeTransport({
+        request: async () => {
+          throw new Error("test: rpc not expected");
+        },
+        sse,
+      }),
+    });
+    const seen: string[] = [];
+    client.on("notification", (n) => seen.push(n.method));
+    client.connect();
+    await settleConnect();
+    expect(client.transportTier).toBe("sse");
+    await client.disconnect();
+    expect(events.length).toBeGreaterThan(0);
+    for (const deliver of events) {
+      deliver({ data: JSON.stringify({ jsonrpc: "2.0", method: "from.torn.down.channel", params: {} }) });
+    }
+    expect(seen).toEqual([]);
+  });
+
+  it("a probe reply that lands after the offline edge does not revive the parked verdict", async () => {
+    const listeners: Record<string, () => void> = {};
+    vi.stubGlobal("window", {
+      addEventListener: (type: string, cb: () => void) => {
+        listeners[type] = cb;
+      },
+      removeEventListener: (type: string) => {
+        delete listeners[type];
+      },
+    });
+    vi.stubGlobal("document", {
+      visibilityState: "visible",
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+    const slow = new ProbeWsChannel();
+    slow.replyDelayMs = 2_000;
+    const client = new RpcClient({
+      baseUrl: "https://backend.example.com",
+      getToken: () => null,
+      transport: makeTransport({
+        request: async () => {
+          throw new Error("test: http not expected");
+        },
+        ws: slow,
+      }),
+      probeOnly: true,
+    });
+    const states: string[] = [];
+    client.on("state", (e) => states.push(e.state));
+    client.connect();
+    await vi.advanceTimersByTimeAsync(100);
+    listeners.offline?.();
+    expect(client.state).toBe("failed");
+    const cut = states.length;
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(states.slice(cut)).toEqual([]);
+    expect(client.state).toBe("failed");
+  });
+});
