@@ -148,10 +148,11 @@ export interface RpcClientOpts {
    */
   transport?: Transport;
   /**
-   * Probe-only mode: without a token the client performs a single anonymous
-   * `/api/health` handshake, reports `connected` once it succeeds, then
-   * immediately tears the channel down while KEEPING the `connected` verdict
-   * (the light reads reachability, not session life). Used by status bars to
+   * Probe-only mode: without a token the client performs one anonymous
+   * handshake - a WS probe first, the `/api/health` GET as the fallback -
+   * reports `connected` once it succeeds, then immediately tears the channel
+   * down while KEEPING the `connected` verdict (the light reads reachability,
+   * not session life). Used by status bars to
    * show backend health for anonymous visitors without holding a long-lived
    * connection (abuse prevention).
    */
@@ -309,16 +310,25 @@ export class RpcClient {
   #latencyMs: number | null = null;
   /** `true` when the winning connect race reached poll after a push tier (ws /
    *  sse) was tried and failed: the fallback lane works, the push lane does not.
-   *  Recomputed by every winning race and cleared by a probe (a probe only asks
-   *  whether the backend answers, not which lane a session would have used). */
+   *  Recomputed by every winning race, cleared by a poll->push upgrade (a fresh
+   *  push lane is not deaf) and by a probe (a probe only asks whether the
+   *  backend answers, not which lane a session would have used). */
   #pushTierLost = false;
   /** Round trip of the most recent poll GET, kept OUT of the shared latency
-   *  until the poll tier actually wins its race: a losing health GET must never
-   *  classify a healthy ws/sse connection's quality. */
+   *  until something legitimately adopts it: a poll winner after its race, the
+   *  liveness beat after its generation check, or the probe's HTTP fallback
+   *  after its own guard. A losing health GET must never classify a healthy
+   *  ws/sse connection's quality. */
   #lastPollRtt: number | null = null;
   /** Generation of the one-shot anonymous probe. An explicit disconnect() (or a
    *  newer probe) bumps it so a late reply cannot resurrect `connected`. */
   #probeGen = 0;
+  /** Cancels the in-flight anonymous WS handshake (timer + half-open socket);
+   *  the teardown calls it so a host disconnect leaves nothing behind. */
+  #probeAbort: (() => void) | null = null;
+  /** The trailing re-probe a debounced resume edge schedules, so an online edge
+   *  that lands inside the debounce window is delayed rather than dropped. */
+  #probeResumeTimer: ReturnType<typeof setTimeout> | null = null;
   /** Resolved heartbeat protocol (defaults preserve the chest shape). */
   readonly #hbProtocol: Required<Pick<HeartbeatProtocol, "mode" | "method" | "ackMethod">> & { serverPings: Map<string, string> };
   /** Pending request-mode heartbeat ids → completion callbacks. */
@@ -584,11 +594,23 @@ export class RpcClient {
   #onResumeTrigger(): void {
     if (!this.#revivable) return;
     // A parked one-shot probe re-verifies reachability on the foreground/online
-    // edge (it holds no channel to upgrade). The shared debounce below keeps
-    // visibility flapping from hammering the backend.
+    // edge (it holds no channel to upgrade). The same 5 s debounce as the
+    // ladder below keeps visibility flapping from hammering the backend - but
+    // a debounced edge is DELAYED, not dropped: the last flap of a burst still
+    // re-probes once the window closes, so a probe parked red by an offline
+    // edge cannot stay red until the user happens to tap the light.
     if (this.#probeOnly) {
       const now = Date.now();
-      if (now - this.#lastResumeAttemptAt < 5_000) return;
+      const elapsed = now - this.#lastResumeAttemptAt;
+      if (elapsed < 5_000) {
+        if (this.#probeResumeTimer === null) {
+          this.#probeResumeTimer = setTimeout(() => {
+            this.#probeResumeTimer = null;
+            if (!this.#hostDisposed && this.#probeOnly) this.forceReconnect();
+          }, 5_000 - elapsed);
+        }
+        return;
+      }
       this.#lastResumeAttemptAt = now;
       this.forceReconnect();
       return;
@@ -1629,10 +1651,15 @@ export class RpcClient {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        this.#probeAbort = null;
         try { ws?.close(); } catch { /* ignore */ }
         resolve(latencyMs);
       };
       const timer = setTimeout(() => finish(null), timeoutMs);
+      // The host's teardown can land mid-handshake; without this handle the
+      // probe kept its own 5 s timer and the half-open socket alive until
+      // they expired on their own.
+      this.#probeAbort = () => finish(null);
 
       const offOpen = ws.onOpen?.(() => {
         try {
@@ -1663,7 +1690,11 @@ export class RpcClient {
       void offError;
       const offClose = ws.onClose(() => {
         clearTimeout(timer);
-        if (!settled) resolve(null);
+        this.#probeAbort = null;
+        if (!settled) {
+              settled = true;
+              resolve(null);
+            }
       });
       void offClose;
     });
@@ -1858,6 +1889,13 @@ export class RpcClient {
     this.#clearHeartbeat();
     this.#latencyMs = null;
     this.#hbSentAt = null;
+    // An in-flight one-shot probe belongs to the client being torn down.
+    this.#probeAbort?.();
+    this.#probeAbort = null;
+    if (this.#probeResumeTimer) {
+      clearTimeout(this.#probeResumeTimer);
+      this.#probeResumeTimer = null;
+    }
 
     if (this.#ws) {
       // Channel listeners die with the socket; nothing to null out.
@@ -1967,23 +2005,40 @@ export class RpcClient {
   }
 
   /** One poll-tier health probe. A failure means the HTTP lane is gone;
-   *  a success leaves the green light alone (no state churn per beat). */
+   *  a success leaves the green light alone (no state churn per beat) but
+   *  refreshes the lane's measurement - this GET is the only latency sample
+   *  poll ever contributes. The measurement is adopted HERE, after the
+   *  generation check, never inside the GET: a beat that was in flight while
+   *  the lane upgraded to sse/ws or the host disconnected describes a lane
+   *  that no longer exists, and stamping it on the new lane painted a healthy
+   *  sse link poor for good (sse never measures).
+   *
+   *  When the beat moves the quality BUCKET, the same latency partial event
+   *  the ws heartbeat emits carries the move, so a state-only consumer sees
+   *  it; a beat that lands in the same bucket emits nothing (no churn). */
   async #checkPollLiveness(): Promise<void> {
     if (this.#disposed || this.#tier !== "poll" || this.#state !== "connected") return;
     if (this.#pollGuardInFlight) return;
     this.#pollGuardInFlight = true;
     const gen = this.#pollGuardGen;
     try {
-      const healthy = await this.#tryPollOnce(POLL_LIVENESS_TIMEOUT_MS, true);
+      const healthy = await this.#tryPollOnce(POLL_LIVENESS_TIMEOUT_MS, true, false);
       if (
-        !healthy &&
-        this.#pollGuardGen === gen &&
-        !this.#disposed &&
-        this.#tier === "poll" &&
-        this.#state === "connected"
+        this.#pollGuardGen !== gen ||
+        this.#disposed ||
+        this.#tier !== "poll" ||
+        this.#state !== "connected"
       ) {
-        this.#scheduleRecovery();
+        return;
       }
+      if (!healthy) {
+        this.#scheduleRecovery();
+        return;
+      }
+      const before = qualityFromLatencyMs(this.#latencyMs);
+      if (this.#lastPollRtt === null) return;
+      this.#noteLatency(this.#lastPollRtt);
+      if (qualityFromLatencyMs(this.#latencyMs) !== before) this.#emitLatency();
     } finally {
       if (this.#pollGuardGen === gen) this.#pollGuardInFlight = false;
     }
