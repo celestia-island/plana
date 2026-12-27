@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SseChannel, SseOptions, Transport, TransportResponse, WsChannel, WsOptions, WsReadyState } from "@celestia-island/tairitsu-transport";
 import { RpcClient, RpcError } from "./client.js";
 
@@ -356,8 +356,8 @@ function recordingTransport(opened: Opened, wsWins: boolean): Transport {
 
 /**
  * Connect through a recording transport and resolve once any tier is
- * adopted. The negotiate budget is short so a fake channel that never
- * answers the handshake cannot hold the case for the default 5 s.
+ * adopted. The negotiate budget is short so a fake channel that stays
+ * silent on the handshake cannot hold the case for the default 5 s.
  */
 async function connectedClient(
   opts: { wsAuth?: "query" | "header"; wsWins: boolean; token?: string | null },
@@ -397,7 +397,7 @@ describe("Credential placement (wsAuth)", () => {
     const { client, opened } = await connectedClient({ wsAuth: "header", wsWins: true });
     const [call] = opened.ws;
     expect(call.url).toBe("wss://backend.example.com/api/rpc?workspace=ws-123");
-    expect(call.opts).toEqual({ headers: { Authorization: "Bearer tok en&1" } });
+    expect(call.opts).toEqual({ headers: { Authorization: "Bearer tok en&1" }, auth: "none" });
     await client.disconnect();
   });
 
@@ -410,7 +410,7 @@ describe("Credential placement (wsAuth)", () => {
     expect(params.get("token")).toBeNull();
     expect(params.get("workspace")).toBe("ws-123");
     expect(params.get("session")).toBeTruthy();
-    expect(call.opts).toEqual({ headers: { Authorization: "Bearer tok en&1" } });
+    expect(call.opts).toEqual({ headers: { Authorization: "Bearer tok en&1" }, auth: "none" });
     await client.disconnect();
   });
 
@@ -422,5 +422,26 @@ describe("Credential placement (wsAuth)", () => {
     expect(params.get("token")).toBeNull();
     expect(call.opts).toBeUndefined();
     await client.disconnect();
+  });
+
+  it("'header' on the default browser transport warns that nothing can carry the credential", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      new RpcClient({
+        baseUrl: "https://backend.example.com",
+        getToken: () => "tok en&1",
+        wsAuth: "header",
+      }).disconnect();
+      new RpcClient({
+        baseUrl: "https://backend.example.com",
+        getToken: () => "tok en&1",
+        wsAuth: "header",
+        transport: recordingTransport({ ws: [], sse: [] }, true),
+      }).disconnect();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]?.[0])).toMatch(/header-capable transport/);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

@@ -97,18 +97,22 @@ export interface RpcClientOpts {
    * to retry the request once (the callback owns persisting it), or null to
   * give up and trigger authLost.
   */
- refreshToken?: () => Promise<string | null>;
+  refreshToken?: () => Promise<string | null>;
   /**
    * Where the WebSocket and SSE tiers carry the credential. `"query"` (the
    * default) appends `?token=` to the URL — the only channel a browser
    * WebSocket / EventSource can authenticate. `"header"` sends
    * `Authorization: Bearer` through the transport instead and leaves the URL
    * clean, for header-capable transports (desktop bridges, Node hosts): the
-   * token then never reaches a server access log. The HTTP poll tier always
-   * used the header and is unaffected.
+   * token then reaches no server access log. Two preconditions: the transport
+   * must actually carry headers — the default browser transport cannot, so
+   * in header mode its push tiers authenticate as nobody and the client parks
+   * on the poll tier (the constructor says so once) — and the server must
+   * authenticate the upgrade and the SSE GET from that header. The HTTP poll
+   * tier always used the header and is unaffected.
    */
   wsAuth?: "query" | "header";
- heartbeatInterval?: number;
+  heartbeatInterval?: number;
   heartbeatTimeout?: number;
   callTimeoutMs?: number;
   pollIntervalMs?: number;
@@ -227,12 +231,24 @@ function normalizePollFactor(factor: number | undefined): number {
   return Math.min(factor, 100);
 }
 
+/**
+ * A caller-owned bearer for header-capable transports, in the shape every
+ * transport line accepts: the pinned line ignores `auth`, newer ones
+ * (tairitsu-transport >= 0.4) refuse a hand-carried `Authorization` unless
+ * the caller declares `auth: "none"`.
+ */
+function headerCredential(
+  token: string,
+): { headers: Record<string, string>; auth?: "session" | "none" } {
+  return { headers: { Authorization: `Bearer ${token}` }, auth: "none" };
+}
+
 export class RpcClient {
   readonly #baseUrl: string;
- readonly #rpcPath: string;
- readonly #getToken: () => string | null;
+  readonly #rpcPath: string;
+  readonly #getToken: () => string | null;
   readonly #wsAuth: "query" | "header";
- readonly #onAuthLost?: () => void;
+  readonly #onAuthLost?: () => void;
   readonly #refreshToken?: () => Promise<string | null>;
   readonly #transport: Transport;
   readonly #heartbeatInterval: number;
@@ -351,9 +367,9 @@ export class RpcClient {
   constructor(opts: RpcClientOpts) {
     this.#baseUrl = opts.baseUrl.replace(/\/+$/, "");
     this.#rpcPath = opts.rpcPath ?? "/api/rpc";
-   this.#getToken = opts.getToken;
+    this.#getToken = opts.getToken;
     this.#wsAuth = opts.wsAuth ?? "query";
-   this.#onAuthLost = opts.onAuthLost;
+    this.#onAuthLost = opts.onAuthLost;
     this.#refreshToken = opts.refreshToken;
     this.#heartbeatInterval = opts.heartbeatInterval ?? HB_INTERVAL;
     const proto = opts.heartbeatProtocol ?? {};
@@ -368,6 +384,14 @@ export class RpcClient {
     this.#pollIntervalMs = opts.pollIntervalMs ?? POLL_INTERVAL;
     this.#sessionId = randomSessionId();
     this.#transport = opts.transport ?? createBrowserTransport();
+    if (opts.wsAuth === "header" && opts.transport === undefined) {
+      // The default browser transport cannot carry a header: in header mode
+      // its push tiers would authenticate as nobody and the client would
+      // settle on the poll tier without a word. Say it once.
+      console.warn(
+        "[RpcClient] wsAuth:'header' needs a header-capable transport; the default browser transport cannot carry it, so the push tiers will not authenticate",
+      );
+    }
     this.#local = opts.local ?? isLocalhost(this.#baseUrl);
     this.#probeOnly = opts.probeOnly ?? false;
     const declared = opts.features ?? ClientFeatures.defaultDeclared();
@@ -746,14 +770,11 @@ export class RpcClient {
       // window APIs through the receiver-safe contract; desktop shells
       // inject their host bridge). binaryType is the channel's concern.
       const ws =
-       this.#wsAuth === "header"
-         ? // Header-capable transports (desktop bridges, Node hosts) carry
-            // the credential on the upgrade request itself. The transport
-            // line this package pins carries no credential-intent member yet,
-            // so the header is the whole statement.
-           this.#transport.openWs(wsUrl, {
-             headers: { Authorization: `Bearer ${token}` },
-           })
+        this.#wsAuth === "header"
+          ? // Header-capable transports (desktop bridges, Node hosts) carry
+            // the credential on the upgrade request itself, and `auth: "none"`
+            // declares the caller as its owner (see `headerCredential`).
+            this.#transport.openWs(wsUrl, headerCredential(token))
           : // Join the query correctly: rpcPath may already carry a query
             // string (e.g. "?workspace=<id>" — every webui consumer passes
             // one). Appending "?token=" to such a path produced
@@ -1311,10 +1332,8 @@ export class RpcClient {
       let es: SseChannel;
       try {
         es =
-         this.#wsAuth === "header" && token
-           ? this.#transport.openSse(url, {
-               headers: { Authorization: `Bearer ${token}` },
-             })
+          this.#wsAuth === "header" && token
+            ? this.#transport.openSse(url, headerCredential(token))
             : this.#transport.openSse(url);
         this.#eventSource = es;
       } catch {
