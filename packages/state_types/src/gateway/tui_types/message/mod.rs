@@ -7,5 +7,5 @@ pub use types::{
     IndustrialAlarmThresholds, IndustrialDiscoveryPhase, IndustrialDiscoveryProgress,
     IndustrialSensorReading, IndustrialStationField, IndustrialStationInfo, NoaEvent,
     PolemosDeviceInfo, REPORT_ORIGIN_YOLO_TICK, ReportProvenance, SyncMessage, ThinkingStepEntry,
-    WriteApprovalRequest, WriteApprovalRisk,
+    ToolStreamKind, WriteApprovalRequest, WriteApprovalRisk,
 };

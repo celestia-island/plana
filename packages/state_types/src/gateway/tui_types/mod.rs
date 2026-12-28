@@ -56,7 +56,7 @@ pub use layer2::{CustomAgentInfo, Layer2AgentInfo, Layer2SkillInfo, Layer2ToolIn
 /// Identity, file, event and client-info payloads used by `SyncMessage`.
 pub use message::{
     ActorClaims, AuthUserInfo, ClientCapability, ClientNodeInfo, FilePayload, NoaEvent,
-    PolemosDeviceInfo, REPORT_ORIGIN_YOLO_TICK, ReportProvenance, SyncMessage,
+    PolemosDeviceInfo, REPORT_ORIGIN_YOLO_TICK, ReportProvenance, SyncMessage, ToolStreamKind,
 };
 pub use prompt_registry::{PromptLevel, PromptRegistryDoc, PromptRegistryItem};
 

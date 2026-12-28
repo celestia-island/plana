@@ -42,7 +42,7 @@ pub use tui_types::{
     NoaEvent, PeriodType, PolemosDeviceInfo, ProviderCapabilitiesInfo, ProviderFsInfo,
     ProviderInfo, ProviderLimitsInfo, QuotaInfo, REPORT_ORIGIN_YOLO_TICK, RateRuleInfo,
     ReportProvenance, RequestState, SearchHit, SearchResponse, SyncMessage, TaskInfo, TaskPatch,
-    TasksSnapshot, TuiAgentInfo, UsagePeriodData, UserInfo,
+    TasksSnapshot, ToolStreamKind, TuiAgentInfo, UsagePeriodData, UserInfo,
     knowledge_base::{
         AddDocumentRequest, AddDocumentResponse, CreateKnowledgeBaseRequest,
         CreateKnowledgeBaseResponse, CreateSubscriptionRequest, CreateSubscriptionResponse,

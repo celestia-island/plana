@@ -67,7 +67,7 @@ pub use gateway::{
     ConversationMessage, CosmosContainerInfo, CosmosOperationLogEntry, FilePayload, Message,
     MetricsData, MonitorMessage, NodeInfo, NodeMessage, PolemosDeviceInfo, REPORT_ORIGIN_YOLO_TICK,
     ReportProvenance, ReportSelection, ReportType, RetryReason, RouteInfo, SkillMessage,
-    SkillStage, SyncMessage, SystemNotification, ToolMessage,
+    SkillStage, SyncMessage, SystemNotification, ToolMessage, ToolStreamKind,
     tui_types::{
         ActorClaims, AgentPatch, AgentSnapshot, AgentUpdateParams, AuthUserInfo, CompletionOutcome,
         ConfiguredProvider, ContainerInfo, ContainerPatch, ContainerSnapshot, CustomAgentInfo,
