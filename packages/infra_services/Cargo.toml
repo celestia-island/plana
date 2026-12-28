@@ -37,8 +37,11 @@ name = "plana-infra-services"
 # plana-state-sync ^0.15, while the workspace pin has moved to ^0.16. Same
 # reason as the 0.16.1 re-ship of the four siblings — a graph that unifies
 # on state-sync 0.16 otherwise carries two generations of it (E0053 / E0308
-# downstream). No code change rides with it.
-version = "0.15.1"
+# downstream). No code change rides with it. 0.15.1 → 0.15.2 is a
+# plana-state-sync ^0.17 re-ship: the published 0.15.1 still requires
+# ^0.16, and a graph that unifies on state-sync 0.17 would otherwise carry
+# two generations of it (E0053 / E0308 downstream).
+version = "0.15.2"
 edition.workspace = true
 rust-version.workspace = true
 publish = true
