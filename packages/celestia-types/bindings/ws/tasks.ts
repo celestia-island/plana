@@ -30,4 +30,15 @@ token_usage?: [number, number],
  * Model that produced the latest accounting. Optional for the same
  * status-only compatibility rule as `token_usage`.
  */
-model_name?: string, };
+model_name?: string, 
+/**
+ * Widest single provider prompt for the task's current generation, in
+ * input tokens. Absent = a status-only update; consumers keep the
+ * reading they already show.
+ */
+window_occupancy_tokens?: number, 
+/**
+ * Context window of the task's model, in tokens. Absent = unknown to
+ * the sender; consumers keep their catalog fallback.
+ */
+window_tokens?: bigint, };

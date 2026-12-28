@@ -173,6 +173,8 @@ fn task_status_update_usage_metadata_stays_optional_and_round_trips() {
         progress: 20,
         token_usage: None,
         model_name: None,
+        window_occupancy_tokens: None,
+        window_tokens: None,
     };
     let legacy_wire = serde_json::to_value(&legacy).unwrap();
     assert!(legacy_wire.get("token_usage").is_none());
@@ -188,11 +190,17 @@ fn task_status_update_usage_metadata_stays_optional_and_round_trips() {
         progress: 21,
         token_usage: Some((120, 30)),
         model_name: Some("deepseek-v4-flash".into()),
+        window_occupancy_tokens: Some(9500),
+        window_tokens: Some(200_000),
     };
     let wire = serde_json::to_value(&measured).unwrap();
     assert_eq!(wire["token_usage"], serde_json::json!([120, 30]));
+    assert_eq!(wire["window_occupancy_tokens"], 9500);
+    assert_eq!(wire["window_tokens"], 200_000);
     let decoded: plana_celestia_types::TaskStatusUpdateParams =
         serde_json::from_value(wire).unwrap();
     assert_eq!(decoded.token_usage, Some((120, 30)));
     assert_eq!(decoded.model_name.as_deref(), Some("deepseek-v4-flash"));
+    assert_eq!(decoded.window_occupancy_tokens, Some(9500));
+    assert_eq!(decoded.window_tokens, Some(200_000));
 }

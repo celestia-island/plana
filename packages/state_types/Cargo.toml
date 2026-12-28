@@ -46,7 +46,11 @@ name = "plana-state-sync"
 # gains `stack_engines`, `parent_node_id` and `control_plane`. The struct is
 # constructible outside the crate, so the added fields are major-requiring
 # (`constructible_struct_adds_field`) and the 0.x minor is the breaking digit.
-version = "0.16.0"
+# 0.17.0 answers the tool-stream wave: `SyncMessage` gains the `ToolStream`
+# variant (`enum_variant_added`) and its `TaskStatusUpdate` variant gains
+# the window-occupancy pair (`enum_struct_variant_field_added`, the rule
+# that took 0.9.0). It takes plana ^0.17 for the method-table row.
+version = "0.17.0"
 edition.workspace = true
 rust-version.workspace = true
 publish = true

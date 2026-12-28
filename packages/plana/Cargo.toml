@@ -4,7 +4,10 @@ name = "plana"
 # workflow validates the tag against this manifest).
 # 0.16.0 answers the 0.16.0 minor wave and realigns the marker with the
 # workspace line (it had lagged at 0.14.0 since #683).
-version = "0.16.0"
+# 0.17.0 answers the tool-stream wave: the `Sync` method table gains
+# `ToolStream`, so the generated `SyncMethod` pub enum gains a variant —
+# major-requiring on the 0.x line, whose minor is the breaking digit.
+version = "0.17.0"
 edition = "2021"
 rust-version.workspace = true
 authors.workspace = true
