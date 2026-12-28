@@ -2877,8 +2877,9 @@ mod tests {
 
     /// `TaskStatusUpdate` carries the window-occupancy pair without changing
     /// the legacy status-only wire shape. Missing keys decode to `None` (and
-    /// therefore cannot wipe a consumer's last known reading); present
-    /// values round-trip verbatim.
+    /// therefore cannot wipe a consumer's last known reading); a `None`-valued
+    /// pair serializes with both keys absent (skip_serializing_if), and
+    /// present values round-trip verbatim.
     #[test]
     fn task_status_update_window_occupancy_is_wire_compatible() {
         let bare: SyncMessage = serde_json::from_value(serde_json::json!({
@@ -2898,6 +2899,19 @@ mod tests {
         };
         assert_eq!(window_occupancy_tokens, None);
         assert_eq!(window_tokens, None);
+
+        let status_only = SyncMessage::TaskStatusUpdate {
+            task_id: uuid::Uuid::nil(),
+            status: crate::TaskStatus::InProgress,
+            progress: 47,
+            token_usage: None,
+            model_name: None,
+            window_occupancy_tokens: None,
+            window_tokens: None,
+        };
+        let legacy_wire = serde_json::to_value(&status_only).expect("serialize status-only update");
+        assert!(legacy_wire.get("window_occupancy_tokens").is_none());
+        assert!(legacy_wire.get("window_tokens").is_none());
 
         let measured = SyncMessage::TaskStatusUpdate {
             task_id: uuid::Uuid::nil(),

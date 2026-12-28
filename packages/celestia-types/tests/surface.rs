@@ -179,6 +179,8 @@ fn task_status_update_usage_metadata_stays_optional_and_round_trips() {
     let legacy_wire = serde_json::to_value(&legacy).unwrap();
     assert!(legacy_wire.get("token_usage").is_none());
     assert!(legacy_wire.get("model_name").is_none());
+    assert!(legacy_wire.get("window_occupancy_tokens").is_none());
+    assert!(legacy_wire.get("window_tokens").is_none());
     let decoded: plana_celestia_types::TaskStatusUpdateParams =
         serde_json::from_value(legacy_wire).unwrap();
     assert_eq!(decoded.token_usage, None);
