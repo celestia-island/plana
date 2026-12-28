@@ -661,6 +661,16 @@ pub struct ActorClaims {
     pub groups: Vec<String>,
 }
 
+/// Stream lane of one `SyncMessage::ToolStream` frame: `Stdout` carries a
+/// process-output delta, `Heartbeat` carries none (its `delta` is empty) and
+/// marks the run alive on lanes that stream nothing else.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolStreamKind {
+    Stdout,
+    Heartbeat,
+}
+
 /// Wire enum of the sync protocol, internally tagged by `action`.
 ///
 /// Variants are grouped below by domain. Pairing and delivery kind are
@@ -1052,6 +1062,34 @@ pub enum SyncMessage {
         #[serde(default)]
         duration_ms: Option<u64>,
     },
+    /// Server → client PTC tool stream (push topic `tool_stream`): stdout
+    /// deltas plus keepalive for ONE tool run, `call_id` matching the tool
+    /// call reported through `OrchestrationStatus`. Stdout deltas are
+    /// line-granular where the producer can manage it; a `Heartbeat` carries
+    /// an empty `delta` and just marks the run alive. `truncated` says the
+    /// server stopped sending deltas for this call after capping the stream.
+    ToolStream {
+        /// Id of the tool invocation this stream belongs to; matches
+        /// `OrchestrationStatus.call_id`.
+        call_id: Uuid,
+        /// Monotonic per-call frame number, 0-based; a gap means a dropped
+        /// frame, and consumers keep going with what they already have.
+        seq: u64,
+        /// What this frame carries: process output or a keepalive.
+        kind: ToolStreamKind,
+        /// Stdout delta (line-granular preferred); empty on `Heartbeat`.
+        delta: String,
+        /// Last frame of this call's stream; a `ToolResult` follows it.
+        #[serde(default)]
+        is_final: bool,
+        /// The server capped this call's stream and stopped sending deltas.
+        #[serde(default)]
+        truncated: bool,
+        /// Emitting agent, same vocabulary as `ToolResult.agent_type`.
+        agent_type: Agent,
+        /// Id of the emitting agent, same vocabulary as `ToolResult.agent_id`.
+        agent_id: String,
+    },
     /// Server → client tool invocation for the timeline (push topic
     /// `agent_tool_call`), with arguments and the current status.
     AgentToolCall {
@@ -1201,11 +1239,11 @@ pub enum SyncMessage {
         estimated_degrees: Option<i64>,
     },
     /// One-way task progress update (push topic `task`): `status` plus `progress`
-    /// in percent. Senders that have measured the task's model usage attach it
-    /// here so live consumers do not have to wait for the next tree snapshot.
-    /// Both metadata fields are optional: old senders omit them, and a status
-    /// transition without fresh accounting must leave the consumer's last
-    /// known usage/model untouched.
+    /// in percent. Senders with fresh task metadata attach it here so live
+    /// consumers do not have to wait for the next tree snapshot. Every
+    /// metadata field is optional: old senders omit them, and a status
+    /// transition without fresh accounting or window readings must leave the
+    /// consumer's last known usage/model/occupancy untouched.
     TaskStatusUpdate {
         task_id: Uuid,
         status: crate::TaskStatus,
@@ -1214,6 +1252,18 @@ pub enum SyncMessage {
         token_usage: Option<(u32, u32)>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model_name: Option<String>,
+        /// Widest single provider prompt for the task's current generation,
+        /// in input tokens. `Some` = a fresh occupancy reading;
+        /// `None`/absent = a status-only update, so consumers keep the
+        /// reading they already show. Optional like `token_usage`: old
+        /// senders omit the key.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window_occupancy_tokens: Option<u32>,
+        /// Context window of the task's model, in tokens, matching
+        /// `ModelEntry.context_window`. `None`/absent = the window size is
+        /// unknown to the sender; consumers keep their catalog fallback.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window_tokens: Option<u64>,
     },
     /// A task's estimate was updated after creation (S2c: the skill chain
     /// refines its estimate). Wire consumers use this to adjust reserves;
@@ -2780,6 +2830,8 @@ mod tests {
             progress: 47,
             token_usage: None,
             model_name: None,
+            window_occupancy_tokens: None,
+            window_tokens: None,
         };
         let legacy_wire = serde_json::to_value(&legacy).expect("serialize legacy update");
         assert!(legacy_wire.get("token_usage").is_none());
@@ -2803,6 +2855,8 @@ mod tests {
             progress: 48,
             token_usage: Some((120, 30)),
             model_name: Some("deepseek-v4-flash".to_string()),
+            window_occupancy_tokens: None,
+            window_tokens: None,
         };
         let wire = serde_json::to_value(&measured).expect("serialize measured update");
         assert_eq!(wire["token_usage"], serde_json::json!([120, 30]));
@@ -2819,6 +2873,162 @@ mod tests {
         };
         assert_eq!(token_usage, Some((120, 30)));
         assert_eq!(model_name.as_deref(), Some("deepseek-v4-flash"));
+    }
+
+    /// `TaskStatusUpdate` carries the window-occupancy pair without changing
+    /// the legacy status-only wire shape. Missing keys decode to `None` (and
+    /// therefore cannot wipe a consumer's last known reading); a `None`-valued
+    /// pair serializes with both keys absent (skip_serializing_if), and
+    /// present values round-trip verbatim.
+    #[test]
+    fn task_status_update_window_occupancy_is_wire_compatible() {
+        let bare: SyncMessage = serde_json::from_value(serde_json::json!({
+            "action": "TaskStatusUpdate",
+            "task_id": "00000000-0000-0000-0000-000000000001",
+            "status": "in_progress",
+            "progress": 47
+        }))
+        .expect("update without the occupancy keys must deserialize");
+        let SyncMessage::TaskStatusUpdate {
+            window_occupancy_tokens,
+            window_tokens,
+            ..
+        } = bare
+        else {
+            panic!("expected TaskStatusUpdate");
+        };
+        assert_eq!(window_occupancy_tokens, None);
+        assert_eq!(window_tokens, None);
+
+        let status_only = SyncMessage::TaskStatusUpdate {
+            task_id: uuid::Uuid::nil(),
+            status: crate::TaskStatus::InProgress,
+            progress: 47,
+            token_usage: None,
+            model_name: None,
+            window_occupancy_tokens: None,
+            window_tokens: None,
+        };
+        let legacy_wire = serde_json::to_value(&status_only).expect("serialize status-only update");
+        assert!(legacy_wire.get("window_occupancy_tokens").is_none());
+        assert!(legacy_wire.get("window_tokens").is_none());
+
+        let measured = SyncMessage::TaskStatusUpdate {
+            task_id: uuid::Uuid::nil(),
+            status: crate::TaskStatus::InProgress,
+            progress: 48,
+            token_usage: None,
+            model_name: None,
+            window_occupancy_tokens: Some(9500),
+            window_tokens: Some(200_000),
+        };
+        let legacy_wire = serde_json::to_value(&measured).expect("serialize measured update");
+        assert_eq!(legacy_wire["window_occupancy_tokens"], 9500);
+        assert_eq!(legacy_wire["window_tokens"], 200_000);
+        let decoded: SyncMessage =
+            serde_json::from_value(legacy_wire).expect("measured update must round-trip");
+        let SyncMessage::TaskStatusUpdate {
+            window_occupancy_tokens,
+            window_tokens,
+            ..
+        } = decoded
+        else {
+            panic!("expected TaskStatusUpdate");
+        };
+        assert_eq!(window_occupancy_tokens, Some(9500));
+        assert_eq!(window_tokens, Some(200_000));
+    }
+
+    /// `ToolStream` frames round-trip exactly as the contract spells them:
+    /// the stdout frame carries its delta, the heartbeat frame omits the two
+    /// optional caps and decodes with both `false`, and the closing frame
+    /// carries both caps set.
+    #[test]
+    fn tool_stream_frames_round_trip_through_the_contract_shapes() {
+        let call_id = uuid::Uuid::nil();
+        let stdout = SyncMessage::ToolStream {
+            call_id,
+            seq: 12,
+            kind: super::ToolStreamKind::Stdout,
+            delta: "cargo check\n".to_string(),
+            is_final: false,
+            truncated: false,
+            agent_type: crate::agent::Agent::ApoRia,
+            agent_id: "demiurge.061".to_string(),
+        };
+        let wire = serde_json::to_value(&stdout).expect("serialize stdout frame");
+        assert_eq!(
+            wire,
+            serde_json::json!({
+                "action": "ToolStream",
+                "call_id": "00000000-0000-0000-0000-000000000000",
+                "seq": 12,
+                "kind": "stdout",
+                "delta": "cargo check\n",
+                "is_final": false,
+                "truncated": false,
+                "agent_type": "ApoRia",
+                "agent_id": "demiurge.061"
+            })
+        );
+        let decoded: SyncMessage =
+            serde_json::from_value(wire).expect("stdout frame must round-trip");
+        let SyncMessage::ToolStream { seq, delta, .. } = decoded else {
+            panic!("expected ToolStream");
+        };
+        assert_eq!(seq, 12);
+        assert_eq!(delta, "cargo check\n");
+
+        let heartbeat: SyncMessage = serde_json::from_value(serde_json::json!({
+            "action": "ToolStream",
+            "call_id": "00000000-0000-0000-0000-000000000000",
+            "seq": 13,
+            "kind": "heartbeat",
+            "delta": "",
+            "agent_type": "ApoRia",
+            "agent_id": "demiurge.061"
+        }))
+        .expect("heartbeat without the optional caps must deserialize");
+        let SyncMessage::ToolStream {
+            kind,
+            delta,
+            is_final,
+            truncated,
+            ..
+        } = heartbeat
+        else {
+            panic!("expected ToolStream");
+        };
+        assert_eq!(kind, super::ToolStreamKind::Heartbeat);
+        assert_eq!(delta, "");
+        assert!(!is_final);
+        assert!(!truncated);
+
+        let closing = SyncMessage::ToolStream {
+            call_id,
+            seq: 14,
+            kind: super::ToolStreamKind::Stdout,
+            delta: "done\n".to_string(),
+            is_final: true,
+            truncated: true,
+            agent_type: crate::agent::Agent::ApoRia,
+            agent_id: "demiurge.061".to_string(),
+        };
+        let wire = serde_json::to_value(&closing).expect("serialize closing frame");
+        assert_eq!(
+            wire,
+            serde_json::json!({
+                "action": "ToolStream",
+                "call_id": "00000000-0000-0000-0000-000000000000",
+                "seq": 14,
+                "kind": "stdout",
+                "delta": "done\n",
+                "is_final": true,
+                "truncated": true,
+                "agent_type": "ApoRia",
+                "agent_id": "demiurge.061"
+            })
+        );
     }
 
     /// `TaskCreated` gained `estimated_degrees` for the degree-ledger

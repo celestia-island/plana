@@ -76,4 +76,15 @@ pub struct TaskStatusUpdateParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub model_name: Option<String>,
+    /// Widest single provider prompt for the task's current generation, in
+    /// input tokens. Absent = a status-only update; consumers keep the
+    /// reading they already show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub window_occupancy_tokens: Option<u32>,
+    /// Context window of the task's model, in tokens. Absent = unknown to
+    /// the sender; consumers keep their catalog fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub window_tokens: Option<u64>,
 }

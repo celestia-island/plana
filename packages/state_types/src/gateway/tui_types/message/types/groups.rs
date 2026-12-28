@@ -181,6 +181,9 @@ pub mod agent {
     /// `Sync.ToolResult` - server -> client; the outcome of one tool call: `tool_name`, `call_id`,
     /// `result`, `success`, optional `parameters_summary` and `duration_ms`.
     pub const TOOL_RESULT: &str = "ToolResult";
+    /// `Sync.ToolStream` - server -> client; one stdout delta or keepalive frame of a running
+    /// tool call: `call_id`, `seq`, `kind`, `delta`, optional `is_final` / `truncated`.
+    pub const TOOL_STREAM: &str = "ToolStream";
     /// `Sync.StreamingTail` - server -> client one-way carry of the trailing `tail` text for
     /// `agent_id`, distinct from the incremental `AgentStreamingChunk` deltas.
     pub const STREAMING_TAIL: &str = "StreamingTail";
@@ -237,7 +240,7 @@ pub mod agent {
     /// `Sync.AgentToolCall` - server -> client; a tool invocation by `agent_id`: `tool`, optional
     /// `params` and `result`, and a `status` string.
     pub const AGENT_TOOL_CALL: &str = "AgentToolCall";
-    /// The 24 `agent` names as one slice, in declaration order.
+    /// The 25 `agent` names as one slice, in declaration order.
     ///
     /// The last three entries are the late additions `AgentReportReply`,
     /// `AgentThinkingStep` and `AgentToolCall`.
@@ -252,6 +255,7 @@ pub mod agent {
         AGENT_TRANSFER,
         ORCHESTRATION_STATUS,
         TOOL_RESULT,
+        TOOL_STREAM,
         STREAMING_TAIL,
         HUMAN_REVIEW_REQUEST,
         HUMAN_REVIEW_RESPONSE,
@@ -1225,7 +1229,7 @@ mod tests {
         ]
         .iter()
         .sum();
-        assert_eq!(total, 219, "expected 219 grouped variants, got {total}");
+        assert_eq!(total, 220, "expected 220 grouped variants, got {total}");
     }
 
     #[test]

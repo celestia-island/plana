@@ -6628,7 +6628,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "plana"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -6709,7 +6709,7 @@ version = "0.16.0"
 
 [[package]]
 name = "plana-celestia-types"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "plana",
@@ -7114,7 +7114,7 @@ dependencies = [
 
 [[package]]
 name = "plana-state-sync"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "anyhow",
  "chrono",

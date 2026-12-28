@@ -76,6 +76,7 @@ pub const ALL_TOPICS: &[(&str, &str)] = &[
     ("Sync.AgentThinkingStep", "agent_thinking"),
     ("Sync.AgentToolCall", "agent_tool_call"),
     ("Sync.ToolResult", "tool_result"),
+    ("Sync.ToolStream", "tool_stream"),
     ("Sync.SkillChainStart", "skill_chain"),
     ("Sync.SkillChainStep", "skill_chain"),
     ("Sync.SkillChainComplete", "skill_chain"),
@@ -134,5 +135,10 @@ mod topic_tests {
             topic_for_method("Sync.SwarmCursorProjection"),
             Some("swarm_cursor")
         );
+    }
+
+    #[test]
+    fn tool_stream_maps_to_its_topic() {
+        assert_eq!(topic_for_method("Sync.ToolStream"), Some("tool_stream"));
     }
 }
