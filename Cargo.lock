@@ -6785,7 +6785,7 @@ dependencies = [
 
 [[package]]
 name = "plana-custom-agent"
-version = "0.16.1"
+version = "0.16.2"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -6847,7 +6847,7 @@ dependencies = [
 
 [[package]]
 name = "plana-domain-skills"
-version = "0.16.1"
+version = "0.16.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6927,7 +6927,7 @@ dependencies = [
 
 [[package]]
 name = "plana-infra-services"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7031,7 +7031,7 @@ dependencies = [
 
 [[package]]
 name = "plana-prompt"
-version = "0.16.1"
+version = "0.16.2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -7176,7 +7176,7 @@ dependencies = [
 
 [[package]]
 name = "plana-timeline"
-version = "0.16.1"
+version = "0.16.2"
 dependencies = [
  "anyhow",
  "plana-core",
