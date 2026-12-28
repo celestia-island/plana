@@ -1,7 +1,11 @@
 [package]
 name = "plana-rpc-server"
 # 0.7.0 answers the 0.16.0 minor wave: it takes the umbrella plana ^0.16.
-version = "0.7.0"
+# 0.7.0 → 0.7.1 is a plana 0.17 re-ship: the published 0.7.0 still requires
+# plana ^0.16, and its protocol re-exports (JsonRpcError / OpPhase) would
+# keep the 0.16 types in a graph that unifies on plana 0.17 (#710 moved the
+# pin), splitting type identity downstream. No code change rides with it.
+version = "0.7.1"
 edition = "2021"
 rust-version.workspace = true
 authors.workspace = true
