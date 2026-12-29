@@ -551,6 +551,24 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn precompressed_sibling_follows_symlink_to_file() {
+        let (dir, path) = temp_file("m.glb", b"payload");
+        // The existence check follows symlinks: a symlink pointing at a
+        // regular file is a valid sibling (metadata.is_file() sees through it).
+        let real = dir.path().join("real.br");
+        fs::write(&real, b"br-bytes").expect("write real sibling");
+        std::os::unix::fs::symlink(
+            &real,
+            precompressed_sibling_name(&path, TransferEncoding::Brotli),
+        )
+        .expect("create symlink sibling");
+        assert_eq!(
+            precompressed_sibling(&path, TransferEncoding::Brotli).await,
+            Some(precompressed_sibling_name(&path, TransferEncoding::Brotli))
+        );
+    }
+
     #[test]
     fn saving_bar_boundary() {
         // 0.95 × 19 = 18.05: 18 passes, 19 fails.
