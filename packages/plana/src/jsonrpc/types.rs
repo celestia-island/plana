@@ -36,10 +36,13 @@ pub struct ToolCallParams {
 /// budget truncation and stream closure follow the host-side `ToolStream`
 /// rules, not this notification.
 ///
+/// Compare `request_id` against a `JsonRpcRequest`'s `Option<Id>` field with
+/// `request.id.as_ref() == Some(&params.request_id)`.
+///
 /// No `#[ts(export)]` here: there is no TypeScript consumer yet, and the
-/// bindings drift gate (`.github/workflows/ci.yml:127-139`) only checks
-/// `packages/*/bindings/`, so an export would churn generated files for
-/// nothing.
+/// bindings drift gate (`.github/workflows/ci.yml:127-147`; drift checks at
+/// `138-139`) only checks `packages/*/bindings/`, so an export would churn
+/// generated files for nothing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolCallStdoutParams {
     /// The `id` of the `tool.call` request whose exec produced this line.
@@ -1127,6 +1130,48 @@ mod tests {
         assert!(
             ToolCallStdoutParams::try_from(&malformed_request_id).is_err(),
             "a malformed request_id must be rejected"
+        );
+    }
+
+    /// `TryFrom<&JsonRpcNotification>` accepts the full `Id` surface and ignores
+    /// unknown params keys: numeric request ids round-trip, a `request_id:
+    /// null` decodes as `Id::Null`, and extra keys do not fail the parse.
+    #[test]
+    fn tool_call_stdout_params_try_from_accepts_numeric_null_ids_and_extra_keys() {
+        let numeric = JsonRpcNotification::tool_call_stdout(Id::Number(42), "numeric\n");
+        let params =
+            ToolCallStdoutParams::try_from(&numeric).expect("a numeric request_id must round-trip");
+        assert_eq!(
+            params,
+            ToolCallStdoutParams {
+                request_id: Id::Number(42),
+                delta: "numeric\n".into(),
+            }
+        );
+
+        let null_id = JsonRpcNotification::tool_call_stdout(Id::Null, "null-id\n");
+        let params =
+            ToolCallStdoutParams::try_from(&null_id).expect("a null request_id must be accepted");
+        assert_eq!(params.request_id, Id::Null);
+        assert_eq!(params.delta, "null-id\n");
+
+        let with_extras = JsonRpcNotification::new_raw(
+            TOOL_CALL_STDOUT_METHOD,
+            Some(serde_json::json!({
+                "request_id": 7,
+                "delta": "extra\n",
+                "seq": 3,
+                "truncated": false
+            })),
+        );
+        let params = ToolCallStdoutParams::try_from(&with_extras)
+            .expect("extra params keys must be ignored");
+        assert_eq!(
+            params,
+            ToolCallStdoutParams {
+                request_id: Id::Number(7),
+                delta: "extra\n".into(),
+            }
         );
     }
 
