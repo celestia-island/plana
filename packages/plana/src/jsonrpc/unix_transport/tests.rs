@@ -380,10 +380,9 @@ async fn send_with_notifications_delivers_stdout_lines_before_the_response() -> 
     let request = JsonRpcRequest::new_raw("tool.call", Some(serde_json::json!({})));
     let request_id = request.id.clone().context("request id")?;
     let mut seen: Vec<(Id, String)> = Vec::new();
-    let mut response_delivered = false;
-    let mut callback_saw_response_pending = false;
+    // Ordering is pinned by the server-side acknowledgement: the response is
+    // sent only after the callback has delivered each line.
     let mut on_notification = |notification: &JsonRpcNotification| {
-        callback_saw_response_pending = !response_delivered;
         let params = ToolCallStdoutParams::try_from(notification)
             .expect("callback notification parses as ToolCallStdoutParams");
         seen.push((params.request_id, params.delta));
@@ -392,16 +391,6 @@ async fn send_with_notifications_delivers_stdout_lines_before_the_response() -> 
     let response = client
         .send_with_notifications(&request, TimeoutPolicy::Default, &mut on_notification)
         .await?;
-    response_delivered = true;
-    assert!(
-        response_delivered,
-        "the response has been returned by the time the call completes"
-    );
-
-    assert!(
-        callback_saw_response_pending,
-        "the callback must run while the response is still pending"
-    );
     assert_eq!(
         seen,
         vec![
@@ -421,7 +410,8 @@ async fn send_with_notifications_delivers_stdout_lines_before_the_response() -> 
 }
 
 /// The deadline wait path (`TimeoutPolicy::Deadline`) delivers notifications
-/// the same way as the default path, while the response is still pending.
+/// the same way as the default path, before the response: the server sends the
+/// response only after the callback acknowledges the notification.
 #[tokio::test]
 async fn send_with_notifications_delivers_notifications_with_a_deadline() -> Result<()> {
     let dir = TempDir::new()?;
@@ -457,14 +447,13 @@ async fn send_with_notifications_delivers_notifications_with_a_deadline() -> Res
     let request = JsonRpcRequest::new_raw("tool.call", Some(serde_json::json!({})));
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
     let mut lines = Vec::new();
-    let mut response_delivered = false;
-    let mut callback_saw_response_pending = false;
+    // Ordering is pinned by the server-side acknowledgement: the response is
+    // sent only after the callback has acknowledged the notification.
     let response = client
         .send_with_notifications(
             &request,
             TimeoutPolicy::Deadline(deadline),
             &mut |notif: &JsonRpcNotification| {
-                callback_saw_response_pending = !response_delivered;
                 let params = ToolCallStdoutParams::try_from(notif)
                     .expect("deadline notification parses as ToolCallStdoutParams");
                 lines.push(params.delta);
@@ -472,15 +461,6 @@ async fn send_with_notifications_delivers_notifications_with_a_deadline() -> Res
             },
         )
         .await?;
-    response_delivered = true;
-    assert!(
-        response_delivered,
-        "the response has been returned by the time the call completes"
-    );
-    assert!(
-        callback_saw_response_pending,
-        "the callback must run while the response is still pending"
-    );
     assert_eq!(lines, vec!["deadline-line\n".to_string()]);
     assert_eq!(
         response.result,
@@ -491,8 +471,9 @@ async fn send_with_notifications_delivers_notifications_with_a_deadline() -> Res
 }
 
 /// The indefinite wait path (`TimeoutPolicy::Indefinite`) also delivers
-/// notifications before the response; the default/deadline helper has its own
-/// tests, so this covers the separate `write_and_read_indefinite` loop.
+/// notifications before the response (the server waits for the callback's
+/// acknowledgement first); the default/deadline helper has its own tests, so
+/// this covers the separate `write_and_read_indefinite` loop.
 #[tokio::test]
 async fn send_with_notifications_delivers_notifications_indefinitely() -> Result<()> {
     let dir = TempDir::new()?;
@@ -527,14 +508,13 @@ async fn send_with_notifications_delivers_notifications_indefinitely() -> Result
     let mut client = JsonRpcTransport::connect_local(&socket_path).await?;
     let request = JsonRpcRequest::new_raw("tool.call", Some(serde_json::json!({})));
     let mut seen = Vec::new();
-    let mut response_delivered = false;
-    let mut callback_saw_response_pending = false;
+    // Ordering is pinned by the server-side acknowledgement: the response is
+    // sent only after the callback has acknowledged the notification.
     let response = client
         .send_with_notifications(
             &request,
             TimeoutPolicy::Indefinite,
             &mut |notif: &JsonRpcNotification| {
-                callback_saw_response_pending = !response_delivered;
                 let params = ToolCallStdoutParams::try_from(notif)
                     .expect("indefinite notification parses as ToolCallStdoutParams");
                 seen.push((params.request_id, params.delta));
@@ -542,15 +522,6 @@ async fn send_with_notifications_delivers_notifications_indefinitely() -> Result
             },
         )
         .await?;
-    response_delivered = true;
-    assert!(
-        response_delivered,
-        "the response has been returned by the time the call completes"
-    );
-    assert!(
-        callback_saw_response_pending,
-        "the callback must run while the response is still pending"
-    );
     assert_eq!(
         seen,
         vec![(
@@ -810,17 +781,22 @@ async fn send_with_notifications_delivers_unknown_methods_and_try_from_rejects_t
     Ok(())
 }
 
-/// `send_with_notifications` must return a `Send` future when the callback is
-/// `Send` (`tokio::spawn` requires `Future + Send + 'static`, which is how
-/// scepter's cosmos connector calls the transport). The callback parameter is
-/// generic `F: FnMut(...)`, not a `&mut dyn FnMut` trait object (which is
-/// `!Send`). This is a compile-time assertion: the closure never runs, it only
-/// type-checks the returned future against `Future + Send`.
+/// `send_with_notifications` and the legacy `send` must both return a `Send`
+/// future when the callback is `Send` (`tokio::spawn` requires
+/// `Future + Send + 'static`, which is how scepter's cosmos connector calls
+/// the transport). The callback parameter is generic `F: FnMut(...)`, not a
+/// `&mut dyn FnMut` trait object (which is `!Send`). This is a compile-time
+/// assertion: the closure never runs, it only type-checks the returned futures
+/// against `Future + Send`.
 ///
 /// MUT:callback-not-send (changing the parameter back to `&mut dyn
 /// FnMut(&JsonRpcNotification)` makes the `requires_send` call fail to compile
 /// with E0277: `&mut dyn FnMut(&JsonRpcNotification)` cannot be sent between
 /// threads safely).
+///
+/// MUT:send-noop-not-send (replacing `send`'s `|_| {}` with an `Rc`-capturing
+/// closure makes the `requires_send(transport.send(...))` call fail to compile:
+/// `Rc<()>` cannot be sent between threads safely).
 #[test]
 fn send_with_notifications_future_is_send() {
     fn requires_send<F: std::future::Future + Send>(_: F) {}
@@ -833,6 +809,8 @@ fn send_with_notifications_future_is_send() {
             &mut on_notification,
         );
         requires_send(future);
+        requires_send(transport.send(request, TimeoutPolicy::Default));
+        requires_send(transport.send_with_notifications(request, TimeoutPolicy::Default, |_| {}));
     };
     let _ = _compile_check;
 }

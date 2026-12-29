@@ -169,9 +169,17 @@ impl JsonRpcTransport {
         )
     }
 
-    /// Send `request` and wait for the matching response, skipping every
-    /// `id`-less notification frame on the way (the legacy behavior; use
-    /// [`Self::send_with_notifications`] to observe them).
+    /// Send `request` and wait for the matching response, dropping every
+    /// notification frame read on the way: it delegates to
+    /// [`Self::send_with_notifications`] with a noop callback. Use
+    /// `send_with_notifications` when the notifications are needed.
+    ///
+    /// Relative to the released 0.17.0 `send`, the only differences are the
+    /// R9 null-id notification shape and the debug text: 0.17.0 parses an
+    /// `id: null` + `method` frame on the response path and skips it as an id
+    /// mismatch (`Response ID mismatch, waiting`), while this `send` hands it
+    /// to the noop callback (`Delivered notification (no id)`). Both keep
+    /// waiting for and return the matching response.
     pub async fn send(
         &mut self,
         request: &JsonRpcRequest,
@@ -184,12 +192,15 @@ impl JsonRpcTransport {
     /// server→client notification read while waiting to `on_notification`.
     ///
     /// A notification-shaped frame — the `id` key absent, or `"id": null`
-    /// together with a `method` (the R9 rule [`JsonRpcMessage`] uses) — that
-    /// parses as a [`JsonRpcNotification`] is handed to the callback and the
-    /// wait continues; one that does not parse is skipped with the same debug
-    /// log `send` has always used. A frame with an `id` (other than the
-    /// null-with-method notification shape) is parsed as the response and
-    /// returned when it matches `request`'s id.
+    /// together with a `method` — that parses as a [`JsonRpcNotification`] is
+    /// handed to the callback and the wait continues; one that does not parse
+    /// is skipped with `Skipping notification (no id)`. For legal JSON-RPC 2.0
+    /// frames the notification shape matches the R9 rule in [`JsonRpcMessage`];
+    /// a malformed frame carrying `result`/`error` is a Response in
+    /// `JsonRpcMessage` (which checks those first) but takes the notification
+    /// path here when `id` is null and a `method` is present. A frame with an
+    /// `id` (other than the null-with-method notification shape) is parsed as
+    /// the response and returned when it matches `request`'s id.
     ///
     /// The callback receives **every** notification on the wire, not only
     /// `tool.call_stdout`: filtering by method (e.g.
@@ -202,8 +213,9 @@ impl JsonRpcTransport {
     /// already arrived in the socket for the next read. Callback time counts
     /// toward the deadline budget. A callback that tries to borrow `self`
     /// again to call `send` / `send_with_notifications` is rejected at compile
-    /// time; this also rules out re-entering through a `Mutex` the caller
-    /// already locked to reach `self`.
+    /// time. Re-locking a `Mutex` the caller already holds is different: that
+    /// is a runtime deadlock, not a compile-time rejection, so a caller must
+    /// not hold such a lock across the callback.
     ///
     /// `on_notification` is a generic `F: FnMut(&JsonRpcNotification)`, not a
     /// `dyn` trait object: pass a closure by value (`|n| { ... }`) or a
@@ -284,10 +296,10 @@ impl JsonRpcTransport {
 
     /// Decode one line read while waiting for the response to `request_id`.
     ///
-    /// - notification-shaped (`id` absent, or `"id": null` with a `method`,
-    ///   matching the R9 rule [`JsonRpcMessage`] uses) + parses as
-    ///   [`JsonRpcNotification`] → deliver it to `on_notification` and keep
-    ///   waiting (`Ok(None)`);
+    /// - notification-shaped (`id` absent, or `"id": null` with a `method`;
+    ///   for legal JSON-RPC 2.0 frames this matches the R9 rule in
+    ///   [`JsonRpcMessage`]) + parses as [`JsonRpcNotification`] → deliver it
+    ///   to `on_notification` and keep waiting (`Ok(None)`);
     /// - notification-shaped + unparseable → keep skipping it like the old
     ///   wait loop did (`Ok(None)` after the debug log);
     /// - any other frame with an `id` → parse as [`JsonRpcResponse`];
@@ -301,6 +313,10 @@ impl JsonRpcTransport {
     where
         F: FnMut(&JsonRpcNotification),
     {
+        // For legal JSON-RPC 2.0 frames this agrees with `JsonRpcMessage`'s R9
+        // classification. A malformed frame that carries `result`/`error` is a
+        // Response in `JsonRpcMessage` (checked first) but takes the
+        // notification path here when `id` is null and a `method` is present.
         let id_absent = value.get("id").is_none();
         let id_null_with_method = value.get("id").is_some_and(serde_json::Value::is_null)
             && value.get("method").is_some();
