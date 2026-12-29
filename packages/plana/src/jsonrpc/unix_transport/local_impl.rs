@@ -169,22 +169,54 @@ impl JsonRpcTransport {
         )
     }
 
+    /// Send `request` and wait for the matching response, skipping every
+    /// `id`-less notification frame on the way (the legacy behavior; use
+    /// [`Self::send_with_notifications`] to observe them).
     pub async fn send(
         &mut self,
         request: &JsonRpcRequest,
         policy: TimeoutPolicy,
     ) -> Result<JsonRpcResponse> {
+        self.send_with_notifications(request, policy, &mut |_| {})
+            .await
+    }
+
+    /// Send `request` and wait for the matching response, delivering each
+    /// server→client notification read while waiting to `on_notification`.
+    ///
+    /// An `id`-less frame that parses as a [`JsonRpcNotification`] is handed
+    /// to the callback and the wait continues; one that does not parse is
+    /// skipped with the same debug log `send` has always used. A frame with
+    /// an `id` is parsed as the response and returned when it matches
+    /// `request`'s id.
+    ///
+    /// The callback receives **every** notification on the wire, not only
+    /// `tool.call_stdout`: filtering by method (e.g.
+    /// [`crate::jsonrpc::types::TOOL_CALL_STDOUT_METHOD`]) and by
+    /// `request_id` is the caller's job, so notifications belonging to other
+    /// requests are delivered, not dropped here.
+    ///
+    /// Only the unsplit [`JsonRpcTransport`] exposes this wait loop; the
+    /// split [`JsonRpcSender`] / [`JsonRpcReceiver`] pair has no `send` and
+    /// split callers drain notifications through [`JsonRpcReceiver::receive`].
+    pub async fn send_with_notifications(
+        &mut self,
+        request: &JsonRpcRequest,
+        policy: TimeoutPolicy,
+        on_notification: &mut dyn FnMut(&JsonRpcNotification),
+    ) -> Result<JsonRpcResponse> {
         match policy {
             TimeoutPolicy::Indefinite => {
                 let started_at = Instant::now();
                 debug!(started_at = ?started_at, policy = "Indefinite", "JSON-RPC send initiated");
-                self.write_and_read_indefinite(request, started_at).await
+                self.write_and_read_indefinite(request, started_at, on_notification)
+                    .await
             }
             TimeoutPolicy::Default => {
                 let started_at = Instant::now();
                 let deadline = started_at + Duration::from_secs(60);
                 debug!(started_at = ?started_at, deadline = ?deadline, policy = "Default", "JSON-RPC send initiated");
-                self.write_and_read_with_deadline(request, started_at, deadline)
+                self.write_and_read_with_deadline(request, started_at, deadline, on_notification)
                     .await
             }
             TimeoutPolicy::Persistent => {
@@ -194,13 +226,13 @@ impl JsonRpcTransport {
                     .unwrap_or(30);
                 let deadline = started_at + Duration::from_secs(secs);
                 debug!(started_at = ?started_at, deadline = ?deadline, policy = "Persistent", "JSON-RPC send initiated");
-                self.write_and_read_with_deadline(request, started_at, deadline)
+                self.write_and_read_with_deadline(request, started_at, deadline, on_notification)
                     .await
             }
             TimeoutPolicy::Deadline(deadline) => {
                 let started_at = Instant::now();
                 debug!(started_at = ?started_at, deadline = ?deadline, policy = "Deadline", "JSON-RPC send initiated");
-                self.write_and_read_with_deadline(request, started_at, deadline)
+                self.write_and_read_with_deadline(request, started_at, deadline, on_notification)
                     .await
             }
         }
@@ -218,10 +250,45 @@ impl JsonRpcTransport {
         Some(&response.id) == request_id.as_ref()
     }
 
+    /// Decode one line read while waiting for the response to `request_id`.
+    ///
+    /// - `id` absent + parses as [`JsonRpcNotification`] → deliver it to
+    ///   `on_notification` and keep waiting (`Ok(None)`);
+    /// - `id` absent + unparseable → keep skipping it like the old wait loop
+    ///   did (`Ok(None)` after the debug log);
+    /// - `id` present → parse as [`JsonRpcResponse`]; `Ok(Some(response))`
+    ///   only when the id matches, `Ok(None)` otherwise.
+    fn classify_waiting_frame(
+        value: serde_json::Value,
+        request_id: &Option<Id>,
+        method: &str,
+        on_notification: &mut dyn FnMut(&JsonRpcNotification),
+    ) -> Result<Option<JsonRpcResponse>> {
+        if value.get("id").is_none() {
+            match serde_json::from_value::<JsonRpcNotification>(value) {
+                Ok(notification) => {
+                    on_notification(&notification);
+                    debug!(method = %method, notification = %notification.method, "Delivered notification (no id)");
+                }
+                Err(e) => {
+                    debug!(method = %method, error = %e, "Skipping notification (no id)");
+                }
+            }
+            return Ok(None);
+        }
+        let response: JsonRpcResponse = serde_json::from_value(value)?;
+        if Self::check_id_match(request_id, &response) {
+            return Ok(Some(response));
+        }
+        debug!(method = %method, "Response ID mismatch, waiting");
+        Ok(None)
+    }
+
     async fn write_and_read_indefinite(
         &mut self,
         request: &JsonRpcRequest,
         started_at: Instant,
+        on_notification: &mut dyn FnMut(&JsonRpcNotification),
     ) -> Result<JsonRpcResponse> {
         let request_id = request.id.clone();
         let method = request.method.clone();
@@ -233,17 +300,13 @@ impl JsonRpcTransport {
                 Ok(Some(line)) => {
                     let value: serde_json::Value = serde_json::from_str(&line)
                         .with_context(|| format!("Failed to parse JSON-RPC message: {}", line))?;
-                    if value.get("id").is_none() {
-                        debug!(method = %method, "Skipping notification (no id)");
-                        continue;
-                    }
-                    let response: JsonRpcResponse = serde_json::from_value(value)?;
-                    if Self::check_id_match(&request_id, &response) {
+                    if let Some(response) =
+                        Self::classify_waiting_frame(value, &request_id, &method, on_notification)?
+                    {
                         let elapsed = started_at.elapsed();
                         debug!(method = %method, ?elapsed, "Received matching response");
                         return Ok(response);
                     }
-                    debug!(method = %method, "Response ID mismatch, waiting");
                 }
                 Ok(None) => {
                     bail!(
@@ -263,6 +326,7 @@ impl JsonRpcTransport {
         request: &JsonRpcRequest,
         started_at: Instant,
         deadline: Instant,
+        on_notification: &mut dyn FnMut(&JsonRpcNotification),
     ) -> Result<JsonRpcResponse> {
         let request_id = request.id.clone();
         let method = request.method.clone();
@@ -286,17 +350,13 @@ impl JsonRpcTransport {
                 Ok(Ok(Some(line))) => {
                     let value: serde_json::Value = serde_json::from_str(&line)
                         .with_context(|| format!("Failed to parse JSON-RPC message: {}", line))?;
-                    if value.get("id").is_none() {
-                        debug!(method = %method, "Skipping notification (no id)");
-                        continue;
-                    }
-                    let response: JsonRpcResponse = serde_json::from_value(value)?;
-                    if Self::check_id_match(&request_id, &response) {
+                    if let Some(response) =
+                        Self::classify_waiting_frame(value, &request_id, &method, on_notification)?
+                    {
                         let elapsed = started_at.elapsed();
                         debug!(method = %method, ?elapsed, "Received matching response");
                         return Ok(response);
                     }
-                    debug!(method = %method, "Response ID mismatch, waiting");
                 }
                 Ok(Ok(None)) => {
                     bail!(

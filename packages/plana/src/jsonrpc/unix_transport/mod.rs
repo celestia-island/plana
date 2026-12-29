@@ -17,6 +17,11 @@
 //! error, because the only Windows consumer (the scriptum TUI) used a
 //! WebSocket instead. A second consumer with no WebSocket to fall back on
 //! needs the pipe, so the stub is gone.
+//!
+//! Waiting for a response with [`JsonRpcTransport::send`] skips `id`-less
+//! notification frames; [`JsonRpcTransport::send_with_notifications`] hands
+//! each of them to a caller callback while it waits. Split callers use
+//! [`JsonRpcReceiver::receive`] to drain notifications themselves.
 
 pub mod local_impl;
 pub use local_impl::{

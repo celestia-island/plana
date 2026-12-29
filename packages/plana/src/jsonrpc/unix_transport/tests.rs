@@ -8,7 +8,9 @@ use anyhow::{bail, Context, Error, Result};
 use tempfile::TempDir;
 
 use super::local_impl::*;
-use crate::jsonrpc::types::{Id, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse};
+use crate::jsonrpc::types::{
+    Id, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, ToolCallStdoutParams,
+};
 
 /// The backend that works on every target is the one under test here.
 ///
@@ -327,6 +329,284 @@ async fn an_expired_deadline_names_the_method() -> Result<()> {
         "the timeout error names the method: {text}"
     );
 
+    server_handle.await??;
+    Ok(())
+}
+
+/// `send_with_notifications` must hand each server→client notification to the
+/// callback while the response is still pending, in wire order. The server
+/// sends the response only after the callback has acknowledged both lines, so
+/// a client that buffers notifications until the response arrives cannot finish
+/// this test.
+///
+/// MUT:stdout-notifications-dropped (skipping an `id`-less frame without
+/// invoking the callback leaves the callback list empty and the server waiting
+/// for the acknowledgement; red); MUT:stdout-notifications-delayed (buffering
+/// the notifications and invoking them only after the response is read
+/// starves the server's acknowledgement; red).
+#[tokio::test]
+async fn send_with_notifications_delivers_stdout_lines_before_the_response() -> Result<()> {
+    let dir = TempDir::new()?;
+    let socket_path = dir.path().join("stdout-delivery.sock");
+    let server = JsonRpcServer::bind_local(&socket_path)?;
+
+    let (ack_tx, mut ack_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let server_handle = tokio::spawn(async move {
+        let mut transport = server.accept().await?;
+        let msg = transport.receive().await?.context("expected request")?;
+        let req = match msg {
+            IncomingMessage::Request(req) => req,
+            other => bail!("expected a request, got {other:?}"),
+        };
+        let request_id = req.id.clone().context("request id")?;
+        for line in ["line1\n", "line2\n"] {
+            transport
+                .send_notification(&JsonRpcNotification::tool_call_stdout(
+                    request_id.clone(),
+                    line,
+                ))
+                .await?;
+            let ack = tokio::time::timeout(std::time::Duration::from_secs(2), ack_rx.recv())
+                .await
+                .context("client must deliver the notification before the response")?;
+            assert!(ack.is_some(), "the acknowledgement channel must stay open");
+        }
+        let response = JsonRpcResponse::success(request_id, serde_json::json!({ "ok": true }));
+        transport.send_response(&response).await?;
+        Ok::<_, Error>(())
+    });
+
+    let mut client = JsonRpcTransport::connect_local(&socket_path).await?;
+    let request = JsonRpcRequest::new_raw("tool.call", Some(serde_json::json!({})));
+    let request_id = request.id.clone().context("request id")?;
+    let mut seen: Vec<(Id, String)> = Vec::new();
+    let mut response_delivered = false;
+    let mut callback_saw_response_pending = false;
+    let mut on_notification = |notification: &JsonRpcNotification| {
+        callback_saw_response_pending = !response_delivered;
+        let params = ToolCallStdoutParams::try_from(notification)
+            .expect("callback notification parses as ToolCallStdoutParams");
+        seen.push((params.request_id, params.delta));
+        ack_tx.send(()).expect("ack channel open");
+    };
+    let response = client
+        .send_with_notifications(&request, TimeoutPolicy::Default, &mut on_notification)
+        .await?;
+    response_delivered = true;
+    assert!(
+        response_delivered,
+        "the response has been returned by the time the call completes"
+    );
+
+    assert!(
+        callback_saw_response_pending,
+        "the callback must run while the response is still pending"
+    );
+    assert_eq!(
+        seen,
+        vec![
+            (request_id.clone(), "line1\n".to_string()),
+            (request_id.clone(), "line2\n".to_string()),
+        ],
+        "both stdout lines arrive in order before the response"
+    );
+    assert_eq!(
+        response.result,
+        Some(serde_json::json!({ "ok": true })),
+        "the response is still returned correctly"
+    );
+    assert_eq!(response.id, request_id);
+    server_handle.await??;
+    Ok(())
+}
+
+/// The deadline wait path (`TimeoutPolicy::Deadline`) delivers notifications
+/// the same way as the default path.
+#[tokio::test]
+async fn send_with_notifications_delivers_notifications_with_a_deadline() -> Result<()> {
+    let dir = TempDir::new()?;
+    let socket_path = dir.path().join("stdout-deadline.sock");
+    let server = JsonRpcServer::bind_local(&socket_path)?;
+
+    let server_handle = tokio::spawn(async move {
+        let mut transport = server.accept().await?;
+        let msg = transport.receive().await?.context("expected request")?;
+        let req = match msg {
+            IncomingMessage::Request(req) => req,
+            other => bail!("expected a request, got {other:?}"),
+        };
+        let request_id = req.id.clone().context("request id")?;
+        transport
+            .send_notification(&JsonRpcNotification::tool_call_stdout(
+                request_id.clone(),
+                "deadline-line\n",
+            ))
+            .await?;
+        let response =
+            JsonRpcResponse::success(request_id, serde_json::json!({ "which": "deadline" }));
+        transport.send_response(&response).await?;
+        Ok::<_, Error>(())
+    });
+
+    let mut client = JsonRpcTransport::connect_local(&socket_path).await?;
+    let request = JsonRpcRequest::new_raw("tool.call", Some(serde_json::json!({})));
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut lines = Vec::new();
+    let response = client
+        .send_with_notifications(&request, TimeoutPolicy::Deadline(deadline), &mut |notif| {
+            let params = ToolCallStdoutParams::try_from(notif)
+                .expect("deadline notification parses as ToolCallStdoutParams");
+            lines.push(params.delta);
+        })
+        .await?;
+    assert_eq!(lines, vec!["deadline-line\n".to_string()]);
+    assert_eq!(
+        response.result,
+        Some(serde_json::json!({ "which": "deadline" }))
+    );
+    server_handle.await??;
+    Ok(())
+}
+
+/// The transport does not filter by request id: a `tool.call_stdout`
+/// notification naming another request still reaches the callback, and the
+/// documented filtering (method / `request_id`) is left to the caller.
+#[tokio::test]
+async fn send_with_notifications_delivers_notifications_for_other_request_ids() -> Result<()> {
+    let dir = TempDir::new()?;
+    let socket_path = dir.path().join("stdout-other-id.sock");
+    let server = JsonRpcServer::bind_local(&socket_path)?;
+
+    let server_handle = tokio::spawn(async move {
+        let mut transport = server.accept().await?;
+        let msg = transport.receive().await?.context("expected request")?;
+        let req = match msg {
+            IncomingMessage::Request(req) => req,
+            other => bail!("expected a request, got {other:?}"),
+        };
+        let request_id = req.id.clone().context("request id")?;
+        transport
+            .send_notification(&JsonRpcNotification::tool_call_stdout(
+                Id::String("other-request".into()),
+                "foreign\n",
+            ))
+            .await?;
+        let response = JsonRpcResponse::success(request_id, serde_json::json!({ "ok": true }));
+        transport.send_response(&response).await?;
+        Ok::<_, Error>(())
+    });
+
+    let mut client = JsonRpcTransport::connect_local(&socket_path).await?;
+    let request = JsonRpcRequest::new_raw("tool.call", Some(serde_json::json!({})));
+    let mut seen: Vec<(Id, String)> = Vec::new();
+    let response = client
+        .send_with_notifications(&request, TimeoutPolicy::Default, &mut |notif| {
+            let params = ToolCallStdoutParams::try_from(notif)
+                .expect("foreign notification parses as ToolCallStdoutParams");
+            seen.push((params.request_id, params.delta));
+        })
+        .await?;
+    assert_eq!(
+        seen,
+        vec![(Id::String("other-request".into()), "foreign\n".to_string())],
+        "notifications for another request_id are delivered unfiltered"
+    );
+    assert!(response.result.is_some());
+    server_handle.await??;
+    Ok(())
+}
+
+/// Compatibility regression: the legacy `send` still skips `id`-less
+/// notifications (their content never reaches the caller) and returns the
+/// matching response.
+///
+/// MUT:legacy-send-surfaces-notifications (giving `send` a non-noop callback —
+/// e.g. one that panics on delivery — turns this test red).
+#[tokio::test]
+async fn legacy_send_skips_notifications_and_returns_the_response() -> Result<()> {
+    let dir = TempDir::new()?;
+    let socket_path = dir.path().join("stdout-legacy-send.sock");
+    let server = JsonRpcServer::bind_local(&socket_path)?;
+
+    let server_handle = tokio::spawn(async move {
+        let mut transport = server.accept().await?;
+        let msg = transport.receive().await?.context("expected request")?;
+        let req = match msg {
+            IncomingMessage::Request(req) => req,
+            other => bail!("expected a request, got {other:?}"),
+        };
+        let request_id = req.id.clone().context("request id")?;
+        for line in ["legacy1\n", "legacy2\n"] {
+            transport
+                .send_notification(&JsonRpcNotification::tool_call_stdout(
+                    request_id.clone(),
+                    line,
+                ))
+                .await?;
+        }
+        let response =
+            JsonRpcResponse::success(request_id, serde_json::json!({ "which": "legacy" }));
+        transport.send_response(&response).await?;
+        Ok::<_, Error>(())
+    });
+
+    let mut client = JsonRpcTransport::connect_local(&socket_path).await?;
+    let request = JsonRpcRequest::new_raw("tool.call", Some(serde_json::json!({})));
+    let response = client.send(&request, TimeoutPolicy::Default).await?;
+    assert_eq!(
+        response.result,
+        Some(serde_json::json!({ "which": "legacy" })),
+        "legacy send still returns the matching response after skipping notifications"
+    );
+    server_handle.await??;
+    Ok(())
+}
+
+/// The callback receives every notification on the wire, not only
+/// `tool.call_stdout`: an unknown method still reaches it, and `TryFrom`
+/// reports that its params are not a stdout notification.
+#[tokio::test]
+async fn send_with_notifications_delivers_unknown_methods_and_try_from_rejects_them() -> Result<()>
+{
+    let dir = TempDir::new()?;
+    let socket_path = dir.path().join("stdout-unknown.sock");
+    let server = JsonRpcServer::bind_local(&socket_path)?;
+
+    let server_handle = tokio::spawn(async move {
+        let mut transport = server.accept().await?;
+        let msg = transport.receive().await?.context("expected request")?;
+        let req = match msg {
+            IncomingMessage::Request(req) => req,
+            other => bail!("expected a request, got {other:?}"),
+        };
+        let request_id = req.id.clone().context("request id")?;
+        transport
+            .send_notification(&JsonRpcNotification::new_raw(
+                "event.unknown",
+                Some(serde_json::json!({ "msg": "hi" })),
+            ))
+            .await?;
+        let response = JsonRpcResponse::success(request_id, serde_json::json!({ "ok": true }));
+        transport.send_response(&response).await?;
+        Ok::<_, Error>(())
+    });
+
+    let mut client = JsonRpcTransport::connect_local(&socket_path).await?;
+    let request = JsonRpcRequest::new_raw("tool.call", Some(serde_json::json!({})));
+    let mut methods = Vec::new();
+    let mut stdout_parse_rejected = false;
+    let response = client
+        .send_with_notifications(&request, TimeoutPolicy::Default, &mut |notif| {
+            methods.push(notif.method.clone());
+            stdout_parse_rejected = ToolCallStdoutParams::try_from(notif).is_err();
+        })
+        .await?;
+    assert_eq!(methods, vec!["event.unknown".to_string()]);
+    assert!(
+        stdout_parse_rejected,
+        "TryFrom must reject a notification of another method"
+    );
+    assert!(response.result.is_some());
     server_handle.await??;
     Ok(())
 }
