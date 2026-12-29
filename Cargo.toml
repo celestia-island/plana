@@ -96,11 +96,18 @@ aes-gcm = "^0.10"
 axum = { version = "^0.8", features = ["ws"] }
 base64 = "^0.23"
 bollard = "^0.21"
+# Transfer compression primitives (`transfer_codec`): brotli quality-11
+# encoder for precompressed sibling files. Already resolved in the graph
+# via tauri.
+brotli = "^9"
 bytes = "^1"
 chrono = { version = "^0.4", features = ["serde", "clock"] }
 dashmap = "^6"
 dirs = "^7"
 dotenvy = "^0.15"
+# gzip encoder (flate2 best) for the same sibling mechanism; the default
+# miniz_oxide backend is the one already resolved in the graph.
+flate2 = "^1"
 futures = "^0.3"
 hex = "^0.4"
 # HMAC-SHA256 request signing (plana-billing's `client` feature: the ERP
