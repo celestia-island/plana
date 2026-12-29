@@ -6,11 +6,11 @@ name = "plana-domain-skills"
 # copy, and keeping both lines in one graph splits type identity (E0053 /
 # E0308 downstream). 0.16.1 carries nothing but the ^0.16 requirement. It
 # no longer tracks [workspace.package], so the next wave moves this line
-# with it. 0.16.1 → 0.16.2 is a plana-state-sync ^0.17 re-ship: the
-# published 0.16.1 still requires ^0.16, and a consumer whose graph unifies
-# on state-sync 0.17 (plana #710 moved the pin) would otherwise carry both
+# with it. 0.16.2 → 0.16.3 is a plana-state-sync ^0.18 re-ship: the
+# published 0.16.2 still requires ^0.17, and a consumer whose graph unifies
+# on state-sync 0.18 (the T1e wave moved the pin) would otherwise carry both
 # generations of it in one graph.
-version = "0.16.2"
+version = "0.16.3"
 edition.workspace = true
 rust-version.workspace = true
 publish = true
