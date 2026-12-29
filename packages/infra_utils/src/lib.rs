@@ -18,6 +18,10 @@
 //!   and bridging sync ↔ async boundaries.
 //! - **`secret_box`** — AES-256-GCM sealing for at-rest credential columns
 //!   (provider API keys and friends), shared by the services that store them.
+//! - **`transfer_codec`** — transfer-compression primitives: `Accept-Encoding`
+//!   negotiation and precompressed sibling files (`.br` / `.gz`) for large
+//!   payloads (e.g. digital-twin models), written atomically behind a saving
+//!   bar.
 //!
 //! Design principle: these are *policy-free* mechanisms. The circuit breaker doesn't
 //! decide which calls should be protected — the caller does. The pubsub bus doesn't
@@ -37,6 +41,7 @@ pub mod secret_box;
 pub mod soc;
 pub mod tenant;
 pub mod thread_audit;
+pub mod transfer_codec;
 
 pub use kv::{
     InMemoryKvStore, InProcessTransport, KvError, KvStore, KvWatchEvent, SharedKvStore,
