@@ -173,7 +173,7 @@ pub struct VersionReport {
 
 /// Wire method name of the JSON-RPC twin of `/health`. Every backend
 /// registers this method and answers with [`VersionReport`].
-pub const SERVICE_INFO_METHOD: &str = "Service.Info";
+pub const SERVICE_INFO_METHOD: &str = "service.info";
 
 /// Network context from the incoming request.
 #[derive(Debug, Clone, Serialize, TS)]

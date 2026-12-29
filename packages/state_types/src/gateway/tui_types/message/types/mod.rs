@@ -2549,7 +2549,7 @@ mod tests {
     #[test]
     fn jsonrpc_path_accepts_numeric_timestamp() {
         let parsed = plana::jsonrpc::deserialize_from_jsonrpc::<Message>(
-            r#"{"jsonrpc":"2.0","method":"Sync.UserMessage","params":{"sender_id":"u","content":"c","timestamp":1770000000000}}"#,
+            r#"{"jsonrpc":"2.0","method":"sync.userMessage","params":{"sender_id":"u","content":"c","timestamp":1770000000000}}"#,
         )
         .expect("jsonrpc parse must succeed");
 
@@ -3283,7 +3283,7 @@ mod tests {
 
         // A minted secret must survive the jsonrpc bridge path.
         let parsed = plana::jsonrpc::deserialize_from_jsonrpc::<Message>(
-            r#"{"jsonrpc":"2.0","method":"Sync.RegisterPolemosDeviceResponse","params":{"success":true,"error":null,"device":null,"registration_secret":"fixture-not-a-credential-0123456789"}}"#,
+            r#"{"jsonrpc":"2.0","method":"sync.registerPolemosDeviceResponse","params":{"success":true,"error":null,"device":null,"registration_secret":"fixture-not-a-credential-0123456789"}}"#,
         )
         .expect("jsonrpc parse must succeed");
         let Some(Message::Sync(sync)) = parsed else {
@@ -3331,7 +3331,7 @@ mod tests {
         assert!(extra_sources.is_none(), "absent field must read as None");
 
         let parsed = plana::jsonrpc::deserialize_from_jsonrpc::<Message>(
-            r#"{"jsonrpc":"2.0","method":"Sync.OpenWorkspace","params":{"uri":"git://https://github.com/org/repo.git","extra_sources":["git://https://github.com/org/other.git","ssh://gpu-node/opt/data"]}}"#,
+            r#"{"jsonrpc":"2.0","method":"sync.openWorkspace","params":{"uri":"git://https://github.com/org/repo.git","extra_sources":["git://https://github.com/org/other.git","ssh://gpu-node/opt/data"]}}"#,
         )
         .expect("jsonrpc parse must succeed");
         let Some(Message::Sync(sync)) = parsed else {
@@ -3680,7 +3680,7 @@ mod swarm_cursor_tests {
         }));
 
         let (method, params) = plana::jsonrpc::core_message_to_method_and_params(&msg);
-        assert_eq!(method, "Sync.SwarmCursorProjection");
+        assert_eq!(method, "sync.swarmCursorProjection");
         let params = params.expect("projection carries params");
         assert_eq!(
             params.get("stage").and_then(|v| v.as_str()),
@@ -3881,10 +3881,31 @@ mod sync_method_table_tests {
             .collect()
     }
 
+    /// The wire spelling of a `SyncMessage` variant since 2026-12-29:
+    /// lowerCamel (`RequestFullSnapshot` -> `sync.requestFullSnapshot`).
+    fn sync_wire(variant: &str) -> String {
+        let mut chars = variant.chars();
+        let first = chars
+            .next()
+            .map(|c| c.to_ascii_lowercase())
+            .unwrap_or_default();
+        format!("sync.{first}{}", chars.as_str())
+    }
+
+    /// The UpperCamel variant name behind a lowerCamel wire action
+    /// (`requestFullSnapshot` -> `RequestFullSnapshot`), for the tables that
+    /// are keyed by variant name.
+    fn sync_variant_name(action: &str) -> String {
+        let mut chars = action.chars();
+        let first = chars
+            .next()
+            .map(|c| c.to_ascii_uppercase())
+            .unwrap_or_default();
+        format!("{first}{}", chars.as_str())
+    }
+
     fn parse_sync_method(name: &str) -> Option<plana::jsonrpc::Method> {
-        format!("Sync.{name}")
-            .parse::<plana::jsonrpc::Method>()
-            .ok()
+        sync_wire(name).parse::<plana::jsonrpc::Method>().ok()
     }
 
     #[test]
@@ -3897,7 +3918,7 @@ mod sync_method_table_tests {
             match parse_sync_method(variant) {
                 Some(method) => assert_eq!(
                     method.method_name(),
-                    format!("Sync.{variant}"),
+                    sync_wire(variant),
                     "{variant} parsed to a different wire name"
                 ),
                 None => missing.push(*variant),
@@ -3922,9 +3943,10 @@ mod sync_method_table_tests {
         for method in plana::jsonrpc::pending::SyncMethod::iter() {
             let wire = method.wire();
             let name = wire
-                .strip_prefix("Sync.")
-                .expect("every Sync namespace entry carries the Sync. prefix");
-            if variants.contains(name) || exceptions.contains_key(name) {
+                .strip_prefix("sync.")
+                .expect("every Sync namespace entry carries the sync. prefix");
+            let name = sync_variant_name(name);
+            if variants.contains(name.as_str()) || exceptions.contains_key(name.as_str()) {
                 continue;
             }
             unaccounted.push(name);
@@ -3992,8 +4014,10 @@ mod sync_method_table_tests {
             };
             let wire = reply.wire();
             let name = wire
-                .strip_prefix("Sync.")
-                .expect("every Sync namespace entry carries the Sync. prefix");
+                .strip_prefix("sync.")
+                .expect("every Sync namespace entry carries the sync. prefix");
+            let name = sync_variant_name(name);
+            let name = name.as_str();
             if !variants.contains(name) && !exceptions.contains_key(name) {
                 dangling.push((method.wire(), wire));
             }
@@ -4400,8 +4424,10 @@ mod sync_method_table_tests {
         for method in plana::jsonrpc::pending::SyncMethod::iter() {
             let wire = method.wire();
             let name = wire
-                .strip_prefix("Sync.")
-                .expect("every Sync namespace entry carries the Sync. prefix");
+                .strip_prefix("sync.")
+                .expect("every Sync namespace entry carries the sync. prefix");
+            let name = sync_variant_name(name);
+            let name = name.as_str();
             let Some(prose_text) = prose.get(name) else {
                 continue; // table-only entry, covered by TABLE_ONLY_EXCEPTIONS
             };
@@ -4479,16 +4505,19 @@ mod sync_method_table_tests {
         for method in plana::jsonrpc::pending::SyncMethod::iter() {
             let wire = method.wire();
             let name = wire
-                .strip_prefix("Sync.")
-                .expect("every Sync namespace entry carries the Sync. prefix");
+                .strip_prefix("sync.")
+                .expect("every Sync namespace entry carries the sync. prefix");
+            let name = sync_variant_name(name);
+            let name = name.as_str();
             let Some(prose_text) = prose.get(name) else {
                 continue;
             };
             let declared = method.response().map(|r| {
-                r.wire()
-                    .strip_prefix("Sync.")
-                    .expect("reply carries the Sync. prefix")
-                    .to_string()
+                let reply_action = r
+                    .wire()
+                    .strip_prefix("sync.")
+                    .expect("reply carries the sync. prefix");
+                sync_variant_name(reply_action)
             });
             match (answered_by.captures(prose_text), declared) {
                 (Some(c), Some(table_reply)) => {
@@ -4535,35 +4564,36 @@ mod sync_method_table_tests {
         // and belong in CLIENT_TO_SERVER_WITHOUT_REPLY).
         use strum::IntoEnumIterator;
         let classified = exception_names(SYNC_REQ_WITHOUT_TYPED_REPLY);
-        let mut unclassified = Vec::new();
-        let mut stale = Vec::new();
-        let mut not_a_request = Vec::new();
+        let mut unclassified: Vec<String> = Vec::new();
+        let mut stale: Vec<String> = Vec::new();
+        let mut not_a_request: Vec<String> = Vec::new();
         for method in plana::jsonrpc::pending::SyncMethod::iter() {
             let wire = method.wire();
             let name = wire
-                .strip_prefix("Sync.")
-                .expect("every Sync namespace entry carries the Sync. prefix");
+                .strip_prefix("sync.")
+                .expect("every Sync namespace entry carries the sync. prefix");
+            let name = sync_variant_name(name);
             let is_sync_req = matches!(method.kind(), plana::jsonrpc::MessageKind::SyncReq);
             let paired = method.response().is_some();
             match (is_sync_req, paired) {
                 (true, false) => {
-                    if !classified.contains(name) {
-                        unclassified.push(name);
+                    if !classified.contains(name.as_str()) {
+                        unclassified.push(name.clone());
                     }
                 }
                 (_, true) => {
                     // A paired entry has nothing to explain; listing it here
                     // would hide the very ambiguity this table exists for.
-                    if classified.contains(name) {
-                        stale.push(name);
+                    if classified.contains(name.as_str()) {
+                        stale.push(name.clone());
                     }
                 }
                 (false, false) => {
                     // A OneWay entry is not this shape either: nothing comes
                     // back on its id, so there is no untyped answer to
                     // explain here (that is CLIENT_TO_SERVER_WITHOUT_REPLY).
-                    if classified.contains(name) {
-                        not_a_request.push(name);
+                    if classified.contains(name.as_str()) {
+                        not_a_request.push(name.clone());
                     }
                 }
             }

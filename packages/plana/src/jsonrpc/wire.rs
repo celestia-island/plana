@@ -1361,7 +1361,7 @@ mod tests {
 
     #[test]
     fn event_has_no_uuid() {
-        let frame = Frame::event("Sync.AgentPatch", Some(json!({ "a": 1 })));
+        let frame = Frame::event("sync.agentPatch", Some(json!({ "a": 1 })));
         frame.validate().expect("valid event");
         let wire = serde_json::to_value(&frame).expect("serialize");
         assert!(wire.get("id").is_none());
@@ -1448,7 +1448,7 @@ mod tests {
         let frame = Frame::from_legacy_request(request.clone());
         assert_eq!(frame.to_legacy_request().expect("request shape"), request);
 
-        let notification = JsonRpcNotification::new_raw("Base.Heartbeat", None);
+        let notification = JsonRpcNotification::new_raw("base.heartbeat", None);
         let frame = Frame::from_legacy_notification(notification.clone());
         assert_eq!(
             frame.to_legacy_notification().expect("notification shape"),

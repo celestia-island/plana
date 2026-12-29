@@ -47,11 +47,11 @@ pub use tree::{PatchEvent, ScopeKey, ScopeOwner, StateTree};
 // ═══════════════════════════════════════════════════════════════
 
 /// JSON-RPC method name for state patch notifications.
-pub const METHOD_STATE_PATCH: &str = "Sync.StatePatch";
+pub const METHOD_STATE_PATCH: &str = "sync.statePatch";
 /// JSON-RPC method name for state snapshot notifications.
-pub const METHOD_STATE_SNAPSHOT: &str = "Sync.StateSnapshot";
+pub const METHOD_STATE_SNAPSHOT: &str = "sync.stateSnapshot";
 /// JSON-RPC method name for channel event notifications.
-pub const METHOD_CHANNEL_EVENT: &str = "Sync.ChannelEvent";
+pub const METHOD_CHANNEL_EVENT: &str = "sync.channelEvent";
 
 /// RPC method for subscribing to state viewports.
 pub const RPC_STATE_SUBSCRIBE: &str = "state.subscribe";
@@ -72,32 +72,32 @@ pub const SNAPSHOT_TICK_SECS: u64 = 3;
 /// State-snapshot methods are deliberately excluded (they belong to the
 /// sync context, not the push context).
 pub const ALL_TOPICS: &[(&str, &str)] = &[
-    ("Sync.AgentStreamingChunk", "agent_streaming"),
-    ("Sync.AgentThinkingStep", "agent_thinking"),
-    ("Sync.AgentToolCall", "agent_tool_call"),
-    ("Sync.ToolResult", "tool_result"),
-    ("Sync.ToolStream", "tool_stream"),
-    ("Sync.SkillChainStart", "skill_chain"),
-    ("Sync.SkillChainStep", "skill_chain"),
-    ("Sync.SkillChainComplete", "skill_chain"),
-    ("Sync.YoloCycleStep", "yolo_cycle"),
-    ("Sync.YoloCycleComplete", "yolo_cycle"),
-    ("Sync.TaskCreated", "task"),
-    ("Sync.TaskStatusUpdate", "task"),
-    ("Sync.ServerLogEntry", "server_logs"),
-    ("Sync.ContainerLogEntry", "container_logs"),
-    ("Sync.AgentReport", "reports"),
-    ("Sync.IndustrialTelemetryPush", "industrial_telemetry"),
-    ("Sync.IndustrialAlarmPush", "industrial_alarm"),
+    ("sync.agentStreamingChunk", "agent_streaming"),
+    ("sync.agentThinkingStep", "agent_thinking"),
+    ("sync.agentToolCall", "agent_tool_call"),
+    ("sync.toolResult", "tool_result"),
+    ("sync.toolStream", "tool_stream"),
+    ("sync.skillChainStart", "skill_chain"),
+    ("sync.skillChainStep", "skill_chain"),
+    ("sync.skillChainComplete", "skill_chain"),
+    ("sync.yoloCycleStep", "yolo_cycle"),
+    ("sync.yoloCycleComplete", "yolo_cycle"),
+    ("sync.taskCreated", "task"),
+    ("sync.taskStatusUpdate", "task"),
+    ("sync.serverLogEntry", "server_logs"),
+    ("sync.containerLogEntry", "container_logs"),
+    ("sync.agentReport", "reports"),
+    ("sync.industrialTelemetryPush", "industrial_telemetry"),
+    ("sync.industrialAlarmPush", "industrial_alarm"),
     (
-        "Sync.IndustrialWriteApprovalPush",
+        "sync.industrialWriteApprovalPush",
         "industrial_write_approval",
     ),
-    ("Sync.HumanReviewRequest", "human_review"),
-    ("Sync.SystemMessage", "system_notification"),
-    ("Sync.AudioPullProgress", "audio_pull_progress"),
-    ("Sync.VoiceEngineProgress", "voice_engine_progress"),
-    ("Sync.SwarmCursorProjection", "swarm_cursor"),
+    ("sync.humanReviewRequest", "human_review"),
+    ("sync.systemMessage", "system_notification"),
+    ("sync.audioPullProgress", "audio_pull_progress"),
+    ("sync.voiceEngineProgress", "voice_engine_progress"),
+    ("sync.swarmCursorProjection", "swarm_cursor"),
 ];
 
 /// Look up the channel topic name for a given JSON-RPC method.
@@ -116,7 +116,7 @@ mod topic_tests {
     #[test]
     fn system_message_maps_to_system_notification_topic() {
         assert_eq!(
-            topic_for_method("Sync.SystemMessage"),
+            topic_for_method("sync.systemMessage"),
             Some("system_notification")
         );
     }
@@ -124,7 +124,7 @@ mod topic_tests {
     #[test]
     fn voice_engine_progress_maps_to_its_topic() {
         assert_eq!(
-            topic_for_method("Sync.VoiceEngineProgress"),
+            topic_for_method("sync.voiceEngineProgress"),
             Some("voice_engine_progress")
         );
     }
@@ -132,13 +132,13 @@ mod topic_tests {
     #[test]
     fn swarm_cursor_projection_maps_to_its_topic() {
         assert_eq!(
-            topic_for_method("Sync.SwarmCursorProjection"),
+            topic_for_method("sync.swarmCursorProjection"),
             Some("swarm_cursor")
         );
     }
 
     #[test]
     fn tool_stream_maps_to_its_topic() {
-        assert_eq!(topic_for_method("Sync.ToolStream"), Some("tool_stream"));
+        assert_eq!(topic_for_method("sync.toolStream"), Some("tool_stream"));
     }
 }

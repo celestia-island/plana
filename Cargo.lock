@@ -6628,7 +6628,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "plana"
-version = "0.17.2"
+version = "0.17.3"
 dependencies = [
  "anyhow",
  "axum",
@@ -6815,7 +6815,7 @@ dependencies = [
 
 [[package]]
 name = "plana-dispatch-client"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "async-trait",
  "hex",
@@ -7058,7 +7058,7 @@ dependencies = [
 
 [[package]]
 name = "plana-rpc-client"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "axum",
  "futures",
@@ -7081,7 +7081,7 @@ dependencies = [
 
 [[package]]
 name = "plana-rpc-server"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "axum",
  "futures",
@@ -7114,7 +7114,7 @@ dependencies = [
 
 [[package]]
 name = "plana-state-sync"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "anyhow",
  "chrono",

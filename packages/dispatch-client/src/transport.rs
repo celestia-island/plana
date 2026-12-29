@@ -277,7 +277,7 @@ mod tests {
         let missing = dir.path().join("missing.sock");
         let transport =
             IpcSocketTransport::with_timeouts(missing.to_string_lossy().to_string(), 2, 2);
-        let request = JsonRpcRequest::new_raw("System.Ping", None);
+        let request = JsonRpcRequest::new_raw("system.ping", None);
         let error = transport.call(request).await.expect_err("must fail");
         assert!(
             matches!(error, TransportError::Connect(_)),

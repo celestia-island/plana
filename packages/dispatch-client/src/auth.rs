@@ -15,12 +15,12 @@
 /// The broker executes the single `command` string with `sh -c` and answers
 /// with `{exit_code, stdout, stderr}` (spec §4.1, fact F6). Structured argv
 /// is *not* part of the protocol and must not be invented here.
-pub const METHOD_COMMAND_EXEC: &str = "Command.Exec";
+pub const METHOD_COMMAND_EXEC: &str = "command.exec";
 
 /// JSON-RPC method used as the connectivity probe against the broker
-/// (`System.Ping`). The deployment runbook uses one ping to verify the route
+/// (`system.ping`). The deployment runbook uses one ping to verify the route
 /// after a token rotation (spec §7 decision two, rotation memo).
-pub const METHOD_SYSTEM_PING: &str = "System.Ping";
+pub const METHOD_SYSTEM_PING: &str = "system.ping";
 
 /// Top-level params field that carries the request-scoped shared token when
 /// one is configured. The broker is expected to strip this field before the
@@ -30,9 +30,9 @@ pub const AUTH_PARAM_KEY: &str = "auth";
 
 /// JSON-RPC method the outer-shell handshake rides (`System.Info`). It is
 /// the identity method that requires credentials, so it is the one a binding
-/// service challenges; the credential-free `System.Ping` proves only that
+/// service challenges; the credential-free `system.ping` proves only that
 /// *something* listens on the path.
-pub const METHOD_SYSTEM_INFO: &str = "System.Info";
+pub const METHOD_SYSTEM_INFO: &str = "system.info";
 
 /// Environment variable through which the deployment injects the static
 /// shared token (spec §3.2 / §7 decision two).
@@ -64,8 +64,8 @@ mod tests {
 
     #[test]
     fn method_names_match_the_evernight_surface() {
-        assert_eq!(METHOD_COMMAND_EXEC, "Command.Exec");
-        assert_eq!(METHOD_SYSTEM_PING, "System.Ping");
+        assert_eq!(METHOD_COMMAND_EXEC, "command.exec");
+        assert_eq!(METHOD_SYSTEM_PING, "system.ping");
     }
 
     #[test]
@@ -86,7 +86,7 @@ mod tests {
 
     #[test]
     fn system_info_is_the_credentialed_identity_method() {
-        assert_eq!(METHOD_SYSTEM_INFO, "System.Info");
+        assert_eq!(METHOD_SYSTEM_INFO, "system.info");
         assert_ne!(METHOD_SYSTEM_INFO, METHOD_SYSTEM_PING);
     }
 

@@ -105,7 +105,7 @@ impl GatewayMethod {
     pub const SYNC_AGENT_REPORT: Self = Self::Sync("AgentReport");
     /// `Sync.AgentTransfer` — server push announcing a skill hand-off from
     /// `from_skill` to `to_skill` inside one agent. This is the only constant
-    /// whose string the parser does not map back, so `"Sync.AgentTransfer"`
+    /// whose string the parser does not map back, so `"sync.agentTransfer"`
     /// round-trips as `Extension` (see the `FromStr` impl).
     pub const SYNC_AGENT_TRANSFER: Self = Self::Sync("AgentTransfer");
     /// `Sync.AskHumanRequest` — server push asking a human to answer `question`
@@ -275,22 +275,24 @@ impl GatewayMethod {
     /// namespaces, the raw consumer string for `Extension`. Owned rather than
     /// `&'static str` because an extension method string is not static.
     pub fn as_str(&self) -> String {
+        // Wire names are lowerCamel since 2026-12-29 (`sync.workspaceStatus`):
+        // both the namespace and the action fold their first letter down.
         match self {
-            Self::Sync(action) => format!("Sync.{}", action),
-            Self::Base(action) => format!("Base.{}", action),
-            Self::Agent(action) => format!("Agent.{}", action),
-            Self::Tool(action) => format!("Tool.{}", action),
-            Self::Skill(action) => format!("Skill.{}", action),
-            Self::Node(action) => format!("Node.{}", action),
-            Self::Monitor(action) => format!("Monitor.{}", action),
-            Self::Conversation(action) => format!("Conversation.{}", action),
-            Self::Device(action) => format!("Device.{}", action),
-            Self::Screen(action) => format!("Screen.{}", action),
-            Self::Cli(action) => format!("Cli.{}", action),
-            Self::Trigger(action) => format!("Trigger.{}", action),
-            Self::Sensor(action) => format!("Sensor.{}", action),
-            Self::Discovery(action) => format!("Discovery.{}", action),
-            Self::Command(action) => format!("Command.{}", action),
+            Self::Sync(action) => format!("sync.{}", wire_action_lower(action)),
+            Self::Base(action) => format!("base.{}", wire_action_lower(action)),
+            Self::Agent(action) => format!("agent.{}", wire_action_lower(action)),
+            Self::Tool(action) => format!("tool.{}", wire_action_lower(action)),
+            Self::Skill(action) => format!("skill.{}", wire_action_lower(action)),
+            Self::Node(action) => format!("node.{}", wire_action_lower(action)),
+            Self::Monitor(action) => format!("monitor.{}", wire_action_lower(action)),
+            Self::Conversation(action) => format!("conversation.{}", wire_action_lower(action)),
+            Self::Device(action) => format!("device.{}", wire_action_lower(action)),
+            Self::Screen(action) => format!("screen.{}", wire_action_lower(action)),
+            Self::Cli(action) => format!("cli.{}", wire_action_lower(action)),
+            Self::Trigger(action) => format!("trigger.{}", wire_action_lower(action)),
+            Self::Sensor(action) => format!("sensor.{}", wire_action_lower(action)),
+            Self::Discovery(action) => format!("discovery.{}", wire_action_lower(action)),
+            Self::Command(action) => format!("command.{}", wire_action_lower(action)),
             Self::Extension(s) => s.clone(),
         }
     }
@@ -364,7 +366,17 @@ impl std::str::FromStr for GatewayMethod {
     type Err = UnknownGatewayMethodError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
+        // The wire is lowerCamel (`sync.ping`); the table below is spelled in the
+        // legacy UpperCamel so an un-upgraded peer's frame still resolves.
+        // Normalize the input once, here, instead of duplicating 89 arms.
+        let normalized = match s.split_once('.') {
+            Some((ns, action)) => format!("{}.{}", wire_ns_upper(ns), wire_action_upper(action)),
+            None => s.to_string(),
+        };
+        // The table is matched on the normalized (UpperCamel) spelling; the
+        // Extension fallback keeps the ORIGINAL string untouched — a
+        // consumer-private name (`auth.login`) must not be rewritten.
+        match normalized.as_str() {
             "Sync.Ping" => Ok(Self::SYNC_PING),
             "Sync.AgentPatch" => Ok(Self::SYNC_AGENT_PATCH),
             "Sync.OrchestrationStatus" => Ok(Self::SYNC_ORCHESTRATION_STATUS),
@@ -462,8 +474,54 @@ impl std::str::FromStr for GatewayMethod {
             "Conversation.Escalated" => Ok(Self::Conversation("Escalated")),
             "Conversation.Resolved" => Ok(Self::Conversation("Resolved")),
             // ── Extension fallback: unknown methods become Extension ──
-            other => Ok(Self::Extension(other.to_string())),
+            // `Agent`/`Node`/`Monitor` have no parse arms by design (their
+            // actions are constructed in process and never arrive on the wire
+            // under those namespaces); like any other unknown name they land
+            // in `Extension` with the ORIGINAL spelling preserved.
+            _ => Ok(Self::Extension(s.to_string())),
         }
+    }
+}
+
+/// The wire namespace spelling: lowerCamel (`Sync` -> `sync`). Known gateway
+/// namespaces only; an unknown tag passes through unchanged.
+#[must_use]
+pub fn wire_ns_lower(type_name: &str) -> String {
+    let mut chars = type_name.chars();
+    match chars.next() {
+        Some(first) => first.to_ascii_lowercase().to_string() + chars.as_str(),
+        None => type_name.to_string(),
+    }
+}
+
+/// The serde `type` tag for a wire namespace: UpperCamel (`sync` -> `Sync`).
+#[must_use]
+pub fn wire_ns_upper(wire_prefix: &str) -> String {
+    let mut chars = wire_prefix.chars();
+    match chars.next() {
+        Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+        None => wire_prefix.to_string(),
+    }
+}
+
+/// The wire action spelling: lowerCamel (`ServerVersion` -> `serverVersion`).
+#[must_use]
+pub fn wire_action_lower(action: &str) -> String {
+    let mut chars = action.chars();
+    match chars.next() {
+        Some(first) => first.to_ascii_lowercase().to_string() + chars.as_str(),
+        None => action.to_string(),
+    }
+}
+
+/// The serde `action` tag for a wire action: UpperCamel (`serverVersion` ->
+/// `ServerVersion`).
+#[must_use]
+pub fn wire_action_upper(action: &str) -> String {
+    let mut chars = action.chars();
+    match chars.next() {
+        Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+        None => action.to_string(),
     }
 }
 
@@ -496,8 +554,11 @@ pub fn core_message_to_method_and_params<T: Serialize>(msg: &T) -> (String, Opti
                     .and_then(|v| v.as_str())
                     .unwrap_or("Unknown");
 
-                let wire_prefix = type_name;
-                let method = format!("{}.{}", wire_prefix, action);
+                // Wire names are lowerCamel since 2026-12-29 (`sync.serverVersion`):
+                // the namespace and the serde action tag both fold their first
+                // letter down. The serde tags themselves stay UpperCamel so the
+                // Rust-side `type`/`action` enums are untouched.
+                let method = format!("{}.{}", wire_ns_lower(type_name), wire_action_lower(action));
 
                 let params: serde_json::Map<String, Value> = data_map
                     .into_iter()
@@ -529,7 +590,11 @@ pub fn core_message_to_method_and_params<T: Serialize>(msg: &T) -> (String, Opti
 /// a shape mismatch is indistinguishable from a missing method.
 pub fn from_jsonrpc_method<T: DeserializeOwned>(method: &str, params: Option<Value>) -> Option<T> {
     let (wire_prefix, action) = method.split_once('.')?;
-    let type_name = wire_prefix;
+    // The wire is lowerCamel; the serde `type`/`action` tags are UpperCamel.
+    // Both spellings are accepted so an un-upgraded peer's frame still parses.
+    let type_name_owned = wire_ns_upper(wire_prefix);
+    let type_name = type_name_owned.as_str();
+    let action = &wire_action_upper(action);
 
     let mut data = match params {
         Some(Value::Object(map)) => map,
@@ -614,6 +679,98 @@ pub fn deserialize_from_jsonrpc<T: DeserializeOwned>(
 
 #[cfg(test)]
 mod tests {
+    /// Every namespace's `as_str` is lowerCamel and parses back to the same
+    /// variant — including the namespaces whose `from_str` arms are spelled in
+    /// the legacy UpperCamel (the parser normalizes before matching). A table
+    /// arm accidentally folded to lowerCamel would never match and silently
+    /// degrade to `Extension` (seam S1-1 on #717).
+    /// MUT:gateway-method-roundtrip
+    #[test]
+    fn every_namespace_round_trips_through_its_lower_camel_wire_name() {
+        let samples = [
+            GatewayMethod::Sync("Ping"),
+            GatewayMethod::Base("Heartbeat"),
+            GatewayMethod::Agent("List"),
+            GatewayMethod::Tool("CallTool"),
+            GatewayMethod::Skill("CallSkill"),
+            GatewayMethod::Node("List"),
+            GatewayMethod::Monitor("Sample"),
+            GatewayMethod::Conversation("AskAgent"),
+            GatewayMethod::Conversation("Escalated"),
+            GatewayMethod::Conversation("Resolved"),
+            GatewayMethod::Device("TerminalOpen"),
+            GatewayMethod::Screen("IceCandidate"),
+            GatewayMethod::Cli("Status"),
+            GatewayMethod::Trigger("Event"),
+            GatewayMethod::Sensor("Batch"),
+            GatewayMethod::Discovery("Progress"),
+            GatewayMethod::Command("Exec"),
+        ];
+        for method in samples {
+            let wire = method.as_str();
+            let ns = wire.split('.').next().unwrap_or_default();
+            let action = wire.split('.').nth(1).unwrap_or_default();
+            assert!(
+                ns.chars().next().is_some_and(char::is_lowercase),
+                "namespace must be lowerCamel: {wire}"
+            );
+            assert!(
+                action.chars().next().is_some_and(char::is_lowercase),
+                "action must be lowerCamel: {wire}"
+            );
+            // Agent/Node/Monitor carry no parse arms by design (in-process
+            // planes); everything else must round-trip through the wire.
+            let table_backed = !matches!(
+                method,
+                GatewayMethod::Agent(_) | GatewayMethod::Node(_) | GatewayMethod::Monitor(_)
+            );
+            if table_backed {
+                let parsed: GatewayMethod = wire
+                    .parse()
+                    .unwrap_or_else(|e| panic!("{wire} must parse: {e}"));
+                assert_eq!(parsed, method, "{wire} must round-trip");
+                assert_eq!(parsed.as_str(), wire, "round-trip must preserve the wire");
+            }
+        }
+    }
+
+    /// A consumer-private name is never rewritten by the parser's normalization:
+    /// `Extension` keeps exactly what the caller handed in (adv S0 on #717).
+    /// MUT:extension-passthrough
+    #[test]
+    fn extension_names_pass_through_untouched() {
+        for wire in [
+            "auth.login",
+            "Auth.Login",
+            "workspace.list",
+            "Sync.NotATableEntry",
+        ] {
+            assert_eq!(
+                wire.parse::<GatewayMethod>().unwrap(),
+                GatewayMethod::Extension(wire.to_string()),
+                "{wire}"
+            );
+        }
+    }
+
+    /// The table-only Conversation arms are reachable through BOTH spellings.
+    #[test]
+    fn conversation_table_arms_parse_under_both_spellings() {
+        for wire in ["conversation.escalated", "Conversation.Escalated"] {
+            assert_eq!(
+                wire.parse::<GatewayMethod>().unwrap(),
+                GatewayMethod::Conversation("Escalated"),
+                "{wire}"
+            );
+        }
+        for wire in ["conversation.resolved", "Conversation.Resolved"] {
+            assert_eq!(
+                wire.parse::<GatewayMethod>().unwrap(),
+                GatewayMethod::Conversation("Resolved"),
+                "{wire}"
+            );
+        }
+    }
     use super::*;
     use anyhow::Context;
     use serde::{Deserialize, Serialize};
@@ -759,14 +916,14 @@ mod tests {
 
     #[test]
     fn gateway_method_parse_open_workspace() -> anyhow::Result<()> {
-        let method: GatewayMethod = "Sync.OpenWorkspace".parse()?;
+        let method: GatewayMethod = "sync.openWorkspace".parse()?;
         assert_eq!(method.as_str(), GatewayMethod::SYNC_OPEN_WORKSPACE.as_str());
         Ok(())
     }
 
     #[test]
     fn gateway_method_parse_workspace_status() -> anyhow::Result<()> {
-        let method: GatewayMethod = "Sync.WorkspaceStatus".parse()?;
+        let method: GatewayMethod = "sync.workspaceStatus".parse()?;
         assert_eq!(
             method.as_str(),
             GatewayMethod::SYNC_WORKSPACE_STATUS.as_str()
@@ -800,10 +957,10 @@ mod tests {
     #[test]
     fn gateway_method_parse_methods() -> anyhow::Result<()> {
         for (s, expected) in [
-            ("Sync.SystemMessage", GatewayMethod::SYNC_SYSTEM_MESSAGE),
-            ("Sync.AuthLogin", GatewayMethod::SYNC_AUTH_LOGIN),
+            ("sync.systemMessage", GatewayMethod::SYNC_SYSTEM_MESSAGE),
+            ("sync.authLogin", GatewayMethod::SYNC_AUTH_LOGIN),
             (
-                "Sync.AuthLoginResponse",
+                "sync.authLoginResponse",
                 GatewayMethod::SYNC_AUTH_LOGIN_RESPONSE,
             ),
         ] {

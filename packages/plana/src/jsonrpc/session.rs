@@ -293,7 +293,7 @@ fn heartbeat_payload() -> String {
         .unwrap_or_default();
     serde_json::json!({
         "jsonrpc": "2.0",
-        "method": "Base.Heartbeat",
+        "method": "base.heartbeat",
         "params": { "timestamp": timestamp },
     })
     .to_string()
@@ -526,7 +526,7 @@ mod heartbeat_tests {
     fn heartbeat_payload_is_a_base_heartbeat_notification() {
         let value: serde_json::Value = serde_json::from_str(&heartbeat_payload()).unwrap();
         assert_eq!(value["jsonrpc"], "2.0");
-        assert_eq!(value["method"], "Base.Heartbeat");
+        assert_eq!(value["method"], "base.heartbeat");
         let ts = value["params"]["timestamp"]
             .as_i64()
             .expect("timestamp is an integer");

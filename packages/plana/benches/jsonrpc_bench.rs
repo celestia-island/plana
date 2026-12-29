@@ -58,7 +58,7 @@ fn bench_from_jsonrpc_method(c: &mut Criterion) {
     c.bench_function("from_jsonrpc_method", |b| {
         b.iter(|| {
             from_jsonrpc_method::<serde_json::Value>(
-                black_box("Sync.OpenWorkspace"),
+                black_box("sync.openWorkspace"),
                 black_box(Some(params.clone())),
             )
         })

@@ -7,11 +7,13 @@ name = "plana"
 # 0.17.0 answers the tool-stream wave: the `Sync` method table gains
 # `ToolStream`, so the generated `SyncMethod` pub enum gains a variant —
 # major-requiring on the 0.x line, whose minor is the breaking digit.
+# 0.17.3 is the lowerCamel wire-name wave (#717): every emitted method name
+# folds to `sync.x`/`cli.x`/…; parsers accept both spellings. Rust names unchanged.
 # 0.17.2 is a patch (additive public API only): the unix JSON-RPC client gains
 # `send_with_notifications` and the `tool.call_stdout` notification contract
 # (`ToolCallStdoutParams` + `JsonRpcNotification::tool_call_stdout`) for the
 # cosmos exec stdout stream (#715); no enum variant, no breaking signature.
-version = "0.17.2"
+version = "0.17.3"
 edition = "2021"
 rust-version.workspace = true
 authors.workspace = true

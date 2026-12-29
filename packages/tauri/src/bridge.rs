@@ -408,7 +408,7 @@ mod tests {
         let frame = json!({
             "jsonrpc": "2.0",
             "kind": "event",
-            "method": "Sync.AgentPatch",
+            "method": "sync.agentPatch",
             "params": { "a": 1 }
         });
 
@@ -417,7 +417,7 @@ mod tests {
         let seen = far.seen();
         assert_eq!(seen.len(), 1, "one frame, one delivery");
         assert_eq!(seen[0].frame.kind, WireKind::Event);
-        assert_eq!(seen[0].frame.method.as_deref(), Some("Sync.AgentPatch"));
+        assert_eq!(seen[0].frame.method.as_deref(), Some("sync.agentPatch"));
         assert_eq!(seen[0].frame.params, Some(json!({ "a": 1 })));
         assert_eq!(
             seen[0],
@@ -572,7 +572,7 @@ mod tests {
         let local = json!({
             "jsonrpc": "2.0",
             "kind": "event",
-            "method": "Sync.AgentPatch",
+            "method": "sync.agentPatch",
             "relay": { "hops": state.guard.max_hops }
         });
         send_frame(&state, local).expect("an unrouted frame is not forwarding");
@@ -609,7 +609,7 @@ mod tests {
 
         // A method the table does not forward is never guarded, however many
         // hops the frame already carries.
-        admit_hop(&guard, &host, Some("Sync.AgentPatch"), &context)
+        admit_hop(&guard, &host, Some("sync.agentPatch"), &context)
             .expect("an unrouted method is not forwarding");
     }
 
@@ -619,7 +619,7 @@ mod tests {
     #[test]
     fn the_default_far_end_accepts_one_way_frames() {
         let state = RelayState::new(RelayHost::new(), Arc::new(NoSink));
-        let frame = json!({ "jsonrpc": "2.0", "kind": "event", "method": "Sync.AgentPatch" });
+        let frame = json!({ "jsonrpc": "2.0", "kind": "event", "method": "sync.agentPatch" });
         send_frame(&state, frame).expect("the default adapter accepts an event");
     }
     /// ⑧ A host failure and a forwarded failure are `-32603`: the mapping is

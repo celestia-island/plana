@@ -1,7 +1,8 @@
 [package]
 name = "plana-rpc-client"
+# 0.7.1 is the lowerCamel wire-name wave (#717): HEARTBEAT_METHOD/_ACK emit `base.*`.
 # 0.7.0 answers the 0.16.0 minor wave: it takes the umbrella plana ^0.16.
-version = "0.7.0"
+version = "0.7.1"
 edition = "2021"
 rust-version.workspace = true
 authors.workspace = true
