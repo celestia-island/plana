@@ -3,9 +3,11 @@
 //! files (`m.glb` → `m.glb.br` / `m.glb.gz`).
 //!
 //! Like every module in this crate, this is a **policy-free toolbox**.
-//! Whether a payload is worth compressing at all, where the siblings live,
-//! which `Content-Type`s get compressed, and how a negotiated encoding maps
-//! onto an HTTP response are all *caller* decisions. What this module
+//! Where the siblings live, which `Content-Type`s get compressed, whether a
+//! payload is even worth *requesting* compressed, and how a negotiated
+//! encoding maps onto an HTTP response are all *caller* decisions; the one
+//! disk-side judgement this module makes on the writer's behalf is the
+//! published saving bar (see [`MIN_SAVING_RATIO`]). What this module
 //! provides:
 //!
 //! - [`TransferEncoding`] + [`negotiate_transfer_encoding`] — parse one
@@ -59,6 +61,10 @@ impl TransferEncoding {
 /// - The winner is the encoding with the highest `q`; a tie prefers
 ///   [`TransferEncoding::Brotli`] over [`TransferEncoding::Gzip`].
 /// - Repeated tokens keep the maximum `q` seen.
+/// - The `q` grammar is deliberately LENIENT (whatever `f32` parses):
+///   `1e2`, `.5` and `+1` are all accepted; a duplicate `;q=` inside one
+///   entry is last-wins; a quoted qvalue (`q="0.9"`, legal RFC 9110
+///   syntax) does not parse and skips just that entry.
 /// - Empty input, or input where nothing selectable remains → [`None`].
 pub fn negotiate_transfer_encoding(accept_encoding: &str) -> Option<TransferEncoding> {
     let mut brotli_q: Option<f32> = None;
@@ -118,14 +124,27 @@ pub fn precompressed_sibling_name(path: &Path, enc: TransferEncoding) -> PathBuf
     PathBuf::from(name)
 }
 
-/// The existing sibling file next to `path` under `enc`, or [`None`] when
-/// there is none. Existence is checked with regular-file metadata on the
-/// tokio blocking pool; the returned path is exactly
-/// [`precompressed_sibling_name`] of `path`.
+/// The existing USABLE sibling file next to `path` under `enc`, or
+/// [`None`] when there is none — or it is not safe to serve:
+///
+/// - Regular-file metadata only: a symlink pointing at a regular file is
+///   usable, a dangling one is [`None`].
+/// - STALENESS: a sibling older than the payload (`mtime` comparison) — or
+///   either mtime unreadable, or the payload gone — is treated as stale and
+///   answers [`None`]. A stale compressed body is therefore never served;
+///   the caller serves the raw payload and may regenerate with
+///   [`write_precompressed_siblings`].
+///
+/// The returned path is exactly [`precompressed_sibling_name`] of `path`.
 pub async fn precompressed_sibling(path: &Path, enc: TransferEncoding) -> Option<PathBuf> {
     let sibling = precompressed_sibling_name(path, enc);
     let meta = tokio::fs::metadata(&sibling).await.ok()?;
-    meta.is_file().then_some(sibling)
+    if !meta.is_file() {
+        return None;
+    }
+    let sibling_mtime = meta.modified().ok()?;
+    let source_mtime = tokio::fs::metadata(path).await.ok()?.modified().ok()?;
+    (source_mtime <= sibling_mtime).then_some(sibling)
 }
 
 /// Inputs under this many bytes never get siblings (codec headers would eat
@@ -146,8 +165,10 @@ pub struct SiblingWritten {
 
 /// Outcome of [`write_precompressed_siblings`]. A [`None`] per encoding
 /// means no sibling was written (input too small, or below the saving bar)
-/// — any stale sibling of that encoding was removed, so the disk never
-/// contradicts this report.
+/// — on the `Ok` path any stale sibling of that encoding was removed, so
+/// the disk never contradicts this report. On the `Err` path there is no
+/// such promise: see the error semantics on
+/// [`write_precompressed_siblings`].
 #[derive(Clone, Debug, Default)]
 pub struct SiblingReport {
     pub brotli: Option<SiblingWritten>,
@@ -176,6 +197,16 @@ pub struct SiblingReport {
 ///
 /// Read or write failures propagate as [`std::io::Error`]. Clearing a stale
 /// sibling is best-effort (a failure is logged, never fails the call).
+///
+/// # Error semantics
+///
+/// An [`Err`] leaves the disk AS IT LANDED: siblings already renamed for
+/// one encoding stay while the other may be missing or stale, and
+/// pre-existing siblings from earlier generations are untouched (the
+/// payload may not even have changed). A caller that needs the pair
+/// consistent should treat [`Err`] as "no usable sibling for either
+/// encoding" — [`precompressed_sibling`]'s staleness rule already refuses
+/// a sibling older than the payload — or clear both siblings and retry.
 pub async fn write_precompressed_siblings(path: &Path) -> std::io::Result<SiblingReport> {
     let path = path.to_path_buf();
     tokio::task::spawn_blocking(move || write_precompressed_siblings_blocking(&path))
@@ -227,8 +258,10 @@ fn maybe_write_sibling(
 
 /// Write `bytes` to `target` atomically: a uniquely named temp file in the
 /// same directory (`.<name>.tmp-<pid>-<counter>`), then `rename` over
-/// `target`. The pid + per-call counter keeps two concurrent generations of
-/// one payload from ever sharing a temp name.
+/// `target`. The pid + per-call counter narrows the name space; uniqueness
+/// is ENFORCED with `create_new` (O_EXCL), not assumed — two processes in
+/// one pid namespace can produce equal names, and the loser of that race
+/// simply allocates the next name instead of truncating a rival's file.
 fn write_atomic(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
     static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
     let dir = target.parent().unwrap_or_else(|| Path::new("."));
@@ -236,29 +269,44 @@ fn write_atomic(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .file_name()
         .map(|n| n.to_string_lossy())
         .unwrap_or_default();
-    let tmp = dir.join(format!(
-        ".{}.tmp-{}-{}",
-        name,
-        std::process::id(),
-        TMP_COUNTER.fetch_add(1, Ordering::Relaxed),
-    ));
-    let result = (|| -> std::io::Result<()> {
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(bytes)
-    })();
-    match result {
-        Ok(()) => match std::fs::rename(&tmp, target) {
-            Ok(()) => Ok(()),
+    // create_new is O_EXCL: an existing temp name (a rival process in the
+    // same pid namespace produces equal pid+counter names) refuses instead
+    // of truncating a rival's in-flight file, and the counter simply moves
+    // on. Bounded so a pathological race cannot spin forever.
+    for _ in 0..64 {
+        let tmp = dir.join(format!(
+            ".{}.tmp-{}-{}",
+            name,
+            std::process::id(),
+            TMP_COUNTER.fetch_add(1, Ordering::Relaxed),
+        ));
+        let mut file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        };
+        let written = file.write_all(bytes);
+        match written {
+            Ok(()) => match std::fs::rename(&tmp, target) {
+                Ok(()) => return Ok(()),
+                Err(err) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(err);
+                }
+            },
             Err(err) => {
                 let _ = std::fs::remove_file(&tmp);
-                Err(err)
+                return Err(err);
             }
-        },
-        Err(err) => {
-            let _ = std::fs::remove_file(&tmp);
-            Err(err)
         }
     }
+    Err(std::io::Error::other(
+        "no unique temp name for the precompressed sibling after 64 attempts",
+    ))
 }
 
 /// Best-effort removal of a stale sibling so the disk never contradicts a
@@ -497,6 +545,39 @@ mod tests {
     }
 
     #[test]
+    fn negotiate_non_finite_and_negative_q_exclude() {
+        // The documented exclusion arm (adv S3-2): NaN and infinities
+        // exclude the entry just like q <= 0.
+        assert_eq!(negotiate_transfer_encoding("br;q=nan"), None);
+        assert_eq!(negotiate_transfer_encoding("br;q=inf"), None);
+        assert_eq!(negotiate_transfer_encoding("br;q=-0.5"), None);
+    }
+
+    #[test]
+    fn negotiate_lenient_q_grammar_is_documented_behaviour() {
+        // The LENIENT grammar (adv S3-2): whatever f32 parses participates.
+        // 1e2 = q 100 — br wins its tie against gzip's q 1 by the br-first
+        // rule (same q ranking floor), and .5 parses as a fraction.
+        assert_eq!(
+            negotiate_transfer_encoding("gzip, br;q=1e2"),
+            Some(TransferEncoding::Brotli)
+        );
+        assert_eq!(
+            negotiate_transfer_encoding("br;q=.5, gzip"),
+            Some(TransferEncoding::Gzip)
+        );
+        // A duplicate ;q inside ONE entry is last-wins (adv S3-3): the
+        // second value sticks, here 0.1 — not enough to beat gzip's 1.0.
+        assert_eq!(
+            negotiate_transfer_encoding("br;q=0.9;q=0.1, gzip"),
+            Some(TransferEncoding::Gzip)
+        );
+        // A quoted qvalue (legal RFC 9110) does not parse and skips the
+        // entry — the documented malformed arm, not a panic.
+        assert_eq!(negotiate_transfer_encoding("br;q=\"0.9\""), None);
+    }
+
+    #[test]
     fn sibling_name_appends_suffix() {
         let path = Path::new("m.glb");
         assert_eq!(
@@ -548,6 +629,40 @@ mod tests {
             precompressed_sibling(&path, TransferEncoding::Gzip)
                 .await
                 .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn precompressed_sibling_refuses_a_stale_sibling() {
+        // Staleness rule (seam S3-1): a sibling OLDER than the payload is
+        // refused — a stale compressed body must never be served.
+        let (_dir, path) = temp_file("m.glb", &compressible_payload(48 * 1024));
+        write_precompressed_siblings(&path).await.expect("generate");
+        assert!(
+            precompressed_sibling(&path, TransferEncoding::Gzip)
+                .await
+                .is_some(),
+            "a fresh generation is usable"
+        );
+        // Rewrite the payload (same bytes — only the mtime moves, so this
+        // is pure staleness, not a content-driven clear): the sibling is
+        // now older than the source and must answer None. The sleep keeps
+        // the two mtimes apart beyond filesystem timestamp granularity.
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        fs::write(&path, compressible_payload(48 * 1024)).expect("touch payload");
+        assert_eq!(
+            precompressed_sibling(&path, TransferEncoding::Gzip).await,
+            None,
+            "a sibling older than the payload is refused"
+        );
+        // Regenerating makes the sibling fresh again.
+        write_precompressed_siblings(&path)
+            .await
+            .expect("regenerate");
+        assert!(
+            precompressed_sibling(&path, TransferEncoding::Gzip)
+                .await
+                .is_some(),
         );
     }
 
