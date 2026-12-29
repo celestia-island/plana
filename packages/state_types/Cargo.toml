@@ -55,7 +55,7 @@ name = "plana-state-sync"
 # (`enum_struct_variant_field_added`, the same rule as the 0.17.0 window pair),
 # and its published plana-celestia-types requirement moves to ^0.16 for the
 # mirror field.
-version = "0.18.0"
+version = "0.18.1"
 edition.workspace = true
 rust-version.workspace = true
 publish = true
