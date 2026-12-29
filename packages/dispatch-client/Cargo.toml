@@ -9,7 +9,7 @@ name = "plana-dispatch-client"
 # plana ^0.16, and a consumer whose graph unifies on plana 0.17 (#710 moved
 # the pin) would otherwise carry two generations of plana in one graph
 # (E0053 downstream). No code change rides with it.
-version = "0.8.1"
+version = "0.8.2"
 edition = "2021"
 rust-version.workspace = true
 authors.workspace = true

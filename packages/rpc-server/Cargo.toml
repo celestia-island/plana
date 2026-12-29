@@ -5,7 +5,7 @@ name = "plana-rpc-server"
 # plana ^0.16, and its protocol re-exports (JsonRpcError / OpPhase) would
 # keep the 0.16 types in a graph that unifies on plana 0.17 (#710 moved the
 # pin), splitting type identity downstream. No code change rides with it.
-version = "0.7.1"
+version = "0.7.2"
 edition = "2021"
 rust-version.workspace = true
 authors.workspace = true
