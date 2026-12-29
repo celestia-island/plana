@@ -165,6 +165,17 @@ pub struct CatalogGc {
 
 #[cfg(test)]
 mod tests {
+    /// The catalog wire names are lowerCamel since 2026-12-29 (#717); a revert
+    /// to the PascalCase spelling reddens this — the only pin in-repo (the
+    /// consumer of this crate is a git pin outside the workspace).
+    /// MUT:catalog-wire-lowercamel
+    #[test]
+    fn catalog_wire_names_are_lower_camel() {
+        let mut chars = super::METHOD_CATALOG_OP.chars();
+        assert!(chars.next().is_some_and(char::is_lowercase));
+        assert_eq!(super::METHOD_CATALOG_OP, "catalogSync.op");
+        assert_eq!(super::METHOD_CATALOG_GC, "catalogSync.gc");
+    }
     use super::*;
 
     fn dot(n: u64) -> Dot {
