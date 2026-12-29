@@ -27,6 +27,30 @@ pub struct ToolCallParams {
     pub workspace_uri: Option<String>,
 }
 
+/// `tool.call_stdout` notification params — one stdout line produced by an
+/// in-flight `tool.call` exec.
+///
+/// `request_id` is the `id` of the `tool.call` request that started the exec
+/// this line belongs to; `delta` is the line itself. The wire payload
+/// deliberately carries no `seq`, `truncated` or `is_final`: sequencing,
+/// budget truncation and stream closure follow the host-side `ToolStream`
+/// rules, not this notification.
+///
+/// Compare `request_id` against a `JsonRpcRequest`'s `Option<Id>` field with
+/// `request.id.as_ref() == Some(&params.request_id)`.
+///
+/// No `#[ts(export)]` here: there is no TypeScript consumer yet, and the
+/// bindings drift gate (`.github/workflows/ci.yml:127-147`; drift checks at
+/// `138-139`) only checks `packages/*/bindings/`, so an export would churn
+/// generated files for nothing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolCallStdoutParams {
+    /// The `id` of the `tool.call` request whose exec produced this line.
+    pub request_id: Id,
+    /// The stdout line payload.
+    pub delta: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReplExecParams {
     pub code: String,
@@ -629,6 +653,54 @@ impl JsonRpcNotification {
             params,
         }
     }
+
+    /// Build the server→client `tool.call_stdout` notification for one stdout
+    /// line of the `tool.call` request `request_id`.
+    ///
+    /// The envelope is a JSON-RPC notification (no `id`), so it can be read
+    /// while the client is still waiting for that request's response. Use
+    /// [`crate::jsonrpc::unix_transport::JsonRpcTransport::send_with_notifications`]
+    /// to receive it instead of letting the wait loop drop it. The method is
+    /// [`TOOL_CALL_STDOUT_METHOD`], deliberately not a [`UnixMethod`] variant —
+    /// see that constant for why.
+    pub fn tool_call_stdout(request_id: Id, delta: impl Into<String>) -> Self {
+        Self {
+            jsonrpc: JSONRPC_VERSION.to_string(),
+            method: TOOL_CALL_STDOUT_METHOD.to_string(),
+            params: Some(
+                serde_json::to_value(ToolCallStdoutParams {
+                    request_id,
+                    delta: delta.into(),
+                })
+                .unwrap_or_else(|e| {
+                    warn!(error=%e, "jsonrpc params serialization failed");
+                    serde_json::Value::Null
+                }),
+            ),
+        }
+    }
+}
+
+impl TryFrom<&JsonRpcNotification> for ToolCallStdoutParams {
+    type Error = String;
+
+    /// Parse a `tool.call_stdout` notification's params. Any other method —
+    /// including an unknown one — is rejected, and so are missing or malformed
+    /// params.
+    fn try_from(notification: &JsonRpcNotification) -> Result<Self, Self::Error> {
+        if notification.method != TOOL_CALL_STDOUT_METHOD {
+            return Err(format!(
+                "expected {} notification, got {}",
+                TOOL_CALL_STDOUT_METHOD, notification.method
+            ));
+        }
+        let params = notification
+            .params
+            .clone()
+            .ok_or_else(|| format!("{} notification carries no params", TOOL_CALL_STDOUT_METHOD))?;
+        serde_json::from_value(params)
+            .map_err(|e| format!("invalid {} params: {}", TOOL_CALL_STDOUT_METHOD, e))
+    }
 }
 
 impl JsonRpcResponse {
@@ -808,6 +880,26 @@ pub mod methods {
     ];
 }
 
+/// Server→client notification method `tool.call_stdout`: one stdout line from
+/// an in-flight `tool.call` exec, correlated to the request `id` through
+/// [`ToolCallStdoutParams::request_id`].
+///
+/// It is deliberately **not** a [`UnixMethod`] variant and not part of
+/// [`methods::ALL`]:
+/// - on the 0.x line a new enum variant is a breaking change (minor is the
+///   breaking digit), so adding one would force a minor bump (`0.17` →
+///   `0.18`) and break every exhaustive downstream match — notably the cosmos
+///   handler's match over `UnixMethod`, which would stop compiling as soon as
+///   it picked up the new version;
+/// - the typed params contract stays available anyway through
+///   [`ToolCallStdoutParams`], [`JsonRpcNotification::tool_call_stdout`] and
+///   `TryFrom<&JsonRpcNotification>`.
+///
+/// The wire payload carries no `seq`, `truncated` or `is_final`: sequencing,
+/// budget truncation and stream closure follow the host-side `ToolStream`
+/// rules, not this notification.
+pub const TOOL_CALL_STDOUT_METHOD: &str = "tool.call_stdout";
+
 /// Build a JSON-RPC notification string from a method name and serializable params.
 /// Falls back to `internal.fallback` on empty method or serialization failure.
 pub fn build_notification(method: &str, params: impl serde::Serialize) -> String {
@@ -963,6 +1055,124 @@ mod tests {
         );
 
         Ok(())
+    }
+
+    /// The `tool.call_stdout` wire shape: a notification (no `id` key) whose
+    /// params are exactly `request_id` + `delta`, parseable back through
+    /// `ToolCallStdoutParams::try_from`. The method also must not resolve to a
+    /// `UnixMethod` variant — it stays out of the enum and `methods::ALL`.
+    #[test]
+    fn tool_call_stdout_notification_has_expected_wire_shape_and_parses() -> Result<()> {
+        let notification =
+            JsonRpcNotification::tool_call_stdout(Id::String("req-7".into()), "line1\n");
+        let value = serde_json::to_value(&notification)?;
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "tool.call_stdout",
+                "params": { "request_id": "req-7", "delta": "line1\n" }
+            }),
+            "the notification must have no id key and carry request_id/delta only"
+        );
+        assert!(value.get("id").is_none(), "notifications carry no id");
+        assert_eq!(notification.method, TOOL_CALL_STDOUT_METHOD);
+        let params = ToolCallStdoutParams::try_from(&notification).map_err(anyhow::Error::msg)?;
+        assert_eq!(
+            params,
+            ToolCallStdoutParams {
+                request_id: Id::String("req-7".into()),
+                delta: "line1\n".into(),
+            }
+        );
+        assert_eq!(
+            UnixMethod::from_method_str(TOOL_CALL_STDOUT_METHOD),
+            None,
+            "tool.call_stdout must not enter the UnixMethod enum"
+        );
+        Ok(())
+    }
+
+    /// `TryFrom<&JsonRpcNotification>` validates the method and the params: a
+    /// different or unknown method, missing params, a missing `delta`, and a
+    /// malformed `request_id` all fail.
+    #[test]
+    fn tool_call_stdout_params_try_from_rejects_wrong_method_and_bad_params() {
+        let right_params = serde_json::json!({"request_id": "req-1", "delta": "x"});
+
+        let wrong_method = JsonRpcNotification::new_raw("tool.call", Some(right_params.clone()));
+        let error = ToolCallStdoutParams::try_from(&wrong_method)
+            .expect_err("a non-tool.call_stdout method must be rejected");
+        assert!(
+            error.contains("tool.call_stdout"),
+            "the error names the expected method: {error}"
+        );
+
+        let unknown_method = JsonRpcNotification::new_raw("event.unknown", Some(right_params));
+        assert!(ToolCallStdoutParams::try_from(&unknown_method).is_err());
+
+        let no_params = JsonRpcNotification::new_raw(TOOL_CALL_STDOUT_METHOD, None);
+        assert!(ToolCallStdoutParams::try_from(&no_params).is_err());
+
+        let missing_delta = JsonRpcNotification::new_raw(
+            TOOL_CALL_STDOUT_METHOD,
+            Some(serde_json::json!({"request_id": "req-1"})),
+        );
+        assert!(
+            ToolCallStdoutParams::try_from(&missing_delta).is_err(),
+            "a missing delta must be rejected"
+        );
+
+        let malformed_request_id = JsonRpcNotification::new_raw(
+            TOOL_CALL_STDOUT_METHOD,
+            Some(serde_json::json!({"request_id": {"nested": true}, "delta": "x"})),
+        );
+        assert!(
+            ToolCallStdoutParams::try_from(&malformed_request_id).is_err(),
+            "a malformed request_id must be rejected"
+        );
+    }
+
+    /// `TryFrom<&JsonRpcNotification>` accepts the full `Id` surface and ignores
+    /// unknown params keys: numeric request ids round-trip, a `request_id:
+    /// null` decodes as `Id::Null`, and extra keys do not fail the parse.
+    #[test]
+    fn tool_call_stdout_params_try_from_accepts_numeric_null_ids_and_extra_keys() {
+        let numeric = JsonRpcNotification::tool_call_stdout(Id::Number(42), "numeric\n");
+        let params =
+            ToolCallStdoutParams::try_from(&numeric).expect("a numeric request_id must round-trip");
+        assert_eq!(
+            params,
+            ToolCallStdoutParams {
+                request_id: Id::Number(42),
+                delta: "numeric\n".into(),
+            }
+        );
+
+        let null_id = JsonRpcNotification::tool_call_stdout(Id::Null, "null-id\n");
+        let params =
+            ToolCallStdoutParams::try_from(&null_id).expect("a null request_id must be accepted");
+        assert_eq!(params.request_id, Id::Null);
+        assert_eq!(params.delta, "null-id\n");
+
+        let with_extras = JsonRpcNotification::new_raw(
+            TOOL_CALL_STDOUT_METHOD,
+            Some(serde_json::json!({
+                "request_id": 7,
+                "delta": "extra\n",
+                "seq": 3,
+                "truncated": false
+            })),
+        );
+        let params = ToolCallStdoutParams::try_from(&with_extras)
+            .expect("extra params keys must be ignored");
+        assert_eq!(
+            params,
+            ToolCallStdoutParams {
+                request_id: Id::Number(7),
+                delta: "extra\n".into(),
+            }
+        );
     }
 
     /// The wire contract is closed: a consumer decodes the params with the

@@ -169,23 +169,89 @@ impl JsonRpcTransport {
         )
     }
 
+    /// Send `request` and wait for the matching response, dropping every
+    /// notification frame read on the way: it delegates to
+    /// [`Self::send_with_notifications`] with a noop callback. Use
+    /// `send_with_notifications` when the notifications are needed.
+    ///
+    /// Relative to the released 0.17.0 `send`, the only differences are the
+    /// R9 null-id notification shape and the debug text: 0.17.0 parses an
+    /// `id: null` + `method` frame on the response path and skips it as an id
+    /// mismatch (`Response ID mismatch, waiting`), while this `send` hands it
+    /// to the noop callback (`Delivered notification (no id)`). Both keep
+    /// waiting for and return the matching response.
     pub async fn send(
         &mut self,
         request: &JsonRpcRequest,
         policy: TimeoutPolicy,
     ) -> Result<JsonRpcResponse> {
+        self.send_with_notifications(request, policy, |_| {}).await
+    }
+
+    /// Send `request` and wait for the matching response, delivering each
+    /// server→client notification read while waiting to `on_notification`.
+    ///
+    /// A notification-shaped frame — the `id` key absent, or `"id": null`
+    /// together with a `method` — that parses as a [`JsonRpcNotification`] is
+    /// handed to the callback and the wait continues; one that does not parse
+    /// is skipped with `Skipping notification (no id)`. For legal JSON-RPC 2.0
+    /// frames the notification shape matches the R9 rule in [`JsonRpcMessage`];
+    /// a malformed frame carrying `result`/`error` is a Response in
+    /// `JsonRpcMessage` (which checks those first) but takes the notification
+    /// path here when `id` is null and a `method` is present. A frame with an
+    /// `id` (other than the null-with-method notification shape) is parsed as
+    /// the response and returned when it matches `request`'s id.
+    ///
+    /// The callback receives **every** notification on the wire, not only
+    /// `tool.call_stdout`: filtering by method (e.g.
+    /// [`crate::jsonrpc::types::TOOL_CALL_STDOUT_METHOD`]) and by
+    /// `request_id` is the caller's job, so notifications belonging to other
+    /// requests are delivered, not dropped here.
+    ///
+    /// The callback is invoked synchronously from inside the wait loop: a
+    /// panic unwinds out of this call, leaving a matching response that has
+    /// already arrived in the socket for the next read. Callback time counts
+    /// toward the deadline budget. A callback that tries to borrow `self`
+    /// again to call `send` / `send_with_notifications` is rejected at compile
+    /// time. Re-locking a `Mutex` the caller already holds is different: that
+    /// is a runtime deadlock, not a compile-time rejection, so a caller must
+    /// not hold such a lock across the callback.
+    ///
+    /// `on_notification` is a generic `F: FnMut(&JsonRpcNotification)`, not a
+    /// `dyn` trait object: pass a closure by value (`|n| { ... }`) or a
+    /// `&mut` closure. The returned future is `Send` whenever the callback is
+    /// `Send`, so spawned callers can await it.
+    ///
+    /// Only the unsplit [`JsonRpcTransport`] exposes this wait loop; the
+    /// split [`JsonRpcSender`] / [`JsonRpcReceiver`] pair has no `send` and
+    /// split callers drain notifications through [`JsonRpcReceiver::receive`].
+    pub async fn send_with_notifications<F>(
+        &mut self,
+        request: &JsonRpcRequest,
+        policy: TimeoutPolicy,
+        mut on_notification: F,
+    ) -> Result<JsonRpcResponse>
+    where
+        F: FnMut(&JsonRpcNotification),
+    {
         match policy {
             TimeoutPolicy::Indefinite => {
                 let started_at = Instant::now();
                 debug!(started_at = ?started_at, policy = "Indefinite", "JSON-RPC send initiated");
-                self.write_and_read_indefinite(request, started_at).await
+                self.write_and_read_indefinite(request, started_at, &mut on_notification)
+                    .await
             }
             TimeoutPolicy::Default => {
                 let started_at = Instant::now();
                 let deadline = started_at + Duration::from_secs(60);
                 debug!(started_at = ?started_at, deadline = ?deadline, policy = "Default", "JSON-RPC send initiated");
-                self.write_and_read_with_deadline(request, started_at, deadline)
-                    .await
+                self.write_and_read_with_deadline(
+                    request,
+                    started_at,
+                    deadline,
+                    &mut on_notification,
+                )
+                .await
             }
             TimeoutPolicy::Persistent => {
                 let started_at = Instant::now();
@@ -194,14 +260,24 @@ impl JsonRpcTransport {
                     .unwrap_or(30);
                 let deadline = started_at + Duration::from_secs(secs);
                 debug!(started_at = ?started_at, deadline = ?deadline, policy = "Persistent", "JSON-RPC send initiated");
-                self.write_and_read_with_deadline(request, started_at, deadline)
-                    .await
+                self.write_and_read_with_deadline(
+                    request,
+                    started_at,
+                    deadline,
+                    &mut on_notification,
+                )
+                .await
             }
             TimeoutPolicy::Deadline(deadline) => {
                 let started_at = Instant::now();
                 debug!(started_at = ?started_at, deadline = ?deadline, policy = "Deadline", "JSON-RPC send initiated");
-                self.write_and_read_with_deadline(request, started_at, deadline)
-                    .await
+                self.write_and_read_with_deadline(
+                    request,
+                    started_at,
+                    deadline,
+                    &mut on_notification,
+                )
+                .await
             }
         }
     }
@@ -218,11 +294,61 @@ impl JsonRpcTransport {
         Some(&response.id) == request_id.as_ref()
     }
 
-    async fn write_and_read_indefinite(
+    /// Decode one line read while waiting for the response to `request_id`.
+    ///
+    /// - notification-shaped (`id` absent, or `"id": null` with a `method`;
+    ///   for legal JSON-RPC 2.0 frames this matches the R9 rule in
+    ///   [`JsonRpcMessage`]) + parses as [`JsonRpcNotification`] → deliver it
+    ///   to `on_notification` and keep waiting (`Ok(None)`);
+    /// - notification-shaped + unparseable → keep skipping it like the old
+    ///   wait loop did (`Ok(None)` after the debug log);
+    /// - any other frame with an `id` → parse as [`JsonRpcResponse`];
+    ///   `Ok(Some(response))` only when the id matches, `Ok(None)` otherwise.
+    fn classify_waiting_frame<F>(
+        value: serde_json::Value,
+        request_id: &Option<Id>,
+        method: &str,
+        on_notification: &mut F,
+    ) -> Result<Option<JsonRpcResponse>>
+    where
+        F: FnMut(&JsonRpcNotification),
+    {
+        // For legal JSON-RPC 2.0 frames this agrees with `JsonRpcMessage`'s R9
+        // classification. A malformed frame that carries `result`/`error` is a
+        // Response in `JsonRpcMessage` (checked first) but takes the
+        // notification path here when `id` is null and a `method` is present.
+        let id_absent = value.get("id").is_none();
+        let id_null_with_method = value.get("id").is_some_and(serde_json::Value::is_null)
+            && value.get("method").is_some();
+        if id_absent || id_null_with_method {
+            match serde_json::from_value::<JsonRpcNotification>(value) {
+                Ok(notification) => {
+                    on_notification(&notification);
+                    debug!(method = %method, notification = %notification.method, "Delivered notification (no id)");
+                }
+                Err(e) => {
+                    debug!(method = %method, error = %e, "Skipping notification (no id)");
+                }
+            }
+            return Ok(None);
+        }
+        let response: JsonRpcResponse = serde_json::from_value(value)?;
+        if Self::check_id_match(request_id, &response) {
+            return Ok(Some(response));
+        }
+        debug!(method = %method, "Response ID mismatch, waiting");
+        Ok(None)
+    }
+
+    async fn write_and_read_indefinite<F>(
         &mut self,
         request: &JsonRpcRequest,
         started_at: Instant,
-    ) -> Result<JsonRpcResponse> {
+        on_notification: &mut F,
+    ) -> Result<JsonRpcResponse>
+    where
+        F: FnMut(&JsonRpcNotification),
+    {
         let request_id = request.id.clone();
         let method = request.method.clone();
         self.write_request(request).await?;
@@ -233,17 +359,16 @@ impl JsonRpcTransport {
                 Ok(Some(line)) => {
                     let value: serde_json::Value = serde_json::from_str(&line)
                         .with_context(|| format!("Failed to parse JSON-RPC message: {}", line))?;
-                    if value.get("id").is_none() {
-                        debug!(method = %method, "Skipping notification (no id)");
-                        continue;
-                    }
-                    let response: JsonRpcResponse = serde_json::from_value(value)?;
-                    if Self::check_id_match(&request_id, &response) {
+                    if let Some(response) = Self::classify_waiting_frame(
+                        value,
+                        &request_id,
+                        &method,
+                        &mut *on_notification,
+                    )? {
                         let elapsed = started_at.elapsed();
                         debug!(method = %method, ?elapsed, "Received matching response");
                         return Ok(response);
                     }
-                    debug!(method = %method, "Response ID mismatch, waiting");
                 }
                 Ok(None) => {
                     bail!(
@@ -258,12 +383,16 @@ impl JsonRpcTransport {
         }
     }
 
-    async fn write_and_read_with_deadline(
+    async fn write_and_read_with_deadline<F>(
         &mut self,
         request: &JsonRpcRequest,
         started_at: Instant,
         deadline: Instant,
-    ) -> Result<JsonRpcResponse> {
+        on_notification: &mut F,
+    ) -> Result<JsonRpcResponse>
+    where
+        F: FnMut(&JsonRpcNotification),
+    {
         let request_id = request.id.clone();
         let method = request.method.clone();
         self.write_request(request).await?;
@@ -286,17 +415,16 @@ impl JsonRpcTransport {
                 Ok(Ok(Some(line))) => {
                     let value: serde_json::Value = serde_json::from_str(&line)
                         .with_context(|| format!("Failed to parse JSON-RPC message: {}", line))?;
-                    if value.get("id").is_none() {
-                        debug!(method = %method, "Skipping notification (no id)");
-                        continue;
-                    }
-                    let response: JsonRpcResponse = serde_json::from_value(value)?;
-                    if Self::check_id_match(&request_id, &response) {
+                    if let Some(response) = Self::classify_waiting_frame(
+                        value,
+                        &request_id,
+                        &method,
+                        &mut *on_notification,
+                    )? {
                         let elapsed = started_at.elapsed();
                         debug!(method = %method, ?elapsed, "Received matching response");
                         return Ok(response);
                     }
-                    debug!(method = %method, "Response ID mismatch, waiting");
                 }
                 Ok(Ok(None)) => {
                     bail!(
