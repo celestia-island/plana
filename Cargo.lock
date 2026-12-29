@@ -6628,7 +6628,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "plana"
-version = "0.17.3"
+version = "0.17.4"
 dependencies = [
  "anyhow",
  "axum",
@@ -6957,7 +6957,7 @@ dependencies = [
 
 [[package]]
 name = "plana-infra-utils"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "aes-gcm 0.10.3",
  "anyhow",

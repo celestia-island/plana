@@ -13,7 +13,7 @@ name = "plana"
 # `send_with_notifications` and the `tool.call_stdout` notification contract
 # (`ToolCallStdoutParams` + `JsonRpcNotification::tool_call_stdout`) for the
 # cosmos exec stdout stream (#715); no enum variant, no breaking signature.
-version = "0.17.3"
+version = "0.17.4"
 edition = "2021"
 rust-version.workspace = true
 authors.workspace = true
