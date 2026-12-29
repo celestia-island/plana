@@ -76,8 +76,9 @@ fn namespace_macro_is_invocable_from_an_external_crate() {
     // `#[macro_export]`ed at the foundation crate root (`plana::namespace`,
     // imported above). The former `plana::jsonrpc::namespace` and
     // `plana_jsonrpc::namespace` paths do not resolve.
-    assert_eq!(SurfaceMethod::Ping.wire(), "Surface.Ping");
-    assert_eq!(SurfaceMethod::Pong.wire(), "Surface.Pong");
+    // Wire names are lowerCamel since 2026-12-29 (`surface.ping`).
+    assert_eq!(SurfaceMethod::Ping.wire(), "surface.ping");
+    assert_eq!(SurfaceMethod::Pong.wire(), "surface.pong");
     assert_eq!(SurfaceMethod::Ping.kind(), MessageKind::SyncReq);
     assert_eq!(SurfaceMethod::Pong.kind(), MessageKind::OneWay);
     assert!(!SurfaceMethod::Ping.is_one_way());
@@ -195,10 +196,10 @@ fn jsonrpc_session_surface_resolves() {
 fn jsonrpc_method_sync_constructs_via_inner_and_flat_alias() {
     // Direct variant construction against the paste-generated inner enum:
     let m = plana::jsonrpc::Method::Sync(plana::jsonrpc::pending::SyncMethod::Ping);
-    assert_eq!(m.method_name(), "Sync.Ping");
+    assert_eq!(m.method_name(), "sync.ping");
     // Paste-generated flat alias on `Method`:
     let flat = plana::jsonrpc::Method::SyncPing;
-    assert_eq!(flat.method_name(), "Sync.Ping");
+    assert_eq!(flat.method_name(), "sync.ping");
     assert_eq!(m.kind(), plana::jsonrpc::MessageKind::SyncReq);
 }
 
@@ -209,23 +210,23 @@ fn jsonrpc_flat_method_aliases_cover_the_consumer_namespaces() {
     // covering every namespace (Sync, Cli, Tool, Skill, Base, Device,
     // Screen) keeps resolving, with the same wire names as the inner enums.
     let agent_chunk_count = plana::jsonrpc::Method::SyncAgentChunkCount;
-    assert_eq!(agent_chunk_count.method_name(), "Sync.AgentChunkCount");
+    assert_eq!(agent_chunk_count.method_name(), "sync.agentChunkCount");
     let base_heartbeat = plana::jsonrpc::Method::BaseHeartbeat;
-    assert_eq!(base_heartbeat.method_name(), "Base.Heartbeat");
+    assert_eq!(base_heartbeat.method_name(), "base.heartbeat");
     let device_terminal_open = plana::jsonrpc::Method::DeviceTerminalOpen;
-    assert_eq!(device_terminal_open.method_name(), "Device.TerminalOpen");
+    assert_eq!(device_terminal_open.method_name(), "device.terminalOpen");
     let cli_status = plana::jsonrpc::Method::CliStatus;
-    assert_eq!(cli_status.method_name(), "Cli.Status");
+    assert_eq!(cli_status.method_name(), "cli.status");
     let tool_list_tools = plana::jsonrpc::Method::ToolListTools;
-    assert_eq!(tool_list_tools.method_name(), "Tool.ListTools");
+    assert_eq!(tool_list_tools.method_name(), "tool.listTools");
     let skill_call = plana::jsonrpc::Method::SkillCallSkill;
-    assert_eq!(skill_call.method_name(), "Skill.CallSkill");
+    assert_eq!(skill_call.method_name(), "skill.callSkill");
     let skill_chain_start = plana::jsonrpc::Method::SyncSkillChainStart;
-    assert_eq!(skill_chain_start.method_name(), "Sync.SkillChainStart");
+    assert_eq!(skill_chain_start.method_name(), "sync.skillChainStart");
     let screen_ice_candidate = plana::jsonrpc::Method::ScreenIceCandidate;
-    assert_eq!(screen_ice_candidate.method_name(), "Screen.IceCandidate");
+    assert_eq!(screen_ice_candidate.method_name(), "screen.iceCandidate");
     let yolo_start = plana::jsonrpc::Method::SyncYoloStart;
-    assert_eq!(yolo_start.method_name(), "Sync.YoloStart");
+    assert_eq!(yolo_start.method_name(), "sync.yoloStart");
     assert_eq!(yolo_start.kind(), plana::jsonrpc::MessageKind::AsyncReq);
     // The office file-manager plane (2026-11-19): five wire names the
     // scepter raw-method arms will dispatch on. There is NO generic
@@ -234,19 +235,19 @@ fn jsonrpc_flat_method_aliases_cover_the_consumer_namespaces() {
     // (a simultaneous rename in BOTH macro lists would otherwise
     // compile green and silently change the wire contract).
     let file_bytes = plana::jsonrpc::Method::SyncRequestFileBytes;
-    assert_eq!(file_bytes.method_name(), "Sync.RequestFileBytes");
+    assert_eq!(file_bytes.method_name(), "sync.requestFileBytes");
     assert_eq!(file_bytes.kind(), plana::jsonrpc::MessageKind::SyncReq);
     let file_write = plana::jsonrpc::Method::SyncFileWrite;
-    assert_eq!(file_write.method_name(), "Sync.FileWrite");
+    assert_eq!(file_write.method_name(), "sync.fileWrite");
     assert_eq!(file_write.kind(), plana::jsonrpc::MessageKind::SyncReq);
     let file_mkdir = plana::jsonrpc::Method::SyncFileMkdir;
-    assert_eq!(file_mkdir.method_name(), "Sync.FileMkdir");
+    assert_eq!(file_mkdir.method_name(), "sync.fileMkdir");
     assert_eq!(file_mkdir.kind(), plana::jsonrpc::MessageKind::SyncReq);
     let file_delete = plana::jsonrpc::Method::SyncFileDelete;
-    assert_eq!(file_delete.method_name(), "Sync.FileDelete");
+    assert_eq!(file_delete.method_name(), "sync.fileDelete");
     assert_eq!(file_delete.kind(), plana::jsonrpc::MessageKind::SyncReq);
     let file_rename = plana::jsonrpc::Method::SyncFileRename;
-    assert_eq!(file_rename.method_name(), "Sync.FileRename");
+    assert_eq!(file_rename.method_name(), "sync.fileRename");
     assert_eq!(file_rename.kind(), plana::jsonrpc::MessageKind::SyncReq);
     // The flat aliases are `Method` values, not distinct types: the inner
     // and flat forms name the same enum instance on the wire.

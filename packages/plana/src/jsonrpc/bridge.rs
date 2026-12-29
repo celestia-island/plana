@@ -275,18 +275,20 @@ impl GatewayMethod {
     /// namespaces, the raw consumer string for `Extension`. Owned rather than
     /// `&'static str` because an extension method string is not static.
     pub fn as_str(&self) -> String {
+        // Wire names are lowerCamel since 2026-12-29 (`sync.workspaceStatus`):
+        // both the namespace and the action fold their first letter down.
         match self {
-            Self::Sync(action) => format!("Sync.{}", action),
-            Self::Base(action) => format!("Base.{}", action),
-            Self::Agent(action) => format!("Agent.{}", action),
-            Self::Tool(action) => format!("Tool.{}", action),
-            Self::Skill(action) => format!("Skill.{}", action),
-            Self::Node(action) => format!("Node.{}", action),
-            Self::Monitor(action) => format!("Monitor.{}", action),
-            Self::Conversation(action) => format!("Conversation.{}", action),
-            Self::Device(action) => format!("Device.{}", action),
-            Self::Screen(action) => format!("Screen.{}", action),
-            Self::Cli(action) => format!("Cli.{}", action),
+            Self::Sync(action) => format!("sync.{}", wire_action_lower(action)),
+            Self::Base(action) => format!("base.{}", wire_action_lower(action)),
+            Self::Agent(action) => format!("agent.{}", wire_action_lower(action)),
+            Self::Tool(action) => format!("tool.{}", wire_action_lower(action)),
+            Self::Skill(action) => format!("skill.{}", wire_action_lower(action)),
+            Self::Node(action) => format!("node.{}", wire_action_lower(action)),
+            Self::Monitor(action) => format!("monitor.{}", wire_action_lower(action)),
+            Self::Conversation(action) => format!("conversation.{}", wire_action_lower(action)),
+            Self::Device(action) => format!("device.{}", wire_action_lower(action)),
+            Self::Screen(action) => format!("screen.{}", wire_action_lower(action)),
+            Self::Cli(action) => format!("cli.{}", wire_action_lower(action)),
             Self::Trigger(action) => format!("Trigger.{}", action),
             Self::Sensor(action) => format!("Sensor.{}", action),
             Self::Discovery(action) => format!("Discovery.{}", action),
@@ -364,7 +366,14 @@ impl std::str::FromStr for GatewayMethod {
     type Err = UnknownGatewayMethodError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
+        // The wire is lowerCamel (`sync.ping`); the table below is spelled in the
+        // legacy UpperCamel so an un-upgraded peer's frame still resolves.
+        // Normalize the input once, here, instead of duplicating 89 arms.
+        let normalized = match s.split_once('.') {
+            Some((ns, action)) => format!("{}.{}", wire_ns_upper(ns), wire_action_upper(action)),
+            None => s.to_string(),
+        };
+        match normalized.as_str() {
             "Sync.Ping" => Ok(Self::SYNC_PING),
             "Sync.AgentPatch" => Ok(Self::SYNC_AGENT_PATCH),
             "Sync.OrchestrationStatus" => Ok(Self::SYNC_ORCHESTRATION_STATUS),
@@ -467,6 +476,48 @@ impl std::str::FromStr for GatewayMethod {
     }
 }
 
+/// The wire namespace spelling: lowerCamel (`Sync` -> `sync`). Known gateway
+/// namespaces only; an unknown tag passes through unchanged.
+#[must_use]
+pub fn wire_ns_lower(type_name: &str) -> String {
+    let mut chars = type_name.chars();
+    match chars.next() {
+        Some(first) => first.to_ascii_lowercase().to_string() + chars.as_str(),
+        None => type_name.to_string(),
+    }
+}
+
+/// The serde `type` tag for a wire namespace: UpperCamel (`sync` -> `Sync`).
+#[must_use]
+pub fn wire_ns_upper(wire_prefix: &str) -> String {
+    let mut chars = wire_prefix.chars();
+    match chars.next() {
+        Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+        None => wire_prefix.to_string(),
+    }
+}
+
+/// The wire action spelling: lowerCamel (`ServerVersion` -> `serverVersion`).
+#[must_use]
+pub fn wire_action_lower(action: &str) -> String {
+    let mut chars = action.chars();
+    match chars.next() {
+        Some(first) => first.to_ascii_lowercase().to_string() + chars.as_str(),
+        None => action.to_string(),
+    }
+}
+
+/// The serde `action` tag for a wire action: UpperCamel (`serverVersion` ->
+/// `ServerVersion`).
+#[must_use]
+pub fn wire_action_upper(action: &str) -> String {
+    let mut chars = action.chars();
+    match chars.next() {
+        Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+        None => action.to_string(),
+    }
+}
+
 /// Serialize a tagged gateway envelope and split it into a JSON-RPC method
 /// string and params: `method = "{type}.{action}"`, params = the `data`
 /// object minus its `action` key.
@@ -496,8 +547,11 @@ pub fn core_message_to_method_and_params<T: Serialize>(msg: &T) -> (String, Opti
                     .and_then(|v| v.as_str())
                     .unwrap_or("Unknown");
 
-                let wire_prefix = type_name;
-                let method = format!("{}.{}", wire_prefix, action);
+                // Wire names are lowerCamel since 2026-12-29 (`sync.serverVersion`):
+                // the namespace and the serde action tag both fold their first
+                // letter down. The serde tags themselves stay UpperCamel so the
+                // Rust-side `type`/`action` enums are untouched.
+                let method = format!("{}.{}", wire_ns_lower(type_name), wire_action_lower(action));
 
                 let params: serde_json::Map<String, Value> = data_map
                     .into_iter()
@@ -529,7 +583,11 @@ pub fn core_message_to_method_and_params<T: Serialize>(msg: &T) -> (String, Opti
 /// a shape mismatch is indistinguishable from a missing method.
 pub fn from_jsonrpc_method<T: DeserializeOwned>(method: &str, params: Option<Value>) -> Option<T> {
     let (wire_prefix, action) = method.split_once('.')?;
-    let type_name = wire_prefix;
+    // The wire is lowerCamel; the serde `type`/`action` tags are UpperCamel.
+    // Both spellings are accepted so an un-upgraded peer's frame still parses.
+    let type_name_owned = wire_ns_upper(wire_prefix);
+    let type_name = type_name_owned.as_str();
+    let action = &wire_action_upper(action);
 
     let mut data = match params {
         Some(Value::Object(map)) => map,
@@ -759,14 +817,14 @@ mod tests {
 
     #[test]
     fn gateway_method_parse_open_workspace() -> anyhow::Result<()> {
-        let method: GatewayMethod = "Sync.OpenWorkspace".parse()?;
+        let method: GatewayMethod = "sync.openWorkspace".parse()?;
         assert_eq!(method.as_str(), GatewayMethod::SYNC_OPEN_WORKSPACE.as_str());
         Ok(())
     }
 
     #[test]
     fn gateway_method_parse_workspace_status() -> anyhow::Result<()> {
-        let method: GatewayMethod = "Sync.WorkspaceStatus".parse()?;
+        let method: GatewayMethod = "sync.workspaceStatus".parse()?;
         assert_eq!(
             method.as_str(),
             GatewayMethod::SYNC_WORKSPACE_STATUS.as_str()
@@ -800,10 +858,10 @@ mod tests {
     #[test]
     fn gateway_method_parse_methods() -> anyhow::Result<()> {
         for (s, expected) in [
-            ("Sync.SystemMessage", GatewayMethod::SYNC_SYSTEM_MESSAGE),
-            ("Sync.AuthLogin", GatewayMethod::SYNC_AUTH_LOGIN),
+            ("sync.systemMessage", GatewayMethod::SYNC_SYSTEM_MESSAGE),
+            ("sync.authLogin", GatewayMethod::SYNC_AUTH_LOGIN),
             (
-                "Sync.AuthLoginResponse",
+                "sync.authLoginResponse",
                 GatewayMethod::SYNC_AUTH_LOGIN_RESPONSE,
             ),
         ] {

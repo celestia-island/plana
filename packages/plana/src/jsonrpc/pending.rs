@@ -14,7 +14,13 @@ use uuid::Uuid;
 //
 // Generates:
 //   1.  Inner enum (SyncMethod, CliMethod, …) with strum derives
-//   2.  wire()  —  "{Prefix}.{Variant}"  via concat!
+//   2.  wire()  —  "{prefix}.{variant}"  in lowerCamel (`sync.serverVersion`,
+//       `cli.status`, `device.terminalOpen`, …) per the 2026-12-29 ruling: the
+//       workspace-sync dialect joins the `lowercase.dotted` service profile.
+//       The Rust variant KEEPS its UpperCamel name — only the wire string
+//       changes — so every alias, match arm and `paste` reference stands;
+//       `FromStr` folds the first letter back up before `EnumString`. The
+//       legacy `Tui` prefix still parses (see `FromStr`).
 //   3.  kind() / is_one_way() / response()  for the inner enum
 //   4.  Paste-based flat aliases on Method  (Method::SyncServerVersion)
 //
@@ -31,11 +37,18 @@ macro_rules! namespace {
         $( $variant:ident $(as $kind:ident)? $(=> $response:ident)? ),* $(,)?
     ) => {
         #[derive(Debug,Clone,Copy,PartialEq,Eq,Hash,Display,EnumString,EnumIter)]
+        #[strum(serialize_all = "camelCase")]
         pub enum $inner { $( $variant, )* }
 
         impl $inner {
             pub fn wire(self) -> &'static str {
-                match self { $(Self::$variant => concat!($prefix,".",stringify!($variant)),)* }
+                // lowerCamel wire names come from strum's Display (serialize_all above);
+                // the dotted name is interned once per variant (197 in total) and leaked
+                // so the signature stays `&'static str` for every caller.
+                match self { $(Self::$variant => {
+                    static NAME: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+                    NAME.get_or_init(|| Box::leak(format!("{}.{}", $crate::jsonrpc::pending::lower_ns($prefix), Self::$variant).into_boxed_str()))
+                },)* }
             }
             pub fn kind(self) -> $crate::jsonrpc::pending::MessageKind {
                 match self {
@@ -912,20 +925,52 @@ impl Method {
     }
 }
 
+/// The wire namespace prefix: lowerCamel everywhere (`sync`, `cli`, …),
+/// for every namespace — the built-in ones and any an external crate declares
+/// through `namespace!`. Only the first letter folds; the rest is untouched.
+#[must_use]
+pub fn lower_ns(prefix: &str) -> String {
+    let mut chars = prefix.chars();
+    match chars.next() {
+        Some(first) => first.to_ascii_lowercase().to_string() + chars.as_str(),
+        None => prefix.to_string(),
+    }
+}
+
+/// Fold a wire action's first letter to lowerCamel: strum's `EnumString`
+/// derives from the variant name under `serialize_all = "camelCase"`, so it
+/// resolves `serverVersion` (and also accepts the legacy UpperCamel
+/// `ServerVersion`, which this helper normalizes away).
+fn lower_first(action: &str) -> std::borrow::Cow<'_, str> {
+    let mut chars = action.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_uppercase() => {
+            std::borrow::Cow::Owned(first.to_ascii_lowercase().to_string() + chars.as_str())
+        }
+        Some(_) => std::borrow::Cow::Borrowed(action),
+        None => std::borrow::Cow::Borrowed(action),
+    }
+}
+
 impl std::str::FromStr for Method {
     type Err = strum::ParseError;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let (ns, action) = s
             .split_once('.')
             .ok_or(strum::ParseError::VariantNotFound)?;
+        // strum resolves the camelCase serialization; a legacy UpperCamel
+        // action (`ServerVersion`) is folded to it (`serverVersion`).
+        let action = lower_first(action);
         Ok(match ns {
-            "Tui" | "Sync" => Method::Sync(action.parse()?),
-            "Cli" => Method::Cli(action.parse()?),
-            "Tool" => Method::Tool(action.parse()?),
-            "Skill" => Method::Skill(action.parse()?),
-            "Base" => Method::Base(action.parse()?),
-            "Device" => Method::Device(action.parse()?),
-            "Screen" => Method::Screen(action.parse()?),
+            // `Tui` is the pre-2026-12-29 spelling of the sync namespace; it
+            // still parses so an un-upgraded peer's frames are readable.
+            "tui" | "Tui" | "sync" | "Sync" => Method::Sync(action.parse()?),
+            "cli" | "Cli" => Method::Cli(action.parse()?),
+            "tool" | "Tool" => Method::Tool(action.parse()?),
+            "skill" | "Skill" => Method::Skill(action.parse()?),
+            "base" | "Base" => Method::Base(action.parse()?),
+            "device" | "Device" => Method::Device(action.parse()?),
+            "screen" | "Screen" => Method::Screen(action.parse()?),
             _ => return Err(strum::ParseError::VariantNotFound),
         })
     }
@@ -1025,42 +1070,69 @@ impl Default for PendingRegistry {
 mod tests {
     use super::*;
 
+    /// The UpperCamel variant name of a lowerCamel wire action (the flat
+    /// aliases and the source tables are spelled UpperCamel).
+    fn upper_first(action: &str) -> std::borrow::Cow<'_, str> {
+        let mut chars = action.chars();
+        match chars.next() {
+            Some(first) => {
+                std::borrow::Cow::Owned(first.to_ascii_uppercase().to_string() + chars.as_str())
+            }
+            None => std::borrow::Cow::Borrowed(action),
+        }
+    }
+
     #[test]
     fn test_wire_from_enum_path() {
+        // Wire names are lowerCamel (2026-12-29 ruling); the Rust variant stays UpperCamel.
         assert_eq!(
             Method::Sync(SyncMethod::ServerVersion).method_name(),
-            "Sync.ServerVersion"
+            "sync.serverVersion"
         );
         assert_eq!(
             Method::SyncServerVersion.method_name(),
-            "Sync.ServerVersion"
+            "sync.serverVersion"
         ); // flat alias
-        assert_eq!(Method::Cli(CliMethod::Status).method_name(), "Cli.Status");
-        assert_eq!(Method::CliStatus.method_name(), "Cli.Status");
+        assert_eq!(Method::Cli(CliMethod::Status).method_name(), "cli.status");
+        assert_eq!(Method::CliStatus.method_name(), "cli.status");
         assert_eq!(
             Method::Tool(ToolMethod::CallTool).method_name(),
-            "Tool.CallTool"
+            "tool.callTool"
         );
     }
     #[test]
     fn test_parse_roundtrip() {
         assert_eq!(
-            "Sync.ServerVersion"
+            "sync.serverVersion"
                 .parse::<Method>()
                 .unwrap()
                 .method_name(),
-            "Sync.ServerVersion"
+            "sync.serverVersion"
         );
         assert_eq!(
-            "Cli.Status".parse::<Method>().unwrap().method_name(),
-            "Cli.Status"
+            "cli.status".parse::<Method>().unwrap().method_name(),
+            "cli.status"
         );
         assert_eq!(
-            "Device.TerminalOpen"
+            "device.terminalOpen"
                 .parse::<Method>()
                 .unwrap()
                 .method_name(),
-            "Device.TerminalOpen"
+            "device.terminalOpen"
+        );
+    }
+    /// The pre-ruling UpperCamel spelling still PARSES (an un-upgraded peer's
+    /// frames stay readable), but nothing emits it any more.
+    /// MUT:legacy-wire-parse
+    #[test]
+    fn test_legacy_upper_wire_still_parses() {
+        assert_eq!(
+            "Sync.ServerVersion".parse::<Method>().unwrap(),
+            Method::SyncServerVersion
+        );
+        assert_eq!(
+            "Tui.ServerVersion".parse::<Method>().unwrap(),
+            Method::SyncServerVersion
         );
     }
     #[test]
@@ -1146,10 +1218,15 @@ mod tests {
             .collect();
         let tabled: std::collections::BTreeSet<String> = SyncMethod::iter()
             .map(|m| {
-                m.wire()
-                    .strip_prefix("Sync.")
-                    .expect("every Sync entry carries the Sync. prefix")
-                    .to_string()
+                // wire() is lowerCamel (`sync.requestFullSnapshot`); the flat
+                // alias is the UpperCamel variant name. Fold the first letter
+                // back up so the two sets are comparable.
+                let action = m
+                    .wire()
+                    .strip_prefix("sync.")
+                    .expect("every Sync entry carries the sync. prefix")
+                    .to_string();
+                upper_first(&action).into_owned()
             })
             .collect();
         let missing: Vec<&str> = tabled
@@ -1173,6 +1250,6 @@ mod tests {
         let f =
             PendingRegistry::prepare_notify(Method::SyncAgentReport, serde_json::json!({"x":1}));
         assert!(f.get("id").is_none());
-        assert_eq!(f["method"], "Sync.AgentReport");
+        assert_eq!(f["method"], "sync.agentReport");
     }
 }
