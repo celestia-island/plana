@@ -64,7 +64,9 @@ impl TransferEncoding {
 /// - The `q` grammar is deliberately LENIENT (whatever `f32` parses):
 ///   `1e2`, `.5` and `+1` are all accepted; a duplicate `;q=` inside one
 ///   entry is last-wins; a quoted qvalue (`q="0.9"`, legal RFC 9110
-///   syntax) does not parse and skips just that entry.
+///   syntax) does not parse and skips just that entry; a space between
+///   `q` and `=` (`q = 0.8`) does not match the parameter at all, so the
+///   entry keeps its default q=1.0 — the safe direction.
 /// - Empty input, or input where nothing selectable remains → [`None`].
 pub fn negotiate_transfer_encoding(accept_encoding: &str) -> Option<TransferEncoding> {
     let mut brotli_q: Option<f32> = None;
@@ -566,11 +568,13 @@ mod tests {
             negotiate_transfer_encoding("br;q=.5, gzip"),
             Some(TransferEncoding::Gzip)
         );
-        // A duplicate ;q inside ONE entry is last-wins (adv S3-3): the
-        // second value sticks, here 0.1 — not enough to beat gzip's 1.0.
+        // A duplicate ;q inside ONE entry is last-wins (adv S3-3,
+        // delta S3-Δ1): the second value sticks. The discriminator puts
+        // the WINNING value last AND makes gzip's q fall between the two
+        // br values, so a first-wins mutation flips the answer to Gzip.
         assert_eq!(
-            negotiate_transfer_encoding("br;q=0.9;q=0.1, gzip"),
-            Some(TransferEncoding::Gzip)
+            negotiate_transfer_encoding("br;q=0.1;q=0.9, gzip;q=0.5"),
+            Some(TransferEncoding::Brotli)
         );
         // A quoted qvalue (legal RFC 9110) does not parse and skips the
         // entry — the documented malformed arm, not a panic.
