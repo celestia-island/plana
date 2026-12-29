@@ -1,6 +1,9 @@
 [package]
 name = "plana-infra-utils"
-version.workspace = true
+# Own line as of the 0.17.0 wave: the transfer_codec module (#718) is the
+# first minor this crate ships independently — the workspace umbrella no
+# longer drags its version (wave pattern of dispatch-client / rpc-server).
+version = "0.17.0"
 edition.workspace = true
 rust-version.workspace = true
 publish = true

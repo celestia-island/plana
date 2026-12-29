@@ -63,7 +63,7 @@ plana_core = { path = "packages/core", version = "^0.16", package = "plana-core"
 plana_domain_agent = { path = "packages/domain_agent", version = "^0.16", package = "plana-domain-agent" }
 plana_domain_skills_permissions = { path = "packages/domain_skills_permissions", version = "^0.16", package = "plana-domain-skills-permissions" }
 plana_infra_services = { package = "plana-infra-services", path = "packages/infra_services", version = "^0.15" }
-plana-infra-utils = { path = "packages/infra_utils", version = "^0.16" }
+plana-infra-utils = { path = "packages/infra_utils", version = "^0.17" }
 plana-llm-provider = { path = "packages/llm_provider", version = "^0.16" }
 plana_macros = { path = "packages/macros", version = "^0.16", package = "plana-macros" }
 plana_prompt = { path = "packages/prompt", version = "^0.16", package = "plana-prompt" }
