@@ -925,6 +925,12 @@ pub enum SyncMessage {
         chunk_kind: Option<StreamChunkKind>,
         #[serde(default)]
         workspace_id: Option<Uuid>,
+        /// Topic correlation: the conversation this chunk belongs to (one
+        /// conversation per user turn), the same id `AgentReport` carries.
+        /// Absent on emitters that do not stamp a conversation; a consumer
+        /// filtering streams by conversation treats an absent id as unclassified.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation_id: Option<Uuid>,
     },
     /// Server → client reasoning step for the agent thinking timeline
     /// (push topic `agent_thinking`).
@@ -2937,6 +2943,81 @@ mod tests {
         };
         assert_eq!(window_occupancy_tokens, Some(9500));
         assert_eq!(window_tokens, Some(200_000));
+    }
+
+    /// `AgentStreamingChunk` carries the optional conversation correlation id
+    /// (`conversation_id`), matching `AgentReport`. A legacy frame without the
+    /// key decodes to `None`, a `None`-valued frame keeps the key off the wire,
+    /// and a stamped uuid round-trips verbatim.
+    ///
+    /// MUT:streaming-conv-id-skip-null — dropping `skip_serializing_if` makes a
+    /// `None`-valued frame emit the `conversation_id` key as null and reds the
+    /// key-absence assert.
+    /// MUT:streaming-conv-id-wire-name — renaming the wire key
+    /// (`#[serde(rename = "conversationId")]`) reds the stamped decode below:
+    /// the `conversation_id` key stops being read.
+    #[test]
+    fn agent_streaming_chunk_conversation_id_is_wire_compatible() {
+        let legacy: SyncMessage = serde_json::from_value(serde_json::json!({
+            "action": "AgentStreamingChunk",
+            "agent_type": "ApoRia",
+            "agent_id": "a1",
+            "chunk": "hi",
+            "is_done": false,
+            "timestamp": "2026-12-29T00:00:00+00:00"
+        }))
+        .expect("legacy chunk without conversation_id must deserialize");
+        let SyncMessage::AgentStreamingChunk {
+            conversation_id: absent,
+            ..
+        } = legacy
+        else {
+            panic!("expected AgentStreamingChunk");
+        };
+        assert_eq!(absent, None);
+
+        let bare = SyncMessage::AgentStreamingChunk {
+            agent_type: crate::agent::Agent::ApoRia,
+            agent_id: "a1".to_string(),
+            agent_number: None,
+            chunk: "hi".to_string(),
+            is_done: true,
+            timestamp: "2026-12-29T00:00:00+00:00".to_string(),
+            chunk_kind: None,
+            workspace_id: None,
+            conversation_id: None,
+        };
+        let bare_wire = serde_json::to_value(&bare).expect("serialize bare chunk");
+        assert!(
+            bare_wire.get("conversation_id").is_none(),
+            "a None conversation_id must stay off the wire, got {bare_wire}"
+        );
+
+        let conversation =
+            uuid::Uuid::parse_str("11111111-2222-3333-4444-555555555555").expect("valid uuid");
+        let stamped: SyncMessage = serde_json::from_value(serde_json::json!({
+            "action": "AgentStreamingChunk",
+            "agent_type": "ApoRia",
+            "agent_id": "a1",
+            "chunk": "hi",
+            "is_done": false,
+            "timestamp": "2026-12-29T00:00:00+00:00",
+            "conversation_id": "11111111-2222-3333-4444-555555555555"
+        }))
+        .expect("chunk with conversation_id must deserialize");
+        let stamped_wire = serde_json::to_value(&stamped).expect("serialize stamped chunk");
+        assert_eq!(
+            stamped_wire["conversation_id"],
+            serde_json::json!("11111111-2222-3333-4444-555555555555")
+        );
+        let SyncMessage::AgentStreamingChunk {
+            conversation_id: present,
+            ..
+        } = stamped
+        else {
+            panic!("expected AgentStreamingChunk");
+        };
+        assert_eq!(present, Some(conversation));
     }
 
     /// `ToolStream` frames round-trip exactly as the contract spells them:
