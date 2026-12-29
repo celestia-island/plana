@@ -36,13 +36,13 @@ use yuuka::crdt::{Dot, Dvv};
 
 // ───────────────────────── wire methods ─────────────────────────
 
-/// JSON-RPC method names (snake_case request side, `CatalogSync.*`
+/// JSON-RPC method names (snake_case request side, `catalogSync.*`
 /// notification side, matching the `Sync.*` family convention).
 pub const RPC_CATALOG_BOOTSTRAP: &str = "catalog.bootstrap";
 pub const RPC_CATALOG_DELTA: &str = "catalog.delta";
 pub const RPC_CATALOG_COMMIT: &str = "catalog.commit";
-pub const METHOD_CATALOG_OP: &str = "CatalogSync.Op";
-pub const METHOD_CATALOG_GC: &str = "CatalogSync.Gc";
+pub const METHOD_CATALOG_OP: &str = "catalogSync.op";
+pub const METHOD_CATALOG_GC: &str = "catalogSync.gc";
 
 // ───────────────────────── op shapes ─────────────────────────
 
@@ -156,7 +156,7 @@ pub struct CatalogCommit {
     pub context: Dvv,
 }
 
-/// `CatalogSync.Gc` notification: tombstones covered by the watermark
+/// `catalogSync.gc` notification: tombstones covered by the watermark
 /// are stable; spokes may drop them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CatalogGc {

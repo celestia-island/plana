@@ -76,7 +76,7 @@ fn namespace_macro_is_invocable_from_an_external_crate() {
     // `#[macro_export]`ed at the foundation crate root (`plana::namespace`,
     // imported above). The former `plana::jsonrpc::namespace` and
     // `plana_jsonrpc::namespace` paths do not resolve.
-    // Wire names are lowerCamel since 2026-12-29 (`surface.ping`).
+    // MUT:external-namespace-folds — an external crate's `namespace!` prefix folds too.
     assert_eq!(SurfaceMethod::Ping.wire(), "surface.ping");
     assert_eq!(SurfaceMethod::Pong.wire(), "surface.pong");
     assert_eq!(SurfaceMethod::Ping.kind(), MessageKind::SyncReq);

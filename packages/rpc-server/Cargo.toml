@@ -1,5 +1,6 @@
 [package]
 name = "plana-rpc-server"
+# 0.7.2 is the lowerCamel wire-name wave (#717): HEARTBEAT_METHOD/_ACK emit `base.*`.
 # 0.7.0 answers the 0.16.0 minor wave: it takes the umbrella plana ^0.16.
 # 0.7.0 → 0.7.1 is a plana 0.17 re-ship: the published 0.7.0 still requires
 # plana ^0.16, and its protocol re-exports (JsonRpcError / OpPhase) would
