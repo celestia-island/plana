@@ -206,3 +206,66 @@ fn task_status_update_usage_metadata_stays_optional_and_round_trips() {
     assert_eq!(decoded.window_occupancy_tokens, Some(9500));
     assert_eq!(decoded.window_tokens, Some(200_000));
 }
+
+#[test]
+fn agent_streaming_chunk_conversation_id_is_optional_and_round_trips() {
+    // `AgentStreamingChunkParams.conversation_id` is an additive optional
+    // field mirroring `AgentReportParams`: a frame without the key decodes to
+    // `None`, a `None` value serializes with the key absent, and a stamped
+    // uuid round-trips verbatim.
+    //
+    // MUT:celestia-streaming-conv-id-skip-null — dropping `skip_serializing_if`
+    // makes a `None` value emit a null `conversation_id` key and reds the
+    // key-absence assert.
+    // MUT:celestia-streaming-conv-id-wire-name — renaming the wire key
+    // (`#[serde(rename = "conversationId")]`) reds the stamped decode below:
+    // the `conversation_id` key stops being read.
+    let legacy: plana_celestia_types::AgentStreamingChunkParams =
+        serde_json::from_value(serde_json::json!({
+            "agent_type": "ApoRia",
+            "agent_id": "a1",
+            "chunk": "hi",
+            "is_done": false,
+            "timestamp": "2026-12-29T00:00:00+00:00"
+        }))
+        .expect("legacy chunk without conversation_id must deserialize");
+    assert_eq!(legacy.conversation_id, None);
+
+    let bare = plana_celestia_types::AgentStreamingChunkParams {
+        agent_type: plana_celestia_types::Agent::ApoRia,
+        agent_id: "a1".into(),
+        agent_number: None,
+        chunk: "hi".into(),
+        is_done: false,
+        timestamp: "2026-12-29T00:00:00+00:00".into(),
+        task_id: None,
+        chunk_kind: None,
+        conversation_id: None,
+    };
+    let bare_wire = serde_json::to_value(&bare).unwrap();
+    assert!(
+        bare_wire.get("conversation_id").is_none(),
+        "a None conversation_id must stay off the wire"
+    );
+
+    let conversation = uuid::Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
+    let stamped = plana_celestia_types::AgentStreamingChunkParams {
+        agent_type: plana_celestia_types::Agent::ApoRia,
+        agent_id: "a1".into(),
+        agent_number: None,
+        chunk: "hi".into(),
+        is_done: false,
+        timestamp: "2026-12-29T00:00:00+00:00".into(),
+        task_id: None,
+        chunk_kind: None,
+        conversation_id: Some(conversation),
+    };
+    let wire = serde_json::to_value(&stamped).unwrap();
+    assert_eq!(
+        wire["conversation_id"],
+        serde_json::json!("11111111-2222-3333-4444-555555555555")
+    );
+    let decoded: plana_celestia_types::AgentStreamingChunkParams =
+        serde_json::from_value(wire).unwrap();
+    assert_eq!(decoded.conversation_id, Some(conversation));
+}

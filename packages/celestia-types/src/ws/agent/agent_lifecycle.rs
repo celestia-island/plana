@@ -32,6 +32,13 @@ pub struct AgentStreamingChunkParams {
     #[serde(default)]
     #[ts(optional)]
     pub chunk_kind: Option<StreamChunkKind>,
+    /// Topic correlation: the conversation this chunk belongs to (one
+    /// conversation per user turn), mirroring `AgentReportParams.conversation_id`.
+    /// Absent on emitters that do not stamp a conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "string")]
+    #[ts(optional)]
+    pub conversation_id: Option<uuid::Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

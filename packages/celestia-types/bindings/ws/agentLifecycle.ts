@@ -45,7 +45,13 @@ export type AgentReportReplyParams = { report_id: string, selected_options: Arra
 
 export type AgentResponseParams = { agent_type: Agent, agent_id: string, agent_number?: string, content: string, timestamp: string, parent_id?: string, };
 
-export type AgentStreamingChunkParams = { agent_type: Agent, agent_id: string, agent_number?: string, chunk: string, is_done: boolean, timestamp: string, task_id?: string, chunk_kind?: StreamChunkKind, };
+export type AgentStreamingChunkParams = { agent_type: Agent, agent_id: string, agent_number?: string, chunk: string, is_done: boolean, timestamp: string, task_id?: string, chunk_kind?: StreamChunkKind, 
+/**
+ * Topic correlation: the conversation this chunk belongs to (one
+ * conversation per user turn), mirroring `AgentReportParams.conversation_id`.
+ * Absent on emitters that do not stamp a conversation.
+ */
+conversation_id?: string, };
 
 export type OrchestrationStatusParams = { stage: SkillStage, agent: string, agent_type?: Agent, tool_name?: string, call_id?: string, parent_agent?: string, parameters_summary?: string, };
 

@@ -50,7 +50,12 @@ name = "plana-state-sync"
 # variant (`enum_variant_added`) and its `TaskStatusUpdate` variant gains
 # the window-occupancy pair (`enum_struct_variant_field_added`, the rule
 # that took 0.9.0). It takes plana ^0.17 for the method-table row.
-version = "0.17.0"
+# 0.18.0 answers the streaming conversation-id wave: the `AgentStreamingChunk`
+# variant gains the optional `conversation_id` field
+# (`enum_struct_variant_field_added`, the same rule as the 0.17.0 window pair),
+# and its published plana-celestia-types requirement moves to ^0.16 for the
+# mirror field.
+version = "0.18.0"
 edition.workspace = true
 rust-version.workspace = true
 publish = true

@@ -9,8 +9,11 @@ name = "plana-celestia-types"
 # 0.15.0 adds the window-occupancy pair (`window_occupancy_tokens`,
 # `window_tokens`) to `TaskStatusUpdateParams`: a constructible struct, so
 # the added fields are major-requiring (`constructible_struct_adds_field`).
+# 0.16.0 adds the optional `conversation_id` to `AgentStreamingChunkParams`: a
+# constructible struct, so the added field is major-requiring
+# (`constructible_struct_adds_field`).
 # Takes the umbrella ^0.17.
-version = "0.15.0"
+version = "0.16.0"
 edition = "2021"
 rust-version.workspace = true
 authors.workspace = true
