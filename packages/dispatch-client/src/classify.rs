@@ -232,7 +232,7 @@ mod tests {
 
     #[test]
     fn rpc_method_not_found_maps_to_method_not_found() {
-        let error = JsonRpcError::method_not_found("Command.Exec");
+        let error = JsonRpcError::method_not_found("command.exec");
         let classified = classify_rpc(error);
         assert_eq!(classified.kind, ErrorKind::MethodNotFound);
         assert_eq!(classified.code, -32601);

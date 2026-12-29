@@ -1038,7 +1038,7 @@ mod tests {
         .expect("binds");
 
         let request = seen.lock().unwrap().clone().expect("the shell saw it");
-        assert_eq!(request.method, "System.Info");
+        assert_eq!(request.method, "system.info");
         let wire = serde_json::to_string(&request).expect("serialises");
         assert!(!wire.contains(TOKEN), "the token must not be sent: {wire}");
         let params = request.params.expect("params");

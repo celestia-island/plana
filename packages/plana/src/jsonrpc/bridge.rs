@@ -105,7 +105,7 @@ impl GatewayMethod {
     pub const SYNC_AGENT_REPORT: Self = Self::Sync("AgentReport");
     /// `Sync.AgentTransfer` — server push announcing a skill hand-off from
     /// `from_skill` to `to_skill` inside one agent. This is the only constant
-    /// whose string the parser does not map back, so `"Sync.AgentTransfer"`
+    /// whose string the parser does not map back, so `"sync.agentTransfer"`
     /// round-trips as `Extension` (see the `FromStr` impl).
     pub const SYNC_AGENT_TRANSFER: Self = Self::Sync("AgentTransfer");
     /// `Sync.AskHumanRequest` — server push asking a human to answer `question`
@@ -289,10 +289,10 @@ impl GatewayMethod {
             Self::Device(action) => format!("device.{}", wire_action_lower(action)),
             Self::Screen(action) => format!("screen.{}", wire_action_lower(action)),
             Self::Cli(action) => format!("cli.{}", wire_action_lower(action)),
-            Self::Trigger(action) => format!("Trigger.{}", action),
-            Self::Sensor(action) => format!("Sensor.{}", action),
-            Self::Discovery(action) => format!("Discovery.{}", action),
-            Self::Command(action) => format!("Command.{}", action),
+            Self::Trigger(action) => format!("trigger.{}", wire_action_lower(action)),
+            Self::Sensor(action) => format!("sensor.{}", wire_action_lower(action)),
+            Self::Discovery(action) => format!("discovery.{}", wire_action_lower(action)),
+            Self::Command(action) => format!("command.{}", wire_action_lower(action)),
             Self::Extension(s) => s.clone(),
         }
     }
@@ -468,8 +468,8 @@ impl std::str::FromStr for GatewayMethod {
             // ── Conversation internal messages ──
             "Conversation.AskAgent" => Ok(Self::Conversation("AskAgent")),
             "Conversation.ReplyAgent" => Ok(Self::Conversation("ReplyAgent")),
-            "Conversation.Escalated" => Ok(Self::Conversation("Escalated")),
-            "Conversation.Resolved" => Ok(Self::Conversation("Resolved")),
+            "conversation.escalated" => Ok(Self::Conversation("Escalated")),
+            "conversation.resolved" => Ok(Self::Conversation("Resolved")),
             // ── Extension fallback: unknown methods become Extension ──
             other => Ok(Self::Extension(other.to_string())),
         }

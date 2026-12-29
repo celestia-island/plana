@@ -41,8 +41,8 @@ fn echo_rpc_reply(frame: &str) -> Option<String> {
             })
             .to_string(),
         ),
-        (None, Some("Base.Heartbeat")) => {
-            Some(json!({"jsonrpc": "2.0", "method": "Base.HeartbeatAck"}).to_string())
+        (None, Some("base.heartbeat")) => {
+            Some(json!({"jsonrpc": "2.0", "method": "base.heartbeatAck"}).to_string())
         }
         (None, _) => None,
     }

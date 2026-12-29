@@ -341,7 +341,7 @@ mod tests {
                 CALL_ID,
                 JsonRpcError::new(error_codes::METHOD_NOT_FOUND, "no such method"),
             ),
-            Frame::event("Sync.AgentPatch", Some(json!({ "a": 1 }))),
+            Frame::event("sync.agentPatch", Some(json!({ "a": 1 }))),
             Frame::op(OP_ID, OpPhase::Progress, 1, "rescue.diagnose")
                 .with_params(json!({ "step": 1 })),
             Frame::op(OP_ID, OpPhase::Input, 3, "rescue.diagnose")
@@ -448,10 +448,10 @@ mod tests {
         let _second = emitter.subscribe(Arc::clone(&record));
         assert_eq!(emitter.subscribers(), 1, "one handler is one subscription");
 
-        emitter.emit(EdgeFrame::new(Frame::event("Sync.AgentPatch", None)));
+        emitter.emit(EdgeFrame::new(Frame::event("sync.agentPatch", None)));
         assert_eq!(
             seen.lock().unwrap().as_slice(),
-            &["Sync.AgentPatch".to_string()],
+            &["sync.agentPatch".to_string()],
             "one frame reaches the handler once"
         );
 
@@ -461,7 +461,7 @@ mod tests {
             0,
             "one unsubscribe clears that handler"
         );
-        emitter.emit(EdgeFrame::new(Frame::event("Sync.AgentPatch", None)));
+        emitter.emit(EdgeFrame::new(Frame::event("sync.agentPatch", None)));
         assert_eq!(
             seen.lock().unwrap().len(),
             1,
@@ -569,7 +569,7 @@ mod tests {
         let far = Arc::new(RecordingFarEnd::default());
         let transport = MemoryTransport::new(Arc::clone(&far) as Arc<dyn EdgeFarEnd>);
 
-        let event = EdgeFrame::new(Frame::event("Sync.AgentPatch", Some(json!({ "a": 1 }))));
+        let event = EdgeFrame::new(Frame::event("sync.agentPatch", Some(json!({ "a": 1 }))));
         let op = EdgeFrame::new(Frame::op(OP_ID, OpPhase::Progress, 1, "rescue.diagnose"));
         transport.send(event.clone()).await.unwrap();
         transport.send(op.clone()).await.unwrap();
@@ -591,7 +591,7 @@ mod tests {
         assert_eq!(
             wrong_lane(
                 transport
-                    .call(EdgeFrame::new(Frame::event("Sync.AgentPatch", None)))
+                    .call(EdgeFrame::new(Frame::event("sync.agentPatch", None)))
                     .await
             ),
             ("event".to_string(), REQUEST_LANE)
@@ -629,7 +629,7 @@ mod tests {
         assert_eq!(emitter.subscribers(), 2);
 
         emitter.emit(EdgeFrame::new(Frame::event(
-            "Sync.AgentPatch",
+            "sync.agentPatch",
             Some(json!({ "a": 1 })),
         )));
         emitter.emit(EdgeFrame::new(
@@ -641,7 +641,7 @@ mod tests {
             let received = sink.lock().unwrap();
             assert_eq!(received.len(), 2);
             assert_eq!(received[0].frame.kind, WireKind::Event);
-            assert_eq!(received[0].frame.method.as_deref(), Some("Sync.AgentPatch"));
+            assert_eq!(received[0].frame.method.as_deref(), Some("sync.agentPatch"));
             assert_eq!(received[1].frame.kind, WireKind::Op);
             assert_eq!(received[1].frame.op_id.as_deref(), Some(OP_ID));
             assert_eq!(received[1].frame.phase, Some(OpPhase::Ask));
@@ -651,7 +651,7 @@ mod tests {
 
         unsubscribe();
         assert_eq!(emitter.subscribers(), 1);
-        emitter.emit(EdgeFrame::new(Frame::event("Sync.AgentPatch", None)));
+        emitter.emit(EdgeFrame::new(Frame::event("sync.agentPatch", None)));
         assert_eq!(
             first.lock().unwrap().len(),
             2,

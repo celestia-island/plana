@@ -658,7 +658,7 @@ mod tests {
 
             // Contract assertions on what actually crossed the socket.
             assert_eq!(request["jsonrpc"], "2.0");
-            assert_eq!(request["method"], "Command.Exec");
+            assert_eq!(request["method"], "command.exec");
             let params = request["params"].as_object().unwrap();
             assert_eq!(params.len(), 3, "exactly command/cwd/timeout on the wire");
             assert_eq!(params["command"], "uname -a");

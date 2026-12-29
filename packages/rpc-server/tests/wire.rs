@@ -325,11 +325,11 @@ async fn legacy_notifications_keep_their_silent_behaviour() {
     // dialect the peer used (legacy notification here).
     send_json(
         &mut ws,
-        json!({"jsonrpc": "2.0", "method": "Base.Heartbeat"}),
+        json!({"jsonrpc": "2.0", "method": "base.heartbeat"}),
     )
     .await;
     let ack = recv_json(&mut ws).await;
-    assert_eq!(ack["method"], "Base.HeartbeatAck");
+    assert_eq!(ack["method"], "base.heartbeatAck");
     assert!(ack.get("kind").is_none());
 }
 
@@ -343,12 +343,12 @@ async fn heartbeat_is_acked_in_both_dialects() {
     // A kind event heartbeat (no client-events needed: it is a control frame).
     send_json(
         &mut ws,
-        json!({"jsonrpc": "2.0", "kind": "event", "method": "Base.Heartbeat"}),
+        json!({"jsonrpc": "2.0", "kind": "event", "method": "base.heartbeat"}),
     )
     .await;
     let ack = recv_json(&mut ws).await;
     assert_eq!(ack["kind"], "event");
-    assert_eq!(ack["method"], "Base.HeartbeatAck");
+    assert_eq!(ack["method"], "base.heartbeatAck");
 }
 
 #[tokio::test]

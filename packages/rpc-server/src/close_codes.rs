@@ -12,6 +12,6 @@ pub const INTERNAL_ERROR: u16 = 1011;
 pub const IDLE_TIMEOUT: u16 = 4000;
 
 /// Heartbeat notification the client sends (no `id`).
-pub const HEARTBEAT_METHOD: &str = "Base.Heartbeat";
+pub const HEARTBEAT_METHOD: &str = "base.heartbeat";
 /// Heartbeat ack notification the server answers with on the control lane.
-pub const HEARTBEAT_ACK_METHOD: &str = "Base.HeartbeatAck";
+pub const HEARTBEAT_ACK_METHOD: &str = "base.heartbeatAck";

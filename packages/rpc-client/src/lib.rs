@@ -213,6 +213,6 @@ pub enum DeferredOpError {
 
 /// Heartbeat method names, shared with `plana-rpc-server`.
 pub mod close_codes {
-    pub const HEARTBEAT_METHOD: &str = "Base.Heartbeat";
-    pub const HEARTBEAT_ACK_METHOD: &str = "Base.HeartbeatAck";
+    pub const HEARTBEAT_METHOD: &str = "base.heartbeat";
+    pub const HEARTBEAT_ACK_METHOD: &str = "base.heartbeatAck";
 }

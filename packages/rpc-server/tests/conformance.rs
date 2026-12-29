@@ -188,12 +188,12 @@ async fn heartbeat_notification_is_acked_on_the_control_lane() {
 
     send_json(
         &mut ws,
-        json!({"jsonrpc": "2.0", "method": "Base.Heartbeat"}),
+        json!({"jsonrpc": "2.0", "method": "base.heartbeat"}),
     )
     .await;
 
     let resp = recv_json(&mut ws).await;
-    assert_eq!(resp["method"], "Base.HeartbeatAck");
+    assert_eq!(resp["method"], "base.heartbeatAck");
     assert!(resp.get("id").is_none());
 }
 
@@ -224,13 +224,13 @@ async fn heartbeat_ack_overtakes_a_saturated_data_lane() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     send_json(
         &mut ws,
-        json!({"jsonrpc": "2.0", "method": "Base.Heartbeat"}),
+        json!({"jsonrpc": "2.0", "method": "base.heartbeat"}),
     )
     .await;
 
     let first = recv_json(&mut ws).await;
     assert_eq!(
-        first["method"], "Base.HeartbeatAck",
+        first["method"], "base.heartbeatAck",
         "control lane must deliver the ack before the slow data-lane response"
     );
     let second = recv_json(&mut ws).await;
