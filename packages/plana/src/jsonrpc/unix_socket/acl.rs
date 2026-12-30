@@ -397,7 +397,11 @@ mod tests {
         let path = root.path().join("private").join("s.sock");
         let listener = bind_interprocess_tokio_with(&path, BindOptions::unix_private())
             .expect("private tokio bind");
-        assert_eq!(mode_of(&path), 0o600, "the tokio private bind leaves a 0o600 socket");
+        assert_eq!(
+            mode_of(&path),
+            0o600,
+            "the tokio private bind leaves a 0o600 socket"
+        );
         let client_path = path.clone();
         let client = tokio::spawn(async move {
             super::super::platform::connect_interprocess_tokio(&client_path)
