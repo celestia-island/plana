@@ -35,7 +35,7 @@ const SOCKET_PERMS: u32 = 0o777;
 /// or two instances sharing a constant leaf name would race for one pipe. The
 /// leaf is kept for readability and an eight-hex digest of the full path is
 /// appended to keep them apart. `GenericNamespaced` prepends `\\.\pipe\`.
-fn socket_name(path: &Path) -> Result<interprocess::local_socket::Name<'_>> {
+pub(crate) fn socket_name(path: &Path) -> Result<interprocess::local_socket::Name<'_>> {
     #[cfg(unix)]
     {
         path.to_fs_name::<GenericFilePath>()
@@ -111,6 +111,12 @@ pub fn remove_stale_socket(_socket_path: &Path) {}
 
 pub fn chmod_socket(socket_path: &Path) {
     chmod_recursive(socket_path, SOCKET_PERMS);
+}
+
+/// Set the socket file's mode to an explicit value (the hardened bind's 0o600).
+#[cfg(unix)]
+pub(crate) fn chmod_socket_to(socket_path: &Path, mode: u32) {
+    chmod_recursive(socket_path, mode);
 }
 
 #[cfg(unix)]
