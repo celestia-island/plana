@@ -114,6 +114,7 @@ pub fn chmod_socket(socket_path: &Path) {
 }
 
 /// Set the socket file's mode to an explicit value (the hardened bind's 0o600).
+#[cfg(unix)]
 pub(crate) fn chmod_socket_to(socket_path: &Path, mode: u32) {
     chmod_recursive(socket_path, mode);
 }

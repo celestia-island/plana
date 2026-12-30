@@ -15,11 +15,11 @@
 //! - [`BindOptions::unix_private`] creates the socket's directory 0o700 *before*
 //!   binding and asks the listener for a 0o600 socket file, so there is no window in
 //!   which another uid can reach the socket. The default path binds 0o777 and chmods
-//!   after the fact. Use it only with a directory dedicated to this socket: an existing
-//!   directory is narrowed to 0o700, which locks every other uid out of whatever else
-//!   lives there, and a directory that already exists wider than 0o700 is refused
-//!   rather than narrowed: the error names the mode, and the caller either makes the
-//!   directory 0o700 first or lets the bind create it. The 0o600 comes from
+//!   after the fact. Use it only with a directory dedicated to this socket: a directory
+//!   that already exists wider than 0o700 is refused rather than narrowed (narrowing a
+//!   shared parent would lock its other users out), the error names the mode, and the
+//!   caller either makes the directory 0o700 first or lets the bind create it. The
+//!   0o600 comes from
 //!   `interprocess`' socket mode option, which it applies with an `fchmod` before the
 //!   bind; `interprocess` 2.4 gates that option to Linux, Android and FreeBSD and
 //!   answers `Unsupported` everywhere else, so the bind fails there instead of
@@ -129,6 +129,10 @@ fn listener_options(
     #[cfg(unix)]
     let builder = if options.unix_private {
         // Set at the bind itself, so the socket never exists wider than 0o600.
+        // Not pinnable at the unit level: the post-bind chmod below masks whatever
+        // mode the bind produced. The no-window property rests on interprocess
+        // applying this with an fchmod *before* the bind (c_wrappers.rs), read and
+        // reviewed, not on a test.
         builder.mode(0o600)
     } else {
         builder
@@ -305,6 +309,20 @@ mod tests {
         );
         assert_eq!(mode_of(&dir), 0o777, "the directory is left as it was");
         assert!(!path.exists(), "no socket is created on refusal");
+    }
+
+    #[test]
+    fn a_private_bind_refuses_a_directory_that_is_only_group_accessible() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let dir = root.path().join("group");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o750)).unwrap();
+        let path = dir.join("s.sock");
+        let error = bind_interprocess_with(&path, BindOptions::unix_private())
+            .expect_err("group-wide is still wider than 0o700");
+        assert!(format!("{error:#}").contains("already exists with mode 750"));
+        assert_eq!(mode_of(&dir), 0o750);
+        assert!(!path.exists());
     }
 
     #[test]
