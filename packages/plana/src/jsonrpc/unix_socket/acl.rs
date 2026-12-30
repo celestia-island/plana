@@ -17,7 +17,10 @@
 //!   which another uid can reach the socket. The default path binds 0o777 and chmods
 //!   after the fact. Use it only with a directory dedicated to this socket: an existing
 //!   directory is narrowed to 0o700, which locks every other uid out of whatever else
-//!   lives there.
+//!   lives there. The 0o600 comes from `interprocess`' socket mode option, which it
+//!   applies with an `fchmod` before the bind; `interprocess` supports that option on
+//!   Linux, FreeBSD 14.3 and newer, and OpenBSD, and answers `Unsupported` everywhere
+//!   else, so the bind fails there instead of binding a wider socket.
 //! - [`PeerIdentityExt::peer_identity`] reads who sits on the other end of an accepted
 //!   or connected stream: the pid wherever `interprocess` can report one, the euid and
 //!   egid on Unix.
@@ -42,6 +45,8 @@ pub struct BindOptions {
     #[cfg(windows)]
     pub windows_security_descriptor: Option<SecurityDescriptor>,
     /// Unix: directory 0o700 before the bind, socket file 0o600 at the bind.
+    /// Supported where `interprocess` supports the socket mode option (Linux,
+    /// FreeBSD 14.3+, OpenBSD); the bind answers `Unsupported` elsewhere.
     pub unix_private: bool,
 }
 
