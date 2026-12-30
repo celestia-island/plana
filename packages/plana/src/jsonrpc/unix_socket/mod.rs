@@ -1,9 +1,14 @@
+pub mod acl;
 pub mod cosmos_socket;
 pub mod ipc;
 pub mod log_socket;
 pub mod platform;
 pub mod tui_socket;
 
+pub use acl::{
+    bind_interprocess_tokio_with, bind_interprocess_with, BindOptions, PeerIdentity,
+    PeerIdentityExt,
+};
 pub use cosmos_socket::{
     cosmos_bridge_socket_path, cosmos_socket_dir, cosmos_socket_path, COSMOS_BRIDGE_SOCKET,
     COSMOS_SOCKET_DIR, COSMOS_SOCKET_SUFFIX,
