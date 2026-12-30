@@ -7,7 +7,7 @@
 //! 0o777 directory and 0o777 socket and creating its named pipe with the default
 //! security descriptor; a caller that wants more opts in per call:
 //!
-//! - [`BindOptions::windows_security_descriptor`] hands the named pipe a security
+//! - `BindOptions::windows_security_descriptor` (Windows only) hands the named pipe a security
 //!   descriptor the caller built. The SDDL string is the caller's business:
 //!   `interprocess` takes a `SecurityDescriptor`, and building one from SDDL takes a
 //!   wide-string facility plana does not carry a dependency for. `None` leaves the
@@ -52,6 +52,7 @@ pub struct BindOptions {
 
 impl BindOptions {
     /// Hardening for a Unix-domain socket in a directory of its own.
+    #[cfg(unix)]
     #[must_use]
     pub const fn unix_private() -> Self {
         Self { unix_private: true }
