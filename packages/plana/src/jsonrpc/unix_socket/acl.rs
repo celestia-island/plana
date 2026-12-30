@@ -12,7 +12,7 @@
 //!   `interprocess` takes a `SecurityDescriptor`, and building one from SDDL takes a
 //!   wide-string facility plana does not carry a dependency for. `None` leaves the
 //!   default descriptor in place.
-//! - [`BindOptions::unix_private`] creates the socket's directory 0o700 *before*
+//! - `BindOptions::unix_private` (Unix only) creates the socket's directory 0o700 *before*
 //!   binding and asks the listener for a 0o600 socket file, so there is no window in
 //!   which another uid can reach the socket. The default path binds 0o777 and chmods
 //!   after the fact. Use it only with a directory dedicated to this socket: a directory
@@ -397,6 +397,7 @@ mod tests {
         let path = root.path().join("private").join("s.sock");
         let listener = bind_interprocess_tokio_with(&path, BindOptions::unix_private())
             .expect("private tokio bind");
+        assert_eq!(mode_of(&path), 0o600, "the tokio private bind leaves a 0o600 socket");
         let client_path = path.clone();
         let client = tokio::spawn(async move {
             super::super::platform::connect_interprocess_tokio(&client_path)
