@@ -17,10 +17,13 @@
 //!   which another uid can reach the socket. The default path binds 0o777 and chmods
 //!   after the fact. Use it only with a directory dedicated to this socket: an existing
 //!   directory is narrowed to 0o700, which locks every other uid out of whatever else
-//!   lives there. The 0o600 comes from `interprocess`' socket mode option, which it
-//!   applies with an `fchmod` before the bind; `interprocess` supports that option on
-//!   Linux, FreeBSD 14.3 and newer, and OpenBSD, and answers `Unsupported` everywhere
-//!   else, so the bind fails there instead of binding a wider socket.
+//!   lives there, and a directory that already exists wider than 0o700 is refused
+//!   rather than narrowed: the error names the mode, and the caller either makes the
+//!   directory 0o700 first or lets the bind create it. The 0o600 comes from
+//!   `interprocess`' socket mode option, which it applies with an `fchmod` before the
+//!   bind; `interprocess` 2.4 gates that option to Linux, Android and FreeBSD and
+//!   answers `Unsupported` everywhere else, so the bind fails there instead of
+//!   binding a wider socket.
 //! - [`PeerIdentityExt::peer_identity`] reads who sits on the other end of an accepted
 //!   or connected stream: the pid wherever `interprocess` can report one, the euid and
 //!   egid on Unix.
@@ -44,9 +47,10 @@ pub struct BindOptions {
     /// Windows: the security descriptor for the named pipe.
     #[cfg(windows)]
     pub windows_security_descriptor: Option<SecurityDescriptor>,
-    /// Unix: directory 0o700 before the bind, socket file 0o600 at the bind.
+    /// Unix: directory 0o700 before the bind, socket file 0o600 at the bind. A
+    /// directory that already exists wider than 0o700 is refused, not narrowed.
     /// Supported where `interprocess` supports the socket mode option (Linux,
-    /// FreeBSD 14.3+, OpenBSD); the bind answers `Unsupported` elsewhere.
+    /// Android, FreeBSD); the bind answers `Unsupported` elsewhere.
     pub unix_private: bool,
 }
 
@@ -147,6 +151,22 @@ fn prepare_dir(socket_path: &Path, private: bool) -> Result<()> {
     if !private {
         return super::platform::ensure_socket_dir(socket_path);
     }
+    let existed = std::fs::symlink_metadata(parent).is_ok();
+    if existed {
+        // Never narrow a directory the caller did not make private: a shared
+        // parent (`/tmp`, `/run`) would silently lose its other users. Refuse.
+        let mode = std::fs::metadata(parent)
+            .with_context(|| format!("failed to stat socket dir {}", parent.display()))?
+            .permissions()
+            .mode()
+            & 0o777;
+        if mode & 0o077 != 0 {
+            anyhow::bail!(
+                "socket dir {} already exists with mode {mode:o}; make it 0o700 or let the bind create it",
+                parent.display()
+            );
+        }
+    }
     // DirBuilder's mode is only ever narrowed by the umask, so a directory it
     // creates is never world-accessible, not even between create and chmod.
     std::fs::DirBuilder::new()
@@ -154,13 +174,6 @@ fn prepare_dir(socket_path: &Path, private: bool) -> Result<()> {
         .mode(0o700)
         .create(parent)
         .with_context(|| format!("failed to create socket dir {}", parent.display()))?;
-    // A directory that already existed may be wider: narrow it before the socket does.
-    let mut perms = std::fs::metadata(parent)
-        .with_context(|| format!("failed to stat socket dir {}", parent.display()))?
-        .permissions();
-    perms.set_mode(0o700);
-    std::fs::set_permissions(parent, perms)
-        .with_context(|| format!("failed to chmod socket dir {}", parent.display()))?;
     Ok(())
 }
 
@@ -204,11 +217,11 @@ pub trait PeerIdentityExt {
 fn identity_of<S: StreamCommon>(stream: &S) -> std::io::Result<PeerIdentity> {
     let creds = stream.peer_creds()?;
     Ok(PeerIdentity {
-        pid: creds.pid().map(u32::try_from).transpose().ok().flatten(),
+        pid: creds.pid().and_then(|pid| u32::try_from(pid).ok()),
         #[cfg(unix)]
-        euid: creds.euid().map(u32::try_from).transpose().ok().flatten(),
+        euid: creds.euid(),
         #[cfg(unix)]
-        egid: creds.egid().map(u32::try_from).transpose().ok().flatten(),
+        egid: creds.egid(),
         #[cfg(not(unix))]
         euid: None,
         #[cfg(not(unix))]
@@ -243,7 +256,7 @@ impl PeerIdentityExt for tokio::net::UnixStream {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 
     fn mode_of(path: &Path) -> u32 {
         std::fs::metadata(path)
@@ -277,11 +290,29 @@ mod tests {
     }
 
     #[test]
-    fn a_private_bind_narrows_a_directory_that_already_exists_wide() {
+    fn a_private_bind_refuses_a_directory_that_already_exists_wide() {
         let root = tempfile::tempdir().expect("tempdir");
         let dir = root.path().join("existing");
         std::fs::create_dir(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let path = dir.join("s.sock");
+        let error = bind_interprocess_with(&path, BindOptions::unix_private())
+            .expect_err("a wide existing directory is refused, never narrowed");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("already exists with mode 777"),
+            "{message}"
+        );
+        assert_eq!(mode_of(&dir), 0o777, "the directory is left as it was");
+        assert!(!path.exists(), "no socket is created on refusal");
+    }
+
+    #[test]
+    fn a_private_bind_accepts_a_directory_that_is_already_private() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let dir = root.path().join("private");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         let path = dir.join("s.sock");
         let _listener =
             bind_interprocess_with(&path, BindOptions::unix_private()).expect("private bind");
@@ -289,10 +320,63 @@ mod tests {
         assert_eq!(mode_of(&path), 0o600);
     }
 
+    #[test]
+    fn default_options_through_the_with_bind_keep_the_default_0777_modes() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let path = root.path().join("default.sock");
+        let _listener =
+            bind_interprocess_with(&path, BindOptions::default()).expect("default bind");
+        assert_eq!(mode_of(root.path()), 0o777);
+        assert_eq!(mode_of(&path), 0o777);
+    }
+
+    #[tokio::test]
+    async fn default_options_through_the_tokio_with_bind_keep_the_default_0777_modes() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let path = root.path().join("default.sock");
+        let _listener =
+            bind_interprocess_tokio_with(&path, BindOptions::default()).expect("default bind");
+        assert_eq!(mode_of(root.path()), 0o777);
+        assert_eq!(mode_of(&path), 0o777);
+    }
+
+    #[test]
+    fn a_stale_file_at_the_socket_path_is_replaced_by_the_bind() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let dir = root.path().join("private");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.join("stale.sock");
+        std::fs::write(&path, b"not a socket").unwrap();
+        let _listener =
+            bind_interprocess_with(&path, BindOptions::unix_private()).expect("bind over stale");
+        assert!(std::fs::metadata(&path).unwrap().file_type().is_socket());
+        assert_eq!(mode_of(&path), 0o600);
+    }
+
+    #[tokio::test]
+    async fn a_stale_file_at_the_socket_path_is_replaced_by_the_tokio_bind() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let dir = root.path().join("private");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.join("stale.sock");
+        std::fs::write(&path, b"not a socket").unwrap();
+        let _listener = bind_interprocess_tokio_with(&path, BindOptions::unix_private())
+            .expect("bind over stale");
+        assert!(std::fs::metadata(&path).unwrap().file_type().is_socket());
+    }
+
+    /// Whether this platform reports a peer pid at all: std's `UCred` and
+    /// `interprocess`' credentials answer `None` for it on Apple and the BSDs.
+    fn peer_pid_is_reported() -> bool {
+        cfg!(any(target_os = "linux", target_os = "android"))
+    }
+
     #[tokio::test]
     async fn both_ends_of_a_private_loopback_see_our_pid_and_uid() {
         let root = tempfile::tempdir().expect("tempdir");
-        let path = root.path().join("s.sock");
+        let path = root.path().join("private").join("s.sock");
         let listener = bind_interprocess_tokio_with(&path, BindOptions::unix_private())
             .expect("private tokio bind");
         let client_path = path.clone();
@@ -308,7 +392,9 @@ mod tests {
         };
         for stream in [&server, &client] {
             let identity = stream.peer_identity().expect("peer identity");
-            assert_eq!(identity.pid, Some(std::process::id()), "{identity:?}");
+            if peer_pid_is_reported() {
+                assert_eq!(identity.pid, Some(std::process::id()), "{identity:?}");
+            }
             assert!(
                 identity.euid.is_some() && identity.egid.is_some(),
                 "{identity:?}"
@@ -316,7 +402,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_tokio_unix_stream_reports_the_peer_too() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -326,7 +411,9 @@ mod tests {
         let (server, _) = listener.accept().await.unwrap();
         for stream in [&server, &client] {
             let identity = stream.peer_identity().expect("peer identity");
-            assert_eq!(identity.pid, Some(std::process::id()), "{identity:?}");
+            if peer_pid_is_reported() {
+                assert_eq!(identity.pid, Some(std::process::id()), "{identity:?}");
+            }
             assert!(identity.euid.is_some(), "{identity:?}");
         }
     }
