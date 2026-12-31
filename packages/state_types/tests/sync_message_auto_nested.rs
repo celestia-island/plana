@@ -8,11 +8,14 @@
 //! yuuka-built (HistoryMessage, plana_core types, ...) still take an ordinary
 //! expression.
 //!
-//! MUT:sync-auto-nested — removing #[macro_export] from a converted type, or
-//! reverting one of the tested field paths (MessagesResponse.page,
-//! AuthGetUserResponse.user, PromptRegistryDoc.item) to a bare name or a
-//! relative path, breaks this test; the scan's --check contract catches ANY
-//! converted-type field path that is not plana_state_sync::-prefixed.
+//! MUT:sync-auto-nested — removing #[macro_export] from one of the five types on
+//! these chains (MessagesPage, AuthUserInfo, PromptRegistryDoc,
+//! PromptRegistryItem, PromptLevel), or reverting one of the tested field paths
+//! (MessagesResponse.page, AuthGetUserResponse.user, PromptRegistryDoc.item) to
+//! a bare name or a relative path, breaks this test. The other 66 types and all
+//! other field paths are pinned by `scripts/scan_nested_serde_surface.py --check`
+//! (macro_export + derive contract, plana_state_sync:: prefix on every
+//! converted-type field path).
 
 use uuid::Uuid;
 use yuuka::auto;
