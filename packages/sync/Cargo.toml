@@ -34,4 +34,4 @@ uuid = { workspace = true }
 # so a graph holding kirino + plana resolves both 0.6.x and 0.10.x. Unifying
 # them needs an upstream move in either direction (kirino to 0.10, or a 0.6
 # backport) and stays registered as the "yuuka single line" follow-up.
-yuuka = { version = "^0.11" }
+yuuka = { version = "^0.12" }

@@ -34,7 +34,7 @@ uuid.workspace = true
 # crate only uses `yuuka::derive_enum!` for the error-identity enums
 # (`AgentErrorCode`); the kirino 0.6-line split noted in celestia-types'
 # Cargo.toml does not apply here.
-yuuka = { version = "^0.10" }
+yuuka = { version = "^0.12" }
 # The family configuration facility (kirino): plana's tuning knobs come from
 # one explicit file rather than the process environment.
 kirino-config = "^0.10"
