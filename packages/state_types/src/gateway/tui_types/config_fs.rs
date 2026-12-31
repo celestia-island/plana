@@ -122,42 +122,46 @@ pub struct QuotaInfo {
     pub billing_metric: String,
 }
 
-/// One provider as exposed by the config filesystem: localized naming, the
-/// transport protocol, its entry points and the model catalog it offers.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ProviderFsInfo {
-    /// Provider id used to join entry points, models and API keys.
-    pub id: String,
-    /// Localized provider display names keyed by BCP 47 language tag.
-    pub name: std::collections::HashMap<String, String>,
-    /// Protocol the provider speaks, as recorded in the registry.
-    pub protocol: String,
-    /// Registry category label used for grouping in the TUI; empty string when
-    /// unspecified.
-    pub category: String,
-    /// Provider-wide base URL; `None` when the payload carries no
-    /// provider-level URL.
-    #[serde(default)]
-    pub base_url: Option<String>,
-    /// Entry points this provider exposes; empty when the payload omits them.
-    #[serde(default)]
-    pub entry_points: Vec<EntrypointConfigInfo>,
-    /// Model catalog of this provider, as `ModelFsInfo` rows.
-    #[serde(default)]
-    pub models: Vec<ModelFsInfo>,
-    /// Capability defaults for the provider as a whole; individual models carry
-    /// their own flags in `ModelFsInfo`.
-    #[serde(default)]
-    pub capabilities: ProviderCapabilitiesInfo,
-    /// Provider-level concurrency, rate and timeout limits.
-    #[serde(default)]
-    pub limits: ProviderLimitsInfo,
-    /// Pricing-model label for the provider; the family's `PricingModel` enum in
-    /// plana-config defines `one_time` / `periodic` / `pay_as_you_go`. Empty when
-    /// unset.
-    #[serde(default)]
-    pub pricing_model: String,
-}
+yuuka::derive_struct!(
+    #[derive(Serialize, Deserialize)]
+    #[no_default]
+    #[macro_export]
+    /// One provider as exposed by the config filesystem: localized naming, the
+    /// transport protocol, its entry points and the model catalog it offers.
+    pub ProviderFsInfo {
+        /// Provider id used to join entry points, models and API keys.
+        id: String,
+        /// Localized provider display names keyed by BCP 47 language tag.
+        name: std::collections::HashMap<String, String>,
+        /// Protocol the provider speaks, as recorded in the registry.
+        protocol: String,
+        /// Registry category label used for grouping in the TUI; empty string when
+        /// unspecified.
+        category: String,
+        /// Provider-wide base URL; `None` when the payload carries no
+        /// provider-level URL.
+        #[serde(default)]
+        base_url: Option<String>,
+        /// Entry points this provider exposes; empty when the payload omits them.
+        #[serde(default)]
+        entry_points: Vec<EntrypointConfigInfo>,
+        /// Model catalog of this provider, as `ModelFsInfo` rows.
+        #[serde(default)]
+        models: Vec<plana_state_sync::ModelFsInfo>,
+        /// Capability defaults for the provider as a whole; individual models carry
+        /// their own flags in `ModelFsInfo`.
+        #[serde(default)]
+        capabilities: ProviderCapabilitiesInfo,
+        /// Provider-level concurrency, rate and timeout limits.
+        #[serde(default)]
+        limits: ProviderLimitsInfo,
+        /// Pricing-model label for the provider; the family's `PricingModel` enum in
+        /// plana-config defines `one_time` / `periodic` / `pay_as_you_go`. Empty when
+        /// unset.
+        #[serde(default)]
+        pricing_model: String,
+    }
+);
 
 /// Capability flags advertised at provider level; each deserializes to `false`
 /// when the payload omits it.
@@ -193,51 +197,55 @@ pub struct ProviderLimitsInfo {
     pub timeout_seconds: u64,
 }
 
-/// One model of a provider's catalog: context/output limits, capability flags
-/// and the pricing data the TUI needs to offer and cost it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ModelFsInfo {
-    /// Model id this row describes; entry-point and user config reference it.
-    pub id: String,
-    /// Human-readable model name shown in the UI.
-    pub name: String,
-    /// Id of the owning provider (`ProviderFsInfo.id`).
-    pub provider_id: String,
-    /// Maximum prompt context, in tokens.
-    pub context_window: u64,
-    /// Maximum tokens the model may emit in a single response.
-    pub max_output_tokens: u64,
-    /// Whether the model accepts image input; `false` when omitted.
-    #[serde(default)]
-    pub supports_vision: bool,
-    /// Whether the model supports tool/function calling; an absent key defaults
-    /// to `true`.
-    #[serde(default = "default_true")]
-    pub supports_function_calling: bool,
-    /// Whether the model supports streaming responses; an absent key defaults to
-    /// `true`.
-    #[serde(default = "default_true")]
-    pub supports_streaming: bool,
-    /// Whether the model exposes reasoning/thinking output; `false` when
-    /// omitted.
-    #[serde(default)]
-    pub supports_reasoning: bool,
-    /// Free-form tags used for filtering and grouping in the TUI; empty when
-    /// omitted.
-    #[serde(default)]
-    pub tags: Vec<String>,
-    /// Per-token pricing, or `None` when the payload ships none (absent key or
-    /// explicit `null`).
-    pub pricing: Option<ModelFsPricing>,
-    /// Multiplier applied on top of the base price (1.0 = list price); `None`
-    /// when omitted.
-    #[serde(default)]
-    pub rate_multiplier: Option<f64>,
-    /// Time-of-day pricing windows; empty means flat pricing at
-    /// `rate_multiplier`.
-    #[serde(default)]
-    pub rate_rules: Vec<RateRuleInfo>,
-}
+yuuka::derive_struct!(
+    #[derive(Serialize, Deserialize)]
+    #[no_default]
+    #[macro_export]
+    /// One model of a provider's catalog: context/output limits, capability flags
+    /// and the pricing data the TUI needs to offer and cost it.
+    pub ModelFsInfo {
+        /// Model id this row describes; entry-point and user config reference it.
+        id: String,
+        /// Human-readable model name shown in the UI.
+        name: String,
+        /// Id of the owning provider (`ProviderFsInfo.id`).
+        provider_id: String,
+        /// Maximum prompt context, in tokens.
+        context_window: u64,
+        /// Maximum tokens the model may emit in a single response.
+        max_output_tokens: u64,
+        /// Whether the model accepts image input; `false` when omitted.
+        #[serde(default)]
+        supports_vision: bool,
+        /// Whether the model supports tool/function calling; an absent key defaults
+        /// to `true`.
+        #[serde(default = "default_true")]
+        supports_function_calling: bool,
+        /// Whether the model supports streaming responses; an absent key defaults to
+        /// `true`.
+        #[serde(default = "default_true")]
+        supports_streaming: bool,
+        /// Whether the model exposes reasoning/thinking output; `false` when
+        /// omitted.
+        #[serde(default)]
+        supports_reasoning: bool,
+        /// Free-form tags used for filtering and grouping in the TUI; empty when
+        /// omitted.
+        #[serde(default)]
+        tags: Vec<String>,
+        /// Per-token pricing, or `None` when the payload ships none (absent key or
+        /// explicit `null`).
+        pricing: Option<ModelFsPricing>,
+        /// Multiplier applied on top of the base price (1.0 = list price); `None`
+        /// when omitted.
+        #[serde(default)]
+        rate_multiplier: Option<f64>,
+        /// Time-of-day pricing windows; empty means flat pricing at
+        /// `rate_multiplier`.
+        #[serde(default)]
+        rate_rules: Vec<RateRuleInfo>,
+    }
+);
 
 /// Time-of-day pricing window for a model: inside it the peak multiplier
 /// applies, outside it the off-peak multiplier does.
@@ -277,55 +285,67 @@ pub struct ModelFsPricing {
     pub cached_per_million: Option<f64>,
 }
 
-/// User-level configuration mirror behind the TUI's settings screen
-/// (`GetUserConfig` / `UpdateUserConfig`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct UserInfo {
-    /// BCP 47 language tag selecting the UI language (e.g. `en`, `zh-Hans`).
-    pub preferred_language: String,
-    /// Default model id per key of the family's model-tier vocabulary
-    /// (`basic` / `normal` / `deep`).
-    pub default_models: std::collections::HashMap<String, String>,
-    /// Provider ids the user has enabled.
-    pub enabled_providers: Vec<String>,
-    /// Model ids the user has enabled.
-    pub enabled_models: Vec<String>,
-    /// Priority weight per model id, used to order the enabled models.
-    pub model_priorities: std::collections::HashMap<String, u32>,
-    /// Environment variable names whose API keys are auto-imported into this
-    /// user's config.
-    pub auto_import_from_env: Vec<String>,
-}
+yuuka::derive_struct!(
+    #[derive(Serialize, Deserialize)]
+    #[no_default]
+    #[macro_export]
+    /// User-level configuration mirror behind the TUI's settings screen
+    /// (`GetUserConfig` / `UpdateUserConfig`).
+    pub UserInfo {
+        /// BCP 47 language tag selecting the UI language (e.g. `en`, `zh-Hans`).
+        preferred_language: String,
+        /// Default model id per key of the family's model-tier vocabulary
+        /// (`basic` / `normal` / `deep`).
+        default_models: std::collections::HashMap<String, String>,
+        /// Provider ids the user has enabled.
+        enabled_providers: Vec<String>,
+        /// Model ids the user has enabled.
+        enabled_models: Vec<String>,
+        /// Priority weight per model id, used to order the enabled models.
+        model_priorities: std::collections::HashMap<String, u32>,
+        /// Environment variable names whose API keys are auto-imported into this
+        /// user's config.
+        auto_import_from_env: Vec<String>,
+    }
+);
 
-/// Metadata about one stored API key, never the key itself: the sync socket
-/// carries presence and labels only.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct KeyInfo {
-    /// Provider the key belongs to (`ProviderFsInfo.id`).
-    pub provider: String,
-    /// User-visible label of the key.
-    pub display_name: String,
-    /// Whether a key is currently stored for this provider — the key material
-    /// itself is never sent.
-    pub has_key: bool,
-    /// Creation time as a producer-formatted string (no format is fixed on the
-    /// wire).
-    pub created_at: String,
-    /// Time of the last write as a producer-formatted string.
-    pub updated_at: String,
-    /// Where the key came from (user input vs. environment import); a
-    /// producer-defined label.
-    pub source: String,
-}
+yuuka::derive_struct!(
+    #[derive(Serialize, Deserialize)]
+    #[no_default]
+    #[macro_export]
+    /// Metadata about one stored API key, never the key itself: the sync socket
+    /// carries presence and labels only.
+    pub KeyInfo {
+        /// Provider the key belongs to (`ProviderFsInfo.id`).
+        provider: String,
+        /// User-visible label of the key.
+        display_name: String,
+        /// Whether a key is currently stored for this provider — the key material
+        /// itself is never sent.
+        has_key: bool,
+        /// Creation time as a producer-formatted string (no format is fixed on the
+        /// wire).
+        created_at: String,
+        /// Time of the last write as a producer-formatted string.
+        updated_at: String,
+        /// Where the key came from (user input vs. environment import); a
+        /// producer-defined label.
+        source: String,
+    }
+);
 
-/// Optional metadata a caller may supply alongside `SaveApiKey` when storing a
-/// key.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct KeyMetadata {
-    /// Optional user-chosen label for the key; `None` when the caller supplies
-    /// none.
-    pub display_name: Option<String>,
-    /// Producer-defined label for where the key comes from; same vocabulary as
-    /// `KeyInfo.source`.
-    pub source: String,
-}
+yuuka::derive_struct!(
+    #[derive(Serialize, Deserialize)]
+    #[no_default]
+    #[macro_export]
+    /// Optional metadata a caller may supply alongside `SaveApiKey` when storing a
+    /// key.
+    pub KeyMetadata {
+        /// Optional user-chosen label for the key; `None` when the caller supplies
+        /// none.
+        display_name: Option<String>,
+        /// Producer-defined label for where the key comes from; same vocabulary as
+        /// `KeyInfo.source`.
+        source: String,
+    }
+);

@@ -1,0 +1,18 @@
+# Nested SyncMessage types declared with yuuka (scripts/convert_nested_types.py).
+# One line per file: the path, then the type names scanned for the serde surface.
+# Format: <path>: Name, Name, ...
+packages/state_types/src/agent.rs: Agent
+packages/state_types/src/gateway/mod.rs: AskAnswerSource, ReportSelection, ReportType, RouteInfo, SkillStage, SystemNotification
+packages/state_types/src/gateway/monitor.rs: CosmosContainerInfo, CosmosOperationLogEntry
+packages/state_types/src/gateway/tui_types/agent.rs: TuiAgentInfo
+packages/state_types/src/gateway/tui_types/config_fs.rs: KeyInfo, KeyMetadata, ModelFsInfo, ProviderFsInfo, UserInfo
+packages/state_types/src/gateway/tui_types/history.rs: MessagesPage
+packages/state_types/src/gateway/tui_types/knowledge_base.rs: AddDocumentRequest, AddDocumentResponse, CreateKnowledgeBaseRequest, CreateKnowledgeBaseResponse, CreateSubscriptionRequest, CreateSubscriptionResponse, DeleteKnowledgeBaseResponse, DeleteSubscriptionResponse, KnowledgeBaseFilters, KnowledgeBaseInfo, QueryKnowledgeBaseRequest, QueryKnowledgeBaseResponse, SyncSubscriptionRequest, SyncSubscriptionResponse
+packages/state_types/src/gateway/tui_types/layer2.rs: CustomAgentInfo, Layer2AgentInfo, Layer2SkillInfo, Layer2ToolInfo
+packages/state_types/src/gateway/tui_types/message/types/mod.rs: ActorClaims, AuthUserInfo, ClientCapability, ClientNodeInfo, FilePayload, FileTarget, FileTreeEntry, HostMetrics, IndustrialAlarmEvent, IndustrialDiscoveryPhase, IndustrialSensorReading, NoaEvent, PolemosDeviceInfo, ReportProvenance, ThinkingStepEntry, ToolStreamKind, WorkspaceNode, WriteApprovalRisk
+packages/state_types/src/gateway/tui_types/prompt_registry.rs: PromptLevel, PromptRegistryDoc, PromptRegistryItem
+packages/state_types/src/gateway/tui_types/provider.rs: PeriodType, UsagePeriodData
+packages/state_types/src/gateway/tui_types/search.rs: SearchResponse
+packages/state_types/src/gateway/tui_types/snapshot.rs: AgentPatch, AgentSnapshot, ContainerPatch, ContainerSnapshot, GlobalSnapshot, LogEntryData, ModelInfo, ProviderInfo, TaskPatch, TasksSnapshot
+packages/state_types/src/gateway/tui_types/yolo.rs: YoloTierConfig, YoloTierStatus
+packages/state_types/src/types.rs: TaskStatus

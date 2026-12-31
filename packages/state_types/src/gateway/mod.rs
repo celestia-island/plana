@@ -105,26 +105,30 @@ pub enum BaseMessage {
 /// `remote_lan` (RFC1918 without that secret), `remote_internet` (else).
 pub use plana::ConnectionType;
 
-/// Routing descriptor for a report, attached as `AgentReport.next_route`.
-///
-/// Written by the hop that handled the turn and forwarded verbatim; a peer
-/// must not infer routing decisions from it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RouteInfo {
-    /// Hop direction label as the routing layer wrote it, stored verbatim.
-    pub direction: String,
-    /// Routing target this report is addressed to.
-    pub target: String,
-    /// Token to present to that target. `None` — also the value of a missing
-    /// key — means the route needs none.
-    pub target_token: Option<String>,
-    /// Topology of the link this route arrived over. Populated by evernight
-    /// at session-creation time (ConnectionType::from_ip) and forwarded
-    /// unchanged. entelecheia reads it for display/routing; it never
-    /// influences evernight's own behaviour. Absent on legacy messages.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub connection_type: Option<ConnectionType>,
-}
+yuuka::derive_struct!(
+    #[derive(Serialize, Deserialize)]
+    #[no_default]
+    #[macro_export]
+    /// Routing descriptor for a report, attached as `AgentReport.next_route`.
+    ///
+    /// Written by the hop that handled the turn and forwarded verbatim; a peer
+    /// must not infer routing decisions from it.
+    pub RouteInfo {
+        /// Hop direction label as the routing layer wrote it, stored verbatim.
+        direction: String,
+        /// Routing target this report is addressed to.
+        target: String,
+        /// Token to present to that target. `None` — also the value of a missing
+        /// key — means the route needs none.
+        target_token: Option<String>,
+        /// Topology of the link this route arrived over. Populated by evernight
+        /// at session-creation time (ConnectionType::from_ip) and forwarded
+        /// unchanged. entelecheia reads it for display/routing; it never
+        /// influences evernight's own behaviour. Absent on legacy messages.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_type: Option<ConnectionType>,
+    }
+);
 
 /// Why a skill attempt was retried. Carried as the fourth element of
 /// `SkillStage::Retrying`, and recorded on the timeline group of the skill so
@@ -141,34 +145,37 @@ pub enum RetryReason {
     LlmError { message: String },
 }
 
-/// One stage of a running skill chain, sent as the `stage` field of
-/// `Sync.OrchestrationStatus`.
-///
-/// The first tuple element of every variant is the skill name; later elements
-/// add attempt and model detail. Stages are progress only — the outcome a
-/// client acts on arrives as a `Sync.AgentReport`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub enum SkillStage {
-    /// The chain is about to call the skill.
-    Started(String),
-    /// The skill call has returned; the chain still has to capture its report.
-    Done(String),
-    /// Final stage of this skill contribution to the chain.
-    Complete(String),
-    /// The skill call ended in failure; the chain decides what to do next.
-    Failed(String),
-    /// The skill issued a tool call that is now in flight.
-    ToolCall(String),
-    /// The skill is being re-run: attempt number, retry ceiling, and why. The
-    /// reason is optional because a producer may retry without recording one.
-    Retrying(String, usize, usize, Option<RetryReason>),
-    /// Retry against another model; the second element names that model.
-    TryingModel(String, String),
-    /// The model tried in `TryingModel` failed; the third element is its error.
-    ModelFailed(String, String, String),
-    /// A reminder was sent to the skill because its report was still missing.
-    Nudging(String),
-}
+yuuka::derive_enum!(
+    #[derive(Serialize, Deserialize, PartialEq, Eq)]
+    #[macro_export]
+    /// One stage of a running skill chain, sent as the `stage` field of
+    /// `Sync.OrchestrationStatus`.
+    ///
+    /// The first tuple element of every variant is the skill name; later elements
+    /// add attempt and model detail. Stages are progress only — the outcome a
+    /// client acts on arrives as a `Sync.AgentReport`.
+    pub enum SkillStage {
+        /// The chain is about to call the skill.
+        Started(String),
+        /// The skill call has returned; the chain still has to capture its report.
+        Done(String),
+        /// Final stage of this skill contribution to the chain.
+        Complete(String),
+        /// The skill call ended in failure; the chain decides what to do next.
+        Failed(String),
+        /// The skill issued a tool call that is now in flight.
+        ToolCall(String),
+        /// The skill is being re-run: attempt number, retry ceiling, and why. The
+        /// reason is optional because a producer may retry without recording one.
+        Retrying(String, usize, usize, Option<RetryReason>),
+        /// Retry against another model; the second element names that model.
+        TryingModel(String, String),
+        /// The model tried in `TryingModel` failed; the third element is its error.
+        ModelFailed(String, String, String),
+        /// A reminder was sent to the skill because its report was still missing.
+        Nudging(String),
+    }
+);
 
 impl SkillStage {
     /// Builds `Started`, copying the borrowed skill name into the payload so the
@@ -247,195 +254,207 @@ impl SkillStage {
     }
 }
 
-/// Who produced the answer recorded in an `AskHumanReply`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AskAnswerSource {
-    /// A person answered, as opposed to the auto-mode responder or the deadline
-    /// path below.
-    Human,
-    /// The server auto-mode responder answered instead of a person; see
-    /// `SystemNotification::AutoModeChanged`.
-    Auto,
-    /// No answer arrived before the deadline, so the reply holds whatever the
-    /// timeout path recorded for `selected_options` and `custom_answer`.
-    Timeout,
-}
+yuuka::derive_enum!(
+    #[derive(PartialEq, Eq, Serialize, Deserialize)]
+    #[macro_export]
+    /// Who produced the answer recorded in an `AskHumanReply`.
+    pub enum AskAnswerSource {
+        /// A person answered, as opposed to the auto-mode responder or the deadline
+        /// path below.
+        Human,
+        /// The server auto-mode responder answered instead of a person; see
+        /// `SystemNotification::AutoModeChanged`.
+        Auto,
+        /// No answer arrived before the deadline, so the reply holds whatever the
+        /// timeout path recorded for `selected_options` and `custom_answer`.
+        Timeout,
+    }
+);
 
-/// What kind of report one `Sync.AgentReport` is, which decides how a client
-/// treats it. Serialized `snake_case` (`"query"`, `"skill_failed"`, ...).
-///
-/// Three groups matter to consumers: `Query` is an inquiry answered with
-/// `Sync.AgentReportReply`; `Error`, `ChainMaxDepth`, `ChainCycle`,
-/// `SkillFailed`, `SkillEmptyOutput` and `SkillMissingReport` describe a
-/// failure; `Reply`, `SkillTerminal`, `Error`, `System` and
-/// `NextActionFallback` end the turn. The sibling profile copy
-/// (`plana-celestia-types`) spells these groups out as `is_query`, `is_error`,
-/// `is_pending` and `is_terminal`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ReportType {
-    /// The agent needs an answer: `preset_options` are shown as an inquiry and the
-    /// reply comes back as `Sync.AgentReportReply`. Also the only type that reads
-    /// `selection_mode` and `allow_custom_reply`.
-    Query,
-    /// A human-origin report; the profile helpers classify it as neither an error
-    /// nor a terminal report.
-    Human,
-    /// The reply to the current user turn; terminal.
-    Reply,
-    /// A skill final report for the turn; terminal.
-    SkillTerminal,
-    /// Progress from inside a skill; not terminal.
-    SkillStep,
-    /// Terminal fallback used when the chain could not pick a next action.
-    NextActionFallback,
-    /// Failure: the chain reached its depth limit.
-    ChainMaxDepth,
-    /// Failure: the chain revisited a skill and was cut off.
-    ChainCycle,
-    /// Failure: a skill ended in error.
-    SkillFailed,
-    /// Failure: a skill finished without producing output.
-    SkillEmptyOutput,
-    /// Failure: a skill finished without producing its required report.
-    SkillMissingReport,
-    /// Failure: a generic chain or server error report.
-    Error,
-    /// A system-authored report rather than an agent turn; terminal.
-    System,
-    /// Emitted when the server begins processing a user message. Acts as a
-    /// transient placeholder — the real `Reply`/`Error` report replaces it
-    /// once `task_decompose` (or a downstream skill) finishes. Tui renders
-    /// this as a status indicator rather than a resident card.
-    Pending,
-}
+yuuka::derive_enum!(
+    #[derive(Serialize, Deserialize, PartialEq, Eq)]
+    #[serde(rename_all = "snake_case")]
+    #[macro_export]
+    /// What kind of report one `Sync.AgentReport` is, which decides how a client
+    /// treats it. Serialized `snake_case` (`"query"`, `"skill_failed"`, ...).
+    ///
+    /// Three groups matter to consumers: `Query` is an inquiry answered with
+    /// `Sync.AgentReportReply`; `Error`, `ChainMaxDepth`, `ChainCycle`,
+    /// `SkillFailed`, `SkillEmptyOutput` and `SkillMissingReport` describe a
+    /// failure; `Reply`, `SkillTerminal`, `Error`, `System` and
+    /// `NextActionFallback` end the turn. The sibling profile copy
+    /// (`plana-celestia-types`) spells these groups out as `is_query`, `is_error`,
+    /// `is_pending` and `is_terminal`.
+    pub enum ReportType {
+        /// The agent needs an answer: `preset_options` are shown as an inquiry and the
+        /// reply comes back as `Sync.AgentReportReply`. Also the only type that reads
+        /// `selection_mode` and `allow_custom_reply`.
+        Query,
+        /// A human-origin report; the profile helpers classify it as neither an error
+        /// nor a terminal report.
+        Human,
+        /// The reply to the current user turn; terminal.
+        Reply,
+        /// A skill final report for the turn; terminal.
+        SkillTerminal,
+        /// Progress from inside a skill; not terminal.
+        SkillStep,
+        /// Terminal fallback used when the chain could not pick a next action.
+        NextActionFallback,
+        /// Failure: the chain reached its depth limit.
+        ChainMaxDepth,
+        /// Failure: the chain revisited a skill and was cut off.
+        ChainCycle,
+        /// Failure: a skill ended in error.
+        SkillFailed,
+        /// Failure: a skill finished without producing output.
+        SkillEmptyOutput,
+        /// Failure: a skill finished without producing its required report.
+        SkillMissingReport,
+        /// Failure: a generic chain or server error report.
+        Error,
+        /// A system-authored report rather than an agent turn; terminal.
+        System,
+        /// Emitted when the server begins processing a user message. Acts as a
+        /// transient placeholder — the real `Reply`/`Error` report replaces it
+        /// once `task_decompose` (or a downstream skill) finishes. Tui renders
+        /// this as a status indicator rather than a resident card.
+        Pending,
+    }
+);
 
-/// Selection semantics for an inquiry (`Query`) report's `preset_options`.
-/// Mirrors `arona::ReportSelection`. Defaults to `Single` when omitted.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ReportSelection {
-    #[default]
-    /// Exactly one of `preset_options` may be picked; the default.
-    Single,
-    /// Any number of `preset_options` may be picked.
-    Multiple,
-}
+yuuka::derive_enum!(
+    #[derive(Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+    #[serde(rename_all = "snake_case")]
+    #[macro_export]
+    /// Selection semantics for an inquiry (`Query`) report's `preset_options`.
+    /// Mirrors `arona::ReportSelection`. Defaults to `Single` when omitted.
+    pub enum ReportSelection {
+        #[default]
+        /// Exactly one of `preset_options` may be picked; the default.
+        Single,
+        /// Any number of `preset_options` may be picked.
+        Multiple,
+    }
+);
 
-/// One server-side notification, carried as `Sync.SystemMessage.notification`
-/// and published on the `system_notification` push topic. Serialized
-/// `snake_case`.
-///
-/// The client renders it: `i18n_key` names the translation entry and
-/// `i18n_params` supplies its positional arguments, so a notification carries
-/// no display text of its own.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub enum SystemNotification {
-    /// The embedded Web UI came up; no params.
-    WebUiStarted,
-    /// The Web UI stopped; no params.
-    WebUiStopped,
-    /// The Web UI was restarted; no params.
-    WebUiRestarted,
-    /// The Web UI failed; `error` is the only param.
-    WebUiError {
-        /// Failure text from the Web UI process, passed through verbatim for
-        /// the client to display.
-        error: String,
-    },
-    /// The Web UI is reachable; `url` is the only param.
-    WebUiUrl {
-        /// URL the Web UI became reachable at, as the client should open it.
-        url: String,
-    },
-    /// A container failed; params are the container name and the error text.
-    ContainerError {
-        /// Name of the container that failed.
-        container: String,
-        /// Failure text from the container runtime, passed through verbatim.
-        error: String,
-    },
-    /// A cosmos (agent sandbox) failed; params are the agent and the error text.
-    CosmosError {
-        /// Agent whose cosmos sandbox failed.
-        agent: String,
-        /// Failure text from the sandbox, passed through verbatim.
-        error: String,
-    },
-    /// Server-level failure; `error` is the only param.
-    ServerError {
-        /// Server-level failure text, passed through verbatim.
-        error: String,
-    },
-    /// Auto mode was toggled. Params are `"on"`/`"off"`, then `"with_timeout"`
-    /// plus the seconds only when `timeout_secs` is set — `None` means the mode
-    /// runs without a deadline.
-    AutoModeChanged {
-        enabled: bool,
-        timeout_secs: Option<u64>,
-    },
-    /// Auto mode handled a turn; no params.
-    AutoModeUsage,
-    /// A workspace was opened. Params are `repo_url`, then `branch` only when it
-    /// is set.
-    WorkspaceOpened {
-        repo_url: String,
-        branch: Option<String>,
-    },
-    /// Opening a workspace failed; `error` is the only param.
-    WorkspaceError {
-        /// Why the workspace could not be opened, passed through verbatim.
-        error: String,
-    },
-    /// Caller-defined notification: `key` is used verbatim as the i18n key, so it
-    /// must exist in the client catalog, and `params` are its arguments.
-    Generic {
-        /// i18n key, used verbatim — it must exist in the client catalog.
-        key: String,
-        /// Positional arguments substituted into the localized string.
-        params: Vec<String>,
-    },
-    /// A security policy changed; params are the action, the details and the user
-    /// who made the change, in that order.
-    SecurityPolicyChanged {
-        action: String,
-        details: String,
-        changed_by: String,
-    },
-    /// A tool run was denied; params are the agent, the tool and the reason.
-    SecurityToolBlocked {
-        agent: String,
-        tool: String,
-        reason: String,
-    },
-    /// An industrial alarm fired; params are station, register, level, value and
-    /// topic, with the station rendered as a decimal string.
-    AlarmTriggered {
-        station: u8,
-        register: String,
-        level: String,
-        value: String,
-        topic: String,
-    },
-    /// A Modbus write attempt completed (M5 write-closure audit). Emitted by
-    /// scepter when `industrial_iot.modbus_write` returns, regardless of the
-    /// write result — blocked writes are reported as failures.
-    ModbusWriteAudit {
-        /// Target station id.
-        station: String,
-        /// Target endpoint (host:port or serial device).
-        endpoint: String,
-        /// Number of write operations attempted.
-        writes_attempted: u64,
-        /// Whether every write was verified by a read-back.
-        all_confirmed: bool,
-        /// The agent that issued the write.
-        agent: String,
-        /// Compact per-write outcome summary (JSON).
-        summary: String,
-    },
-}
+yuuka::derive_enum!(
+    #[derive(Serialize, Deserialize, PartialEq)]
+    #[serde(rename_all = "snake_case")]
+    #[macro_export]
+    /// One server-side notification, carried as `Sync.SystemMessage.notification`
+    /// and published on the `system_notification` push topic. Serialized
+    /// `snake_case`.
+    ///
+    /// The client renders it: `i18n_key` names the translation entry and
+    /// `i18n_params` supplies its positional arguments, so a notification carries
+    /// no display text of its own.
+    pub enum SystemNotification {
+        /// The embedded Web UI came up; no params.
+        WebUiStarted,
+        /// The Web UI stopped; no params.
+        WebUiStopped,
+        /// The Web UI was restarted; no params.
+        WebUiRestarted,
+        /// The Web UI failed; `error` is the only param.
+        WebUiError {
+            /// Failure text from the Web UI process, passed through verbatim for
+            /// the client to display.
+            error: String,
+        },
+        /// The Web UI is reachable; `url` is the only param.
+        WebUiUrl {
+            /// URL the Web UI became reachable at, as the client should open it.
+            url: String,
+        },
+        /// A container failed; params are the container name and the error text.
+        ContainerError {
+            /// Name of the container that failed.
+            container: String,
+            /// Failure text from the container runtime, passed through verbatim.
+            error: String,
+        },
+        /// A cosmos (agent sandbox) failed; params are the agent and the error text.
+        CosmosError {
+            /// Agent whose cosmos sandbox failed.
+            agent: String,
+            /// Failure text from the sandbox, passed through verbatim.
+            error: String,
+        },
+        /// Server-level failure; `error` is the only param.
+        ServerError {
+            /// Server-level failure text, passed through verbatim.
+            error: String,
+        },
+        /// Auto mode was toggled. Params are `"on"`/`"off"`, then `"with_timeout"`
+        /// plus the seconds only when `timeout_secs` is set — `None` means the mode
+        /// runs without a deadline.
+        AutoModeChanged {
+            enabled: bool,
+            timeout_secs: Option<u64>,
+        },
+        /// Auto mode handled a turn; no params.
+        AutoModeUsage,
+        /// A workspace was opened. Params are `repo_url`, then `branch` only when it
+        /// is set.
+        WorkspaceOpened {
+            repo_url: String,
+            branch: Option<String>,
+        },
+        /// Opening a workspace failed; `error` is the only param.
+        WorkspaceError {
+            /// Why the workspace could not be opened, passed through verbatim.
+            error: String,
+        },
+        /// Caller-defined notification: `key` is used verbatim as the i18n key, so it
+        /// must exist in the client catalog, and `params` are its arguments.
+        Generic {
+            /// i18n key, used verbatim — it must exist in the client catalog.
+            key: String,
+            /// Positional arguments substituted into the localized string.
+            params: Vec<String>,
+        },
+        /// A security policy changed; params are the action, the details and the user
+        /// who made the change, in that order.
+        SecurityPolicyChanged {
+            action: String,
+            details: String,
+            changed_by: String,
+        },
+        /// A tool run was denied; params are the agent, the tool and the reason.
+        SecurityToolBlocked {
+            agent: String,
+            tool: String,
+            reason: String,
+        },
+        /// An industrial alarm fired; params are station, register, level, value and
+        /// topic, with the station rendered as a decimal string.
+        AlarmTriggered {
+            station: u8,
+            register: String,
+            level: String,
+            value: String,
+            topic: String,
+        },
+        /// A Modbus write attempt completed (M5 write-closure audit). Emitted by
+        /// scepter when `industrial_iot.modbus_write` returns, regardless of the
+        /// write result — blocked writes are reported as failures.
+        ModbusWriteAudit {
+            /// Target station id.
+            station: String,
+            /// Target endpoint (host:port or serial device).
+            endpoint: String,
+            /// Number of write operations attempted.
+            writes_attempted: u64,
+            /// Whether every write was verified by a read-back.
+            all_confirmed: bool,
+            /// The agent that issued the write.
+            agent: String,
+            /// Compact per-write outcome summary (JSON).
+            summary: String,
+        },
+    }
+);
 
 impl SystemNotification {
     /// Translation key of the notification (`system.webui_started`, ...).

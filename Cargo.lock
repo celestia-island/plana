@@ -6720,7 +6720,7 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "ts-rs",
  "uuid",
- "yuuka 0.10.1",
+ "yuuka 0.12.0",
 ]
 
 [[package]]
@@ -6780,7 +6780,7 @@ dependencies = [
  "tracing-subscriber",
  "ts-rs",
  "uuid",
- "yuuka 0.10.1",
+ "yuuka 0.12.0",
 ]
 
 [[package]]
@@ -7117,7 +7117,7 @@ dependencies = [
 
 [[package]]
 name = "plana-state-sync"
-version = "0.18.1"
+version = "0.18.2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -7135,7 +7135,7 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "tracing",
  "uuid",
- "yuuka 0.11.0",
+ "yuuka 0.12.0",
 ]
 
 [[package]]
@@ -7149,7 +7149,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
- "yuuka 0.11.0",
+ "yuuka 0.12.0",
 ]
 
 [[package]]
@@ -11393,43 +11393,20 @@ dependencies = [
 
 [[package]]
 name = "yuuka"
-version = "0.10.1"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d1628bd15de1e3f6608b63dc6e21306d0971dafc769d2cd8cf29b7ec43653018"
+checksum = "9fd0ee2646554901af913b151f15ec40bbda8505e0e650a8d6b2032642d717d3"
 dependencies = [
  "serde",
  "serde_json",
- "yuuka-macros 0.10.1",
-]
-
-[[package]]
-name = "yuuka"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "abc6d83a9b323165b562d0d28d97ad05351f962f7cf414ca41f3c3cc206ba563"
-dependencies = [
- "serde",
- "serde_json",
- "yuuka-macros 0.11.0",
+ "yuuka-macros",
 ]
 
 [[package]]
 name = "yuuka-macros"
-version = "0.10.1"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6a38ed70e20c7017ac658b4b7d7d42aeea7b6b669c75c4ab30018334c280fd1"
-dependencies = [
- "anyhow",
- "proc-macro2",
- "quote",
- "syn 3.0.10",
-]
-
-[[package]]
-name = "yuuka-macros"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9ef9e56daf34fe969b6b444f43f60e26b2302934ede0e914faf23aeb56c748c"
+checksum = "744662d07f0fd5090cd0150a40a82fc48983827f636661eaa1a610f5e4e7d390"
 dependencies = [
  "anyhow",
  "proc-macro2",

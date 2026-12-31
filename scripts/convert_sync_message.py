@@ -9,7 +9,9 @@ the last hand-written revision:
 
     git show <base>:packages/state_types/src/gateway/tui_types/message/types/mod.rs > /tmp/base.rs
     python3 scripts/convert_sync_message.py /tmp/base.rs /tmp/dsl.rs
-    diff /tmp/dsl.rs packages/state_types/src/gateway/tui_types/message/types/mod.rs
+    # the SyncMessage block (yuuka::derive_enum!( ... );) in dsl.rs and in mod.rs is
+    # byte-identical; the rest of the file (nested types, test module) is edited by
+    # other scripts, so a whole-file diff is not the check.
 
 Mechanical only: every line is either copied verbatim (doc comments, serde
 attributes, field types) or rewritten by one fixed rule:
@@ -19,10 +21,16 @@ attributes, field types) or rewritten by one fixed rule:
     compile attributes written before ``#[derive]``, so they cannot stay there);
   * ``Debug, Clone`` leave the derive list (yuuka always adds them itself);
   * ``super::super::`` paths in the body gain one level, because the generated
-    type lives in ``types::__SyncMessage``;
+    type lives in ``types::__SyncMessage``, and ``super::super::super::<module>::<Type>``
+    becomes ``plana_state_sync::<Type>``: the nested types are declared with yuuka in
+    the same crate and re-exported at the crate root, which is the path a consumer
+    can resolve in the exported helper arms;
   * ``crate::`` field paths become ``plana_state_sync::`` — the enum's field types
     are embedded in the exported ``auto!`` helper macro, where ``crate`` would
     mean the calling crate;
+  * a field type naming one of the converted nested types (see nested_types.txt),
+    by a bare name or a relative path, becomes its crate-root ``plana_state_sync::``
+    name, so the exported helper arms resolve at a consumer's site;
   * ``#[macro_export]`` is added after the derive line: yuuka then exports the
     ``__auto_SyncMessage`` helper macro at the crate root for other crates (the
     hand-written enum had no such macro; nothing on the wire changes);
@@ -34,6 +42,18 @@ never converts silently.
 import pathlib
 import re
 import sys
+
+LIST = pathlib.Path(__file__).resolve().parent.parent / "packages/state_types/src/gateway/tui_types/nested_types.txt"
+_names = set()
+for _line in LIST.read_text(encoding="utf-8").splitlines():
+    _line = _line.split("#", 1)[0].strip()
+    if not _line:
+        continue
+    _rel, _, _ns = _line.partition(":")
+    _names.update(n.strip() for n in _ns.split(",") if n.strip())
+_names.add("SyncMessage")
+_alt = "|".join(re.escape(n) for n in sorted(_names, key=len, reverse=True))
+NAME_PAT = re.compile(r"(?<![:A-Za-z0-9_])(?:" + _alt + r")(?![A-Za-z0-9_])")
 
 src_path = pathlib.Path(sys.argv[1])
 lines = src_path.read_text(encoding="utf-8").splitlines()
@@ -96,7 +116,12 @@ def rebase(line: str) -> str:
     # `#[macro_export]` puts field types into an exported macro body, where `crate::`
     # means the *calling* crate; the crate's own name is the only self-path that
     # resolves at a consumer's site (clippy::crate_in_macro_def guards this).
-    return line.replace(": crate::", ": plana_state_sync::")
+    line = line.replace(": crate::", ": plana_state_sync::")
+    # The nested types live with yuuka now and are re-exported at the crate root, so a
+    # sibling path becomes the crate-root path a consumer can resolve in the exported
+    # helper arms.
+    line = re.sub(r"super::super::super::\w+::([A-Z]\w*)", r"plana_state_sync::\1", line)
+    return NAME_PAT.sub(lambda mm: "plana_state_sync::" + mm.group(0), line)
 
 while k < len(body):
     line = body[k]

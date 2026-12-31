@@ -92,17 +92,20 @@ impl Display for AgentCategory {
 
 macro_rules! agent_variants {
     ($($name:ident),* $(,)?) => {
-        /// Agent kind as seen by the state and wire layers: one variant per entry of
-        /// `plana_domain_agent::AgentKind`, in the same order, with total conversions in
-        /// both directions.
-        ///
-        /// Serializes as the bare variant identifier (`HapLotes`, ...), and
-        /// `Deserialize` accepts only that spelling; `FromStr` is looser and also takes
-        /// the folder name. `Display` yields the folder name.
-        #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, PartialOrd, Ord)]
-        pub enum Agent {
-            $($name,)*
-        }
+        yuuka::derive_enum!(
+            #[derive(PartialEq, Eq, Hash, Serialize, Deserialize, PartialOrd, Ord)]
+            #[macro_export]
+            /// Agent kind as seen by the state and wire layers: one variant per entry of
+            /// `plana_domain_agent::AgentKind`, in the same order, with total conversions in
+            /// both directions.
+            ///
+            /// Serializes as the bare variant identifier (`HapLotes`, ...), and
+            /// `Deserialize` accepts only that spelling; `FromStr` is looser and also takes
+            /// the folder name. `Display` yields the folder name.
+            pub enum Agent {
+                $($name,)*
+            }
+        );
 
         impl Agent {
             /// Convert from the canonical `AgentKind`; total, so no failure case.
@@ -400,4 +403,44 @@ pub struct AgentUnregisterRequest {
     pub agent_type: Agent,
     /// Instance id being removed.
     pub agent_id: AgentId,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Agent;
+
+    /// The 13 agent kinds, in `agent_variants!` order, each serializing as its
+    /// bare variant identifier: this pins the variant set and the wire spelling
+    /// the macro expansion produces (that the enum is declared with
+    /// `yuuka::derive_enum!` inside `agent_variants!` is checked by
+    /// `scripts/scan_nested_serde_surface.py --check`).
+    #[test]
+    fn variants_and_wire_spelling_are_what_agent_variants_declares() {
+        let expected = [
+            "HapLotes",
+            "SkoPeo",
+            "HubRis",
+            "KaLos",
+            "NeiKos",
+            "SkeMma",
+            "ApoRia",
+            "EleOs",
+            "Epieikeia",
+            "OreXis",
+            "PhiLia",
+            "PoleMos",
+            "IndustrialIoT",
+        ];
+        let all: Vec<String> = Agent::all()
+            .iter()
+            .map(|a| serde_json::to_string(a).unwrap())
+            .collect();
+        let spelled: Vec<String> = expected.iter().map(|s| format!("\"{s}\"")).collect();
+        assert_eq!(all, spelled, "agent variant set or wire spelling drifted");
+        for s in expected {
+            let back: Agent = serde_json::from_str(&format!("\"{s}\"")).unwrap();
+            assert_eq!(serde_json::to_string(&back).unwrap(), format!("\"{s}\""));
+        }
+        assert!(serde_json::from_str::<Agent>("\"Haplotus\"").is_err());
+    }
 }

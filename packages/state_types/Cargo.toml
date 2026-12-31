@@ -57,7 +57,12 @@ name = "plana-state-sync"
 # (`enum_struct_variant_field_added`, the same rule as the 0.17.0 window pair),
 # and its published plana-celestia-types requirement moves to ^0.16 for the
 # mirror field.
-version = "0.18.1"
+# 0.18.2 rides the yuuka second wave (#723 + the 71 nested types): SyncMessage and
+# the nested message types are declared with yuuka 0.12, carry #[macro_export] so
+# cross-crate auto! reaches them, and the crate takes the `yuuka = ^0.12`
+# requirement. Additive (no wire change; new re-exports and doc(hidden) macros), so
+# a patch: the 0.18.0 enum-variant additions stay the last breaking bump.
+version = "0.18.2"
 edition.workspace = true
 rust-version.workspace = true
 publish = true
@@ -76,7 +81,7 @@ plana_text = { workspace = true }
 chrono.workspace = true
 plana.workspace = true
 plana-celestia-types.workspace = true
-yuuka = { version = "^0.11" }
+yuuka = { version = "^0.12" }
 regex.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

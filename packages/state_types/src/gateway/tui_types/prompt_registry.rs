@@ -13,18 +13,21 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Which shelf of the prompt registry an item sits on. Mirrors the
-/// five-level inventory the operator console already serves, opened to
-/// plugin-carried agents.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PromptLevel {
-    System,
-    SystemFragment,
-    Soul,
-    Skill,
-    Tool,
-}
+yuuka::derive_enum!(
+    #[derive(Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    #[macro_export]
+    /// Which shelf of the prompt registry an item sits on. Mirrors the
+    /// five-level inventory the operator console already serves, opened to
+    /// plugin-carried agents.
+    pub enum PromptLevel {
+        System,
+        SystemFragment,
+        Soul,
+        Skill,
+        Tool,
+    }
+);
 
 impl PromptLevel {
     /// Lowercase wire spelling.
@@ -39,44 +42,52 @@ impl PromptLevel {
     }
 }
 
-/// One addressable prompt document in the registry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PromptRegistryItem {
-    /// Which shelf: soul / skill / tool / system / system_fragment.
-    pub level: PromptLevel,
-    /// Owning agent — a bare builtin folder (`"hubris"`), a plugin wire
-    /// key (`"plugin:<id>:<folder>"`), or the engine itself for the
-    /// system levels.
-    pub agent_key: String,
-    /// Convenience spelling of the folder segment (== `agent_key` for
-    /// builtin folders and system items).
-    pub folder: String,
-    /// Document name (the doc stem for skills/tools, the soul name for
-    /// souls).
-    pub name: String,
-    /// Locales the document actually exists in (today the trees are
-    /// flat single-locale; the wire carries the axis anyway).
-    pub langs: Vec<String>,
-    /// SHA-256 of the RAW document — front matter included — so a
-    /// front-matter-only edit still busts caches.
-    pub sha256: String,
-    /// Body length in characters (metadata for list views; the body
-    /// itself only travels on `PromptRegistryGet`).
-    pub body_chars: usize,
-}
+yuuka::derive_struct!(
+    #[derive(PartialEq, Eq, Serialize, Deserialize)]
+    #[no_default]
+    #[macro_export]
+    /// One addressable prompt document in the registry.
+    pub PromptRegistryItem {
+        /// Which shelf: soul / skill / tool / system / system_fragment.
+        level: plana_state_sync::PromptLevel,
+        /// Owning agent — a bare builtin folder (`"hubris"`), a plugin wire
+        /// key (`"plugin:<id>:<folder>"`), or the engine itself for the
+        /// system levels.
+        agent_key: String,
+        /// Convenience spelling of the folder segment (== `agent_key` for
+        /// builtin folders and system items).
+        folder: String,
+        /// Document name (the doc stem for skills/tools, the soul name for
+        /// souls).
+        name: String,
+        /// Locales the document actually exists in (today the trees are
+        /// flat single-locale; the wire carries the axis anyway).
+        langs: Vec<String>,
+        /// SHA-256 of the RAW document — front matter included — so a
+        /// front-matter-only edit still busts caches.
+        sha256: String,
+        /// Body length in characters (metadata for list views; the body
+        /// itself only travels on `PromptRegistryGet`).
+        body_chars: usize,
+    }
+);
 
-/// The document a `PromptRegistryGet` asked for, with the locale that
-/// was actually served.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PromptRegistryDoc {
-    /// The addressed item's metadata (hash/length as served).
-    pub item: PromptRegistryItem,
-    /// The locale served — always echoes a member of `item.langs`; the
-    /// server refuses a requested locale outside that list by name.
-    pub lang: String,
-    /// The full raw document (front matter + body).
-    pub body: String,
-}
+yuuka::derive_struct!(
+    #[derive(PartialEq, Eq, Serialize, Deserialize)]
+    #[no_default]
+    #[macro_export]
+    /// The document a `PromptRegistryGet` asked for, with the locale that
+    /// was actually served.
+    pub PromptRegistryDoc {
+        /// The addressed item's metadata (hash/length as served).
+        item: plana_state_sync::PromptRegistryItem,
+        /// The locale served — always echoes a member of `item.langs`; the
+        /// server refuses a requested locale outside that list by name.
+        lang: String,
+        /// The full raw document (front matter + body).
+        body: String,
+    }
+);
 
 #[cfg(test)]
 mod tests {

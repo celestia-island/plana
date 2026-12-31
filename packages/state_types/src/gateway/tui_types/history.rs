@@ -22,17 +22,21 @@ pub struct HistoryMessage {
     pub conversation_id: Option<String>,
 }
 
-/// One page of conversation history: the rows plus the cursor needed to walk
-/// further back.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MessagesPage {
-    /// Rows in this page; the cursor for fetching what precedes them is
-    /// `oldest_created_at`.
-    pub messages: Vec<HistoryMessage>,
-    /// Whether older messages exist beyond this page (for "load more on scroll
-    /// to top").
-    pub has_more: bool,
-    /// ISO-8601 timestamp of the oldest message in this page (cursor for the
-    /// next `RequestOlderMessages` call).
-    pub oldest_created_at: Option<String>,
-}
+yuuka::derive_struct!(
+    #[derive(Serialize, Deserialize)]
+    #[no_default]
+    #[macro_export]
+    /// One page of conversation history: the rows plus the cursor needed to walk
+    /// further back.
+    pub MessagesPage {
+        /// Rows in this page; the cursor for fetching what precedes them is
+        /// `oldest_created_at`.
+        messages: Vec<HistoryMessage>,
+        /// Whether older messages exist beyond this page (for "load more on scroll
+        /// to top").
+        has_more: bool,
+        /// ISO-8601 timestamp of the oldest message in this page (cursor for the
+        /// next `RequestOlderMessages` call).
+        oldest_created_at: Option<String>,
+    }
+);
