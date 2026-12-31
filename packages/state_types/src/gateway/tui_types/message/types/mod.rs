@@ -3858,6 +3858,10 @@ mod sync_method_table_tests {
             "AgentChunkCount",
             "Chest streaming backfill — see `AgentChunkRange`.",
         ),
+        (
+            "InjectSecret",
+            "Scepter's raw-method arm stores one conversation secret and answers with an untyped `{ok, conversation_id, name, replaced, scanned}` `Value` (`scepter/src/tui_connection/handlers/session_secret_handlers.rs`), so no typed envelope variant exists.",
+        ),
     ];
 
     /// Server -> client pushes that reported `call` downstream before the table
@@ -4276,6 +4280,8 @@ mod sync_method_table_tests {
     ///   - the file-manager family and `RequestModelList` /
     ///     `RequestModelServerAction` — scepter's raw-method arms return a bare
     ///     `Value` in an id-bearing response.
+    ///   - `InjectSecret` — scepter's raw-method arm answers the id with
+    ///     `{ok, conversation_id, name, replaced, scanned}` as a bare `Value`.
     ///   - `GetUserPreferences` / `SyncPreferences` — chest's proxy answers the
     ///     id with the preference object.
     ///   - `HumanReviewResponse` — scepter's raw fast-path resolves the review
@@ -4341,6 +4347,10 @@ mod sync_method_table_tests {
         (
             "AgentReportReply",
             "Answered on the request id with a bare `{ok:true}`: chest's proxy answers the id itself (`shittim-chest/packages/chest-app/src/proxy/dispatch.rs`, the `Sync.AgentReportReply` arm) and the inquiry form awaits `wsCall` (`shittim-chest/packages/webui/src/components/chat/ReportInquiryForm.tsx`). No typed reply variant carries the ack, so nothing goes after `=>`.",
+        ),
+        (
+            "InjectSecret",
+            "Table-only surface: scepter's raw-method arm (`scepter/src/tui_connection/handlers/session_secret_handlers.rs`) answers the id with `{ok, conversation_id, name, replaced, scanned}` (or `{ok:false, error:{code,message}}`) as a bare `Value`; chest forwards to it from `chat.injectSecret` (`shittim-chest/packages/chest-app/src/proxy/handlers/chat_secret.rs`).",
         ),
     ];
 
