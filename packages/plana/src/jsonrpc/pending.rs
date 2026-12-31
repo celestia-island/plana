@@ -250,6 +250,12 @@ namespace!("Sync", Sync, SyncMethod,
     FileRename                 as SyncReq,
     RequestModelList           as SyncReq,
     RequestModelServerAction   as SyncReq,
+    // Session-secret input (2026-12-31): scepter's raw-method arm stores one
+    // conversation secret and answers with an untyped
+    // `{ok, conversation_id, name, replaced, scanned, strong}` Value
+    // (`tui_connection/handlers/session_secret_handlers.rs`); chest forwards
+    // it from `chat.injectSecret` (`chest-app/src/proxy/handlers/chat_secret.rs`).
+    InjectSecret               as SyncReq,
     AgentChunkRange            as OneWay,
     AgentChunkCount            as OneWay,
     IndustrialTelemetryPush        as OneWay,
@@ -334,9 +340,9 @@ namespace!("Sync", Sync, SyncMethod,
     // `plana-state-sync`'s `sync_method_table_tests` re-derives this table
     // from prose and carries four named exception tables, each entry with a
     // reason: `CLIENT_TO_SERVER_WITHOUT_REPLY` (15),
-    // `NO_DIRECTION_IN_PROSE` (7), `SYNC_REQ_WITHOUT_TYPED_REPLY` (15),
+    // `NO_DIRECTION_IN_PROSE` (7), `SYNC_REQ_WITHOUT_TYPED_REPLY` (16),
     // `PAIRING_NOT_IN_PROSE` (11).
-    // Entries whose variant has no `SyncMessage` arm at all (22 of them, the
+    // Entries whose variant has no `SyncMessage` arm at all (23 of them, the
     // chest-only and raw-`Value` surfaces) are listed in
     // `TABLE_ONLY_EXCEPTIONS` instead, and every other entry is checked
     // against its own doc comment there.
@@ -685,6 +691,7 @@ flat_aliases!(
     FileRename,
     RequestModelList,
     RequestModelServerAction,
+    InjectSecret,
     AgentChunkRange,
     AgentChunkCount,
     IndustrialTelemetryPush,
