@@ -16,20 +16,20 @@ yuuka::derive_struct!(
     pub Layer2AgentInfo {
         /// Registry/folder name of the agent, also its id in later layer-2
         /// requests.
-    name: String,
+        name: String,
         /// Human-readable summary shown in the marketplace list.
-    description: String,
+        description: String,
         /// Number of tools the agent exposes.
-    tool_count: usize,
+        tool_count: usize,
         /// Number of skills the agent exposes.
-    skills_count: usize,
+        skills_count: usize,
         /// Language codes the agent's prompts and tool/skill descriptions exist
         /// in.
-    languages: Vec<String>,
+        languages: Vec<String>,
         /// Whether the agent is currently enabled; an omitted key defaults to
         /// `true` (unlike `YoloTierConfig.enabled`).
         #[serde(default = "default_true")]
-    enabled: bool,
+        enabled: bool,
     }
 );
 
@@ -41,22 +41,22 @@ yuuka::derive_struct!(
     /// behind `Sync.CustomAgentListResponse`.
     pub CustomAgentInfo {
         /// Registry name of the custom agent (its folder name and id).
-    name: String,
+        name: String,
         /// User-facing title taken from the agent manifest.
-    display_name: String,
+        display_name: String,
         /// Summary from the agent manifest; empty string when the manifest omits
         /// it.
-    description: String,
+        description: String,
         /// Number of skills the agent contributes.
-    skills_count: usize,
+        skills_count: usize,
         /// Repository URL the agent was subscribed from.
-    source: String,
+        source: String,
         /// Version declared by the agent manifest; `None` when the source reports
         /// none.
-    version: Option<String>,
+        version: Option<String>,
         /// RFC 3339 timestamp of the last install/update; `None` when the agent was
         /// never updated through this path.
-    last_updated: Option<String>,
+        last_updated: Option<String>,
     }
 );
 
@@ -68,26 +68,26 @@ yuuka::derive_struct!(
     /// cross-references the TUI renders next to it.
     pub Layer2ToolInfo {
         /// Tool name used in agent/tool requests.
-    name: String,
+        name: String,
         /// Human-readable description of what the tool does.
-    description: String,
+        description: String,
         /// Language codes this tool's prompts are translated into.
-    languages: Vec<String>,
+        languages: Vec<String>,
         /// Names of Layer-1 (built-in domain) items this tool builds on; empty when
         /// the payload omits them.
         #[serde(default)]
-    references_layer1: Vec<String>,
+        references_layer1: Vec<String>,
         /// Names of other Layer-2 items this tool builds on; empty when omitted.
         #[serde(default)]
-    references_layer2: Vec<String>,
+        references_layer2: Vec<String>,
         /// Sibling registry items the TUI surfaces as related; empty when
         /// omitted.
         #[serde(default)]
-    related_items: Vec<String>,
+        related_items: Vec<String>,
         /// Names of items that reference this tool — the reverse index of the two
         /// `references_*` lists; empty when omitted.
         #[serde(default)]
-    referenced_by_items: Vec<String>,
+        referenced_by_items: Vec<String>,
     }
 );
 
@@ -99,25 +99,25 @@ yuuka::derive_struct!(
     /// `Layer2ToolInfo`, resolved at skill granularity.
     pub Layer2SkillInfo {
         /// Skill name used in agent/skill requests.
-    name: String,
+        name: String,
         /// Human-readable description of what the skill does.
-    description: String,
+        description: String,
         /// Language codes this skill's prompts are translated into.
-    languages: Vec<String>,
+        languages: Vec<String>,
         /// Names of Layer-1 (built-in domain) items this skill builds on; empty when
         /// the payload omits them.
         #[serde(default)]
-    references_layer1: Vec<String>,
+        references_layer1: Vec<String>,
         /// Names of other Layer-2 items this skill builds on; empty when omitted.
         #[serde(default)]
-    references_layer2: Vec<String>,
+        references_layer2: Vec<String>,
         /// Sibling registry items the TUI surfaces as related; empty when
         /// omitted.
         #[serde(default)]
-    related_items: Vec<String>,
+        related_items: Vec<String>,
         /// Names of items that reference this skill — the reverse index of the two
         /// `references_*` lists; empty when omitted.
         #[serde(default)]
-    referenced_by_items: Vec<String>,
+        referenced_by_items: Vec<String>,
     }
 );

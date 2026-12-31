@@ -1,11 +1,16 @@
-//! A consumer crate that imports NO helper macro (__auto_*): nested struct
-//! literals in an auto! call work because the field types were rewritten to
-//! crate-root paths (`plana_state_sync::MessagesPage`) and the qualified root
-//! form addresses the helper at the library's crate root. This mirrors how the
-//! downstream construction slices will build nested frames.
+//! A consumer crate that imports NO helper macro (__auto_*). Nested frames are
+//! built through auto! because the nested types are declared with yuuka, carry
+//! #[macro_export], and their fields name the converted types through the
+//! crate-root plana_state_sync:: paths.
 //!
-//! MUT:sync-auto-nested — removing #[macro_export] from a nested type, or
-//! keeping a relative `super::…` field type, breaks this test.
+//! Scope of the property: every field whose type is one of the 71 yuuka-declared
+//! types resolves its helper without an import. Fields of types that are not
+//! yuuka-built (HistoryMessage, plana_core types, ...) still take an ordinary
+//! expression.
+//!
+//! MUT:sync-auto-nested — removing #[macro_export] from a converted type, or
+//! naming a converted type by a bare name / relative path in a field, breaks
+//! this test.
 
 use uuid::Uuid;
 use yuuka::auto;
@@ -25,4 +30,51 @@ fn auto_builds_a_nested_frame_without_importing_any_helper() {
     assert_eq!(json["page"]["messages"], serde_json::json!([]));
     assert_eq!(json["page"]["has_more"], false);
     assert_eq!(json["page"]["oldest_created_at"], serde_json::Value::Null);
+}
+
+#[test]
+fn auto_builds_a_sibling_module_type_that_used_to_be_a_bare_name() {
+    // AuthUserInfo lives in the same module as SyncMessage; its field used to
+    // be the bare name `AuthUserInfo`, which the exported helper could not
+    // resolve at a consumer's site.
+    let frame = auto!(<plana_state_sync::SyncMessage>::AuthGetUserResponse {
+        ok: true,
+        user: {
+            user_id: "u1".to_string(),
+            username: "alice".to_string(),
+            display_name: None,
+            is_active: true,
+        },
+        error: None,
+    });
+    let json = serde_json::to_value(&frame).unwrap();
+    assert_eq!(json["action"], "AuthGetUserResponse");
+    assert_eq!(json["user"]["username"], "alice");
+    assert_eq!(json["user"]["is_active"], true);
+}
+
+#[test]
+fn auto_builds_a_two_level_chain_across_two_modules() {
+    // PromptRegistryGetResponse -> PromptRegistryDoc -> PromptRegistryItem ->
+    // PromptLevel: depth two through two separately declared yuuka structs.
+    let frame = auto!(<plana_state_sync::SyncMessage>::PromptRegistryGetResponse {
+        doc: {
+            item: {
+                level: plana_state_sync::PromptLevel::Soul,
+                agent_key: "hubris".to_string(),
+                folder: "hubris".to_string(),
+                name: "soul".to_string(),
+                langs: vec!["en".to_string()],
+                sha256: "abc".to_string(),
+                body_chars: 3,
+            },
+            lang: "en".to_string(),
+            body: "all".to_string(),
+        },
+    });
+    let json = serde_json::to_value(&frame).unwrap();
+    assert_eq!(json["action"], "PromptRegistryGetResponse");
+    assert_eq!(json["doc"]["item"]["level"], "soul");
+    assert_eq!(json["doc"]["item"]["name"], "soul");
+    assert_eq!(json["doc"]["lang"], "en");
 }

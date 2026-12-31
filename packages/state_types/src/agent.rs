@@ -410,9 +410,10 @@ mod tests {
     use super::Agent;
 
     /// The 13 agent kinds, in `agent_variants!` order, each serializing as its
-    /// bare variant identifier: the enum is declared with `yuuka::derive_enum!`
-    /// inside `agent_variants!`, and this pins the variant set and the wire
-    /// spelling the macro expansion produces.
+    /// bare variant identifier: this pins the variant set and the wire spelling
+    /// the macro expansion produces (that the enum is declared with
+    /// `yuuka::derive_enum!` inside `agent_variants!` is checked by
+    /// `scripts/scan_nested_serde_surface.py --check`).
     #[test]
     fn variants_and_wire_spelling_are_what_agent_variants_declares() {
         let expected = [

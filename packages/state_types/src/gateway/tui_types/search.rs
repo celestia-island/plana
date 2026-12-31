@@ -31,12 +31,12 @@ yuuka::derive_struct!(
     /// and the page of hits the caller receives.
     pub SearchResponse {
         /// The query string this response answers.
-    query: String,
+        query: String,
         /// Matches the store counted for the query before the request's `limit` was
         /// applied, so it can exceed `results.len()`.
-    total: u64,
+        total: u64,
         /// Hits carried by this response, capped by the request's `limit`
         /// (10 when the caller omits it).
-    results: Vec<SearchHit>,
+        results: Vec<SearchHit>,
     }
 );

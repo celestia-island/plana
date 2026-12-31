@@ -120,17 +120,17 @@ yuuka::derive_struct!(
     /// Sent in `Sync.YoloConfigResponse` and edited by `Sync.YoloUpdateTask`.
     pub YoloTierConfig {
         /// Tier this configuration block belongs to.
-    tier: YoloTaskTier,
+        tier: YoloTaskTier,
         /// Whether the tier runs; an absent key defaults to `false`, so a tier only
         /// starts enabled through `with_defaults` or an explicit value.
         #[serde(default)]
-    enabled: bool,
+        enabled: bool,
         /// Tick interval in seconds; an absent key defaults to `0`, which is not
         /// the tier's own default (see `with_defaults`).
         #[serde(default)]
-    interval_secs: u64,
+        interval_secs: u64,
         /// Tasks fired by this tier; empty when the payload omits them.
-    tasks: Vec<YoloTierTaskConfig>,
+        tasks: Vec<YoloTierTaskConfig>,
     }
 );
 
@@ -155,18 +155,18 @@ yuuka::derive_struct!(
     /// per-task outcome of the latest run.
     pub YoloTierStatus {
         /// Tier this status block describes.
-    tier: YoloTaskTier,
+        tier: YoloTaskTier,
         /// Whether the tier is currently running.
-    enabled: bool,
+        enabled: bool,
         /// Effective tick interval in seconds.
-    interval_secs: u64,
+        interval_secs: u64,
         /// Timestamp of the last execution; `None` when the tier has never run.
-    last_run_at: Option<String>,
+        last_run_at: Option<String>,
         /// Timestamp of the next scheduled execution; `None` when none is
         /// scheduled.
-    next_run_at: Option<String>,
+        next_run_at: Option<String>,
         /// Per-task status of this tier.
-    tasks: Vec<YoloTaskStatus>,
+        tasks: Vec<YoloTaskStatus>,
     }
 );
 

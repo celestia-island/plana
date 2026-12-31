@@ -31,12 +31,12 @@ yuuka::derive_struct!(
     pub MessagesPage {
         /// Rows in this page; the cursor for fetching what precedes them is
         /// `oldest_created_at`.
-    messages: Vec<HistoryMessage>,
+        messages: Vec<HistoryMessage>,
         /// Whether older messages exist beyond this page (for "load more on scroll
         /// to top").
-    has_more: bool,
+        has_more: bool,
         /// ISO-8601 timestamp of the oldest message in this page (cursor for the
         /// next `RequestOlderMessages` call).
-    oldest_created_at: Option<String>,
+        oldest_created_at: Option<String>,
     }
 );

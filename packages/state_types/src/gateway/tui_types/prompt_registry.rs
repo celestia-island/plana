@@ -49,26 +49,26 @@ yuuka::derive_struct!(
     /// One addressable prompt document in the registry.
     pub PromptRegistryItem {
         /// Which shelf: soul / skill / tool / system / system_fragment.
-    level: PromptLevel,
+        level: plana_state_sync::PromptLevel,
         /// Owning agent — a bare builtin folder (`"hubris"`), a plugin wire
         /// key (`"plugin:<id>:<folder>"`), or the engine itself for the
         /// system levels.
-    agent_key: String,
+        agent_key: String,
         /// Convenience spelling of the folder segment (== `agent_key` for
         /// builtin folders and system items).
-    folder: String,
+        folder: String,
         /// Document name (the doc stem for skills/tools, the soul name for
         /// souls).
-    name: String,
+        name: String,
         /// Locales the document actually exists in (today the trees are
         /// flat single-locale; the wire carries the axis anyway).
-    langs: Vec<String>,
+        langs: Vec<String>,
         /// SHA-256 of the RAW document — front matter included — so a
         /// front-matter-only edit still busts caches.
-    sha256: String,
+        sha256: String,
         /// Body length in characters (metadata for list views; the body
         /// itself only travels on `PromptRegistryGet`).
-    body_chars: usize,
+        body_chars: usize,
     }
 );
 
@@ -80,12 +80,12 @@ yuuka::derive_struct!(
     /// was actually served.
     pub PromptRegistryDoc {
         /// The addressed item's metadata (hash/length as served).
-    item: PromptRegistryItem,
+        item: plana_state_sync::PromptRegistryItem,
         /// The locale served — always echoes a member of `item.langs`; the
         /// server refuses a requested locale outside that list by name.
-    lang: String,
+        lang: String,
         /// The full raw document (front matter + body).
-    body: String,
+        body: String,
     }
 );
 

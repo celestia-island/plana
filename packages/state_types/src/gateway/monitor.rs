@@ -90,30 +90,30 @@ yuuka::derive_struct!(
     pub CosmosContainerInfo {
         /// Runtime container id; distinct from `instance_uuid` below, which is the
         /// per-instance key used for IPC.
-    container_id: String,
+        container_id: String,
         /// Runtime container name (the agent-scoped name the container was created
         /// with).
-    container_name: String,
+        container_name: String,
         /// Agent kind this container hosts, as a raw string rather than the `Agent`
         /// enum the rest of this crate uses.
-    agent_type: String,
+        agent_type: String,
         /// Per-instance uuid that keys the container IPC socket: the cosmos socket
         /// helper resolves it to a file under the cosmos socket directory.
-    instance_uuid: Uuid,
+        instance_uuid: Uuid,
         /// Socket the control plane dials for this container, as a filesystem path
         /// (not a URL); the cosmos socket helper derives it from `instance_uuid`.
-    socket_path: String,
+        socket_path: String,
         /// Image reference the sandbox was created from.
-    image: String,
+        image: String,
         /// Cosmos branch label of this container; `None` — also the value of a
         /// missing key — when the container sits on no branch.
         #[serde(default)]
-    branch: Option<String>,
+        branch: Option<String>,
         /// Instance badge (`AgentBadge`: a root (any non-empty dot-free string —
         /// historically `demiurge` or a three-digit number) followed by up to
         /// four `.NNN` sub-segments); `None` when no badge is assigned.
         #[serde(default)]
-    badge: Option<AgentBadge>,
+        badge: Option<AgentBadge>,
     }
 );
 
@@ -129,18 +129,18 @@ yuuka::derive_struct!(
     pub CosmosOperationLogEntry {
         /// When the call happened, formatted by the producer as a string rather than
         /// a typed timestamp.
-    timestamp: String,
+        timestamp: String,
         /// Name of the invoked tool. It is the row's only identifier: the entry
         /// carries no call id and the previews are not attributable.
-    tool_name: String,
+        tool_name: String,
         /// Truncated rendering of the call arguments, for display only.
-    params_preview: String,
+        params_preview: String,
         /// Whether the call succeeded. It is the only machine-readable outcome on the
         /// row; `result_preview` and `error` are free text.
-    success: bool,
+        success: bool,
         /// Truncated rendering of the result, for display only.
-    result_preview: String,
+        result_preview: String,
         /// Error text of a failed call, split into one string per line.
-    error: Vec<String>,
+        error: Vec<String>,
     }
 );

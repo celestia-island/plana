@@ -114,20 +114,20 @@ yuuka::derive_struct!(
     pub CreateKnowledgeBaseRequest {
         /// Label of the new base; identity is the generated `knowledge_base_id`, not this
         /// name.
-    name: String,
+        name: String,
         /// Free-text description for the dashboard; absent means none.
         #[serde(default)]
-    description: Option<String>,
+        description: Option<String>,
         /// Backend that builds the index; absent means the server chooses one.
         #[serde(default)]
-    embedding_model: Option<EmbeddingModel>,
+        embedding_model: Option<EmbeddingModel>,
         /// Endpoint to call when `embedding_model` is `Custom`; not used by the hosted
         /// choices.
         #[serde(default)]
-    custom_embedding_endpoint: Option<String>,
+        custom_embedding_endpoint: Option<String>,
         /// Tags matched by `KnowledgeBaseFilters.tags`; absent means no tags.
         #[serde(default)]
-    tags: Vec<String>,
+        tags: Vec<String>,
     }
 );
 
@@ -138,12 +138,12 @@ yuuka::derive_struct!(
     /// Reply to `Sync.CreateKnowledgeBase` (server to client).
     pub CreateKnowledgeBaseResponse {
         /// Id of the created base - the handle every later request uses.
-    knowledge_base_id: Uuid,
+        knowledge_base_id: Uuid,
         /// Whether the base was created; on `false` only `error` is meaningful.
-    success: bool,
+        success: bool,
         /// Failure reason; optional, so senders omit it on success.
         #[serde(default)]
-    error: Option<String>,
+        error: Option<String>,
     }
 );
 
@@ -154,20 +154,20 @@ yuuka::derive_struct!(
     /// Body of `Sync.AddDocument` (client to server): one document to store.
     pub AddDocumentRequest {
         /// Base the document is added to.
-    knowledge_base_id: Uuid,
+        knowledge_base_id: Uuid,
         /// Raw document text - this is what the base embeds for retrieval.
-    content: String,
+        content: String,
         /// Title shown with the document and echoed per result chunk; absent means
         /// untitled.
         #[serde(default)]
-    title: Option<String>,
+        title: Option<String>,
         /// Origin URL when the document came from the web; absent means no source.
         #[serde(default)]
-    source_url: Option<String>,
+        source_url: Option<String>,
         /// Caller string metadata stored with the document; arbitrary keys, absent means
         /// none.
         #[serde(default)]
-    metadata: Option<std::collections::HashMap<String, String>>,
+        metadata: Option<std::collections::HashMap<String, String>>,
     }
 );
 
@@ -178,12 +178,12 @@ yuuka::derive_struct!(
     /// Reply to `Sync.AddDocument` (server to client).
     pub AddDocumentResponse {
         /// Id assigned to the stored document.
-    document_id: Uuid,
+        document_id: Uuid,
         /// Whether the document was accepted for indexing.
-    success: bool,
+        success: bool,
         /// Failure reason; optional, omitted on success.
         #[serde(default)]
-    error: Option<String>,
+        error: Option<String>,
     }
 );
 
@@ -196,16 +196,16 @@ yuuka::derive_struct!(
         /// Base to search; absent means the choice is left to the server and is not
         /// pinned by this type.
         #[serde(default)]
-    knowledge_base_id: Option<Uuid>,
+        knowledge_base_id: Option<Uuid>,
         /// Query text, embedded and matched against the base's index.
-    query: String,
+        query: String,
         /// Upper bound on returned chunks; absent means the server default.
         #[serde(default)]
-    top_k: Option<usize>,
+        top_k: Option<usize>,
         /// Lower score bound for returned chunks; absent means the server default (the
         /// score scale is not pinned here, see `QueryResultChunk.score`).
         #[serde(default)]
-    score_threshold: Option<f64>,
+        score_threshold: Option<f64>,
     }
 );
 
@@ -234,12 +234,12 @@ yuuka::derive_struct!(
     /// Reply to `Sync.QueryKnowledgeBase` (server to client).
     pub QueryKnowledgeBaseResponse {
         /// Retrieved passages; empty when nothing passed the threshold.
-    results: Vec<QueryResultChunk>,
+        results: Vec<QueryResultChunk>,
         /// Whether the query executed; on `false` only `error` is meaningful.
-    success: bool,
+        success: bool,
         /// Failure reason; optional, omitted on success.
         #[serde(default)]
-    error: Option<String>,
+        error: Option<String>,
     }
 );
 
@@ -251,22 +251,22 @@ yuuka::derive_struct!(
     /// base.
     pub CreateSubscriptionRequest {
         /// Base the synced documents are added to.
-    knowledge_base_id: Uuid,
+        knowledge_base_id: Uuid,
         /// Kind of source being subscribed; decides how `url` is read.
-    subscription_type: SubscriptionType,
+        subscription_type: SubscriptionType,
         /// Address of the source (repository, site or feed) as the server should fetch
         /// it.
-    url: String,
+        url: String,
         /// Filesystem path the sync reads, for source kinds that live on disk; absent
         /// means not a local source.
         #[serde(default)]
-    sync_path: Option<String>,
+        sync_path: Option<String>,
         /// Hours between automatic sync runs; absent means the server's schedule.
         #[serde(default)]
-    sync_interval_hours: Option<u64>,
+        sync_interval_hours: Option<u64>,
         /// Display name of the subscription; absent means server-derived.
         #[serde(default)]
-    name: Option<String>,
+        name: Option<String>,
     }
 );
 
@@ -277,12 +277,12 @@ yuuka::derive_struct!(
     /// Reply to `Sync.CreateSubscription` (server to client).
     pub CreateSubscriptionResponse {
         /// Id of the created subscription, used by the sync and delete requests.
-    subscription_id: Uuid,
+        subscription_id: Uuid,
         /// Whether the subscription was created.
-    success: bool,
+        success: bool,
         /// Failure reason; optional, omitted on success.
         #[serde(default)]
-    error: Option<String>,
+        error: Option<String>,
     }
 );
 
@@ -294,11 +294,11 @@ yuuka::derive_struct!(
     pub SyncSubscriptionRequest {
         /// Subscription to run now; its base, source kind and schedule are already stored
         /// server-side.
-    subscription_id: Uuid,
+        subscription_id: Uuid,
         /// `Some(true)` asks for a full re-fetch instead of the usual incremental update;
         /// absent means the sender left the choice to the server.
         #[serde(default)]
-    force_full_sync: Option<bool>,
+        force_full_sync: Option<bool>,
     }
 );
 
@@ -309,20 +309,20 @@ yuuka::derive_struct!(
     /// Reply to `Sync.SyncSubscription` (server to client): what the run changed.
     pub SyncSubscriptionResponse {
         /// Whether the sync run completed.
-    success: bool,
+        success: bool,
         /// Failure reason; optional, omitted on success.
         #[serde(default)]
-    error: Option<String>,
+        error: Option<String>,
         /// Documents the run added; absent means the sender reported no count.
         #[serde(default)]
-    added_documents: Option<usize>,
+        added_documents: Option<usize>,
         /// Documents the run rewrote; absent means the sender reported no count.
         #[serde(default)]
-    updated_documents: Option<usize>,
+        updated_documents: Option<usize>,
         /// Documents the run dropped because the source no longer has them; absent means
         /// the sender reported no count.
         #[serde(default)]
-    deleted_documents: Option<usize>,
+        deleted_documents: Option<usize>,
     }
 );
 
@@ -334,10 +334,10 @@ yuuka::derive_struct!(
     /// `subscription_id` (`SyncMessage::DeleteSubscription`).
     pub DeleteSubscriptionResponse {
         /// Whether the subscription was removed.
-    success: bool,
+        success: bool,
         /// Failure reason, for example an unknown id; optional, omitted on success.
         #[serde(default)]
-    error: Option<String>,
+        error: Option<String>,
     }
 );
 
@@ -349,10 +349,10 @@ yuuka::derive_struct!(
     pub KnowledgeBaseFilters {
         /// Only list bases in this lifecycle state; absent means any status.
         #[serde(default)]
-    status: Option<KnowledgeBaseStatus>,
+        status: Option<KnowledgeBaseStatus>,
         /// Only list bases carrying these tags; absent means no tag filter.
         #[serde(default)]
-    tags: Option<Vec<String>>,
+        tags: Option<Vec<String>>,
     }
 );
 
@@ -364,33 +364,33 @@ yuuka::derive_struct!(
     /// `Sync.ListKnowledgeBases`.
     pub KnowledgeBaseInfo {
         /// Id every request that targets this base uses.
-    id: Uuid,
+        id: Uuid,
         /// Display name given at creation.
-    name: String,
+        name: String,
         /// Free-text description; absent means none was set.
         #[serde(default)]
-    description: Option<String>,
+        description: Option<String>,
         /// Index lifecycle state of this base.
-    status: KnowledgeBaseStatus,
+        status: KnowledgeBaseStatus,
         /// Backend the base was created with; absent means the server default is in use.
         #[serde(default)]
-    embedding_model: Option<EmbeddingModel>,
+        embedding_model: Option<EmbeddingModel>,
         /// Endpoint of the `Custom` backend; absent for the hosted choices.
         #[serde(default)]
-    custom_embedding_endpoint: Option<String>,
+        custom_embedding_endpoint: Option<String>,
         /// Number of documents indexed in the base.
-    document_count: usize,
+        document_count: usize,
         /// Number of sync subscriptions attached to the base.
-    subscription_count: usize,
+        subscription_count: usize,
         /// Tags set at creation; absent means the empty list.
         #[serde(default)]
-    tags: Vec<String>,
+        tags: Vec<String>,
         /// Creation time, RFC 3339 on the wire (`DateTime<Utc>`).
-    created_at: DateTime<Utc>,
+        created_at: DateTime<Utc>,
         /// Last modification time in the same format; the celestia-types mirror sends
         /// both stamps as plain strings
         /// (`packages/celestia-types/src/ws/services/knowledge_base.rs:42`).
-    updated_at: DateTime<Utc>,
+        updated_at: DateTime<Utc>,
     }
 );
 
@@ -402,9 +402,9 @@ yuuka::derive_struct!(
     /// `knowledge_base_id` (`SyncMessage::DeleteKnowledgeBase`).
     pub DeleteKnowledgeBaseResponse {
         /// Whether the base and its documents were removed.
-    success: bool,
+        success: bool,
         /// Failure reason, for example an unknown id; optional, omitted on success.
         #[serde(default)]
-    error: Option<String>,
+        error: Option<String>,
     }
 );

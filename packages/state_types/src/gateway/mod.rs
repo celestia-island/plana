@@ -115,18 +115,18 @@ yuuka::derive_struct!(
     /// must not infer routing decisions from it.
     pub RouteInfo {
         /// Hop direction label as the routing layer wrote it, stored verbatim.
-    direction: String,
+        direction: String,
         /// Routing target this report is addressed to.
-    target: String,
+        target: String,
         /// Token to present to that target. `None` — also the value of a missing
         /// key — means the route needs none.
-    target_token: Option<String>,
+        target_token: Option<String>,
         /// Topology of the link this route arrived over. Populated by evernight
         /// at session-creation time (ConnectionType::from_ip) and forwarded
         /// unchanged. entelecheia reads it for display/routing; it never
         /// influences evernight's own behaviour. Absent on legacy messages.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-    connection_type: Option<ConnectionType>,
+        connection_type: Option<ConnectionType>,
     }
 );
 

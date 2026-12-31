@@ -7117,7 +7117,7 @@ dependencies = [
 
 [[package]]
 name = "plana-state-sync"
-version = "0.18.1"
+version = "0.18.2"
 dependencies = [
  "anyhow",
  "chrono",

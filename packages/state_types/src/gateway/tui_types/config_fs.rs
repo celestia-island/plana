@@ -130,36 +130,36 @@ yuuka::derive_struct!(
     /// transport protocol, its entry points and the model catalog it offers.
     pub ProviderFsInfo {
         /// Provider id used to join entry points, models and API keys.
-    id: String,
+        id: String,
         /// Localized provider display names keyed by BCP 47 language tag.
-    name: std::collections::HashMap<String, String>,
+        name: std::collections::HashMap<String, String>,
         /// Protocol the provider speaks, as recorded in the registry.
-    protocol: String,
+        protocol: String,
         /// Registry category label used for grouping in the TUI; empty string when
         /// unspecified.
-    category: String,
+        category: String,
         /// Provider-wide base URL; `None` when the payload carries no
         /// provider-level URL.
         #[serde(default)]
-    base_url: Option<String>,
+        base_url: Option<String>,
         /// Entry points this provider exposes; empty when the payload omits them.
         #[serde(default)]
-    entry_points: Vec<EntrypointConfigInfo>,
+        entry_points: Vec<EntrypointConfigInfo>,
         /// Model catalog of this provider, as `ModelFsInfo` rows.
         #[serde(default)]
-    models: Vec<ModelFsInfo>,
+        models: Vec<plana_state_sync::ModelFsInfo>,
         /// Capability defaults for the provider as a whole; individual models carry
         /// their own flags in `ModelFsInfo`.
         #[serde(default)]
-    capabilities: ProviderCapabilitiesInfo,
+        capabilities: ProviderCapabilitiesInfo,
         /// Provider-level concurrency, rate and timeout limits.
         #[serde(default)]
-    limits: ProviderLimitsInfo,
+        limits: ProviderLimitsInfo,
         /// Pricing-model label for the provider; the family's `PricingModel` enum in
         /// plana-config defines `one_time` / `periodic` / `pay_as_you_go`. Empty when
         /// unset.
         #[serde(default)]
-    pricing_model: String,
+        pricing_model: String,
     }
 );
 
@@ -205,45 +205,45 @@ yuuka::derive_struct!(
     /// and the pricing data the TUI needs to offer and cost it.
     pub ModelFsInfo {
         /// Model id this row describes; entry-point and user config reference it.
-    id: String,
+        id: String,
         /// Human-readable model name shown in the UI.
-    name: String,
+        name: String,
         /// Id of the owning provider (`ProviderFsInfo.id`).
-    provider_id: String,
+        provider_id: String,
         /// Maximum prompt context, in tokens.
-    context_window: u64,
+        context_window: u64,
         /// Maximum tokens the model may emit in a single response.
-    max_output_tokens: u64,
+        max_output_tokens: u64,
         /// Whether the model accepts image input; `false` when omitted.
         #[serde(default)]
-    supports_vision: bool,
+        supports_vision: bool,
         /// Whether the model supports tool/function calling; an absent key defaults
         /// to `true`.
         #[serde(default = "default_true")]
-    supports_function_calling: bool,
+        supports_function_calling: bool,
         /// Whether the model supports streaming responses; an absent key defaults to
         /// `true`.
         #[serde(default = "default_true")]
-    supports_streaming: bool,
+        supports_streaming: bool,
         /// Whether the model exposes reasoning/thinking output; `false` when
         /// omitted.
         #[serde(default)]
-    supports_reasoning: bool,
+        supports_reasoning: bool,
         /// Free-form tags used for filtering and grouping in the TUI; empty when
         /// omitted.
         #[serde(default)]
-    tags: Vec<String>,
+        tags: Vec<String>,
         /// Per-token pricing, or `None` when the payload ships none (absent key or
         /// explicit `null`).
-    pricing: Option<ModelFsPricing>,
+        pricing: Option<ModelFsPricing>,
         /// Multiplier applied on top of the base price (1.0 = list price); `None`
         /// when omitted.
         #[serde(default)]
-    rate_multiplier: Option<f64>,
+        rate_multiplier: Option<f64>,
         /// Time-of-day pricing windows; empty means flat pricing at
         /// `rate_multiplier`.
         #[serde(default)]
-    rate_rules: Vec<RateRuleInfo>,
+        rate_rules: Vec<RateRuleInfo>,
     }
 );
 
@@ -293,19 +293,19 @@ yuuka::derive_struct!(
     /// (`GetUserConfig` / `UpdateUserConfig`).
     pub UserInfo {
         /// BCP 47 language tag selecting the UI language (e.g. `en`, `zh-Hans`).
-    preferred_language: String,
+        preferred_language: String,
         /// Default model id per key of the family's model-tier vocabulary
         /// (`basic` / `normal` / `deep`).
-    default_models: std::collections::HashMap<String, String>,
+        default_models: std::collections::HashMap<String, String>,
         /// Provider ids the user has enabled.
-    enabled_providers: Vec<String>,
+        enabled_providers: Vec<String>,
         /// Model ids the user has enabled.
-    enabled_models: Vec<String>,
+        enabled_models: Vec<String>,
         /// Priority weight per model id, used to order the enabled models.
-    model_priorities: std::collections::HashMap<String, u32>,
+        model_priorities: std::collections::HashMap<String, u32>,
         /// Environment variable names whose API keys are auto-imported into this
         /// user's config.
-    auto_import_from_env: Vec<String>,
+        auto_import_from_env: Vec<String>,
     }
 );
 
@@ -317,20 +317,20 @@ yuuka::derive_struct!(
     /// carries presence and labels only.
     pub KeyInfo {
         /// Provider the key belongs to (`ProviderFsInfo.id`).
-    provider: String,
+        provider: String,
         /// User-visible label of the key.
-    display_name: String,
+        display_name: String,
         /// Whether a key is currently stored for this provider — the key material
         /// itself is never sent.
-    has_key: bool,
+        has_key: bool,
         /// Creation time as a producer-formatted string (no format is fixed on the
         /// wire).
-    created_at: String,
+        created_at: String,
         /// Time of the last write as a producer-formatted string.
-    updated_at: String,
+        updated_at: String,
         /// Where the key came from (user input vs. environment import); a
         /// producer-defined label.
-    source: String,
+        source: String,
     }
 );
 
@@ -343,9 +343,9 @@ yuuka::derive_struct!(
     pub KeyMetadata {
         /// Optional user-chosen label for the key; `None` when the caller supplies
         /// none.
-    display_name: Option<String>,
+        display_name: Option<String>,
         /// Producer-defined label for where the key comes from; same vocabulary as
         /// `KeyInfo.source`.
-    source: String,
+        source: String,
     }
 );

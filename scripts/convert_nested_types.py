@@ -18,9 +18,11 @@ Mechanical rules per type:
   * `#[no_default]` goes on every struct whose source had no `Default` (derive or impl),
     so yuuka does not add a `Default` impl the source never had;
   * field `pub` keywords go (the DSL always generates public fields); variant, field and
-    tuple-variant text is copied verbatim except that `crate::` field paths become
-    `plana_state_sync::` — the field types end up in the exported `auto!` helper
-    macro body, where `crate` means the calling crate;
+    tuple-variant text is copied verbatim except that field types naming converted
+    types — by a bare name or `crate::` — become the crate-root `plana_state_sync::`
+    path: the field types end up in the exported `auto!` helper macro body, where
+    `crate` means the calling crate and a bare name only resolves in the defining
+    crate;
   * the body is wrapped in `yuuka::derive_struct!(` / `yuuka::derive_enum!(` ... `);`.
 
 Anything the grammar does not recognise aborts the run.
@@ -32,6 +34,23 @@ import sys
 
 root = pathlib.Path(sys.argv[1])
 inventory = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
+
+TARGET_NAMES = {t["name"] for t in inventory["types"]} | {"SyncMessage"}
+_alt = "|".join(sorted((re.escape(n) for n in TARGET_NAMES), key=len, reverse=True))
+NAME_PAT = re.compile(r"(?<![:A-Za-z0-9_])(?:" + _alt + r")(?![A-Za-z0-9_])")
+
+def rebase_type_text(text: str) -> str:
+    text = text.replace("crate::", "plana_state_sync::")
+    return NAME_PAT.sub(lambda m: "plana_state_sync::" + m.group(0), text)
+
+def rebase_field_line(line: str) -> str:
+    m = re.match(r"^(\s*(?:pub\s+)?\w+\s*:\s*)(.+?)(,?\s*)$", line)
+    if m:
+        return m.group(1) + rebase_type_text(m.group(2)) + m.group(3)
+    m = re.match(r"^(\s*[A-Z]\w*\s*\()(.*)(\)\s*,?\s*)$", line)
+    if m:
+        return m.group(1) + rebase_type_text(m.group(2)) + m.group(3)
+    return line
 
 DERIVE_RE = re.compile(r"^\s*#\[derive\((.*)\)\]\s*$")
 ATTR_RE = re.compile(r"^\s*#\[[^\]]+\]\s*$")  # any attribute line, bare or with arguments
@@ -136,16 +155,19 @@ def convert(lines, start, head, end, kind, name, file_name):
             continue
         m = PUB_FIELD_RE.match(l)
         if m and kind == "struct":
-            # #[macro_export] puts field types into an exported macro body, where
-            # `crate::` means the calling crate; the crate's own name is the only
-            # self-path that resolves at a consumer's site.
-            out.append(l.replace("pub ", "", 1).replace("crate::", "plana_state_sync::"))
+            out.append("    " + rebase_field_line(l.replace("pub ", "", 1)))
             continue
-        if kind == "enum" and (UNIT_VARIANT_RE.match(l) or STRUCT_VARIANT_RE.match(l) or TUPLE_VARIANT_RE.match(l) or re.match(r"^\s+\w+\s*:", l) or l.strip() in ("},", "{") or l.startswith("            ")):
-            out.append("    " + l.replace("crate::", "plana_state_sync::"))
+        if kind == "enum" and STRUCT_VARIANT_RE.match(l):
+            out.append("    " + l)
+            continue
+        if kind == "enum" and TUPLE_VARIANT_RE.match(l):
+            out.append("    " + rebase_field_line(l))
+            continue
+        if kind == "enum" and (UNIT_VARIANT_RE.match(l) or l.strip() in ("},", "{") or l.startswith("            ")):
+            out.append("    " + l)
             continue
         if re.match(r"^\s+\w+\s*:", l):  # struct-variant field or nested field
-            out.append("    " + l.replace("crate::", "plana_state_sync::"))
+            out.append("    " + rebase_field_line(l))
             continue
         sys.exit(f"{file_name}: {name}: unrecognised body line {l!r}")
     out.append("    }")
@@ -156,6 +178,9 @@ def convert(lines, start, head, end, kind, name, file_name):
 # group by file, process back-to-front so earlier ranges stay valid
 by_file = {}
 for t in inventory["types"]:
+    if not t.get("convertible", True):
+        print(f"skip {t['name']} (converted by hand)")
+        continue
     by_file.setdefault(t["file"], []).append(t["name"])
 
 converted = 0

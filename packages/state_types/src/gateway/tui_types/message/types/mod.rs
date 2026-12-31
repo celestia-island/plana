@@ -19,11 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-use super::super::super::{
-    AskAnswerSource, ReportSelection, ReportType, RouteInfo, SkillStage, SystemNotification,
-    monitor::{CosmosContainerInfo, CosmosOperationLogEntry},
-};
-use crate::{agent::Agent, agent_error::StructuredAgentError};
+use crate::agent_error::StructuredAgentError;
 use plana_config::GenProtocol;
 use plana_core::AgentBadge;
 use plana_text::{LlmStream, StreamChunkKind};
@@ -55,7 +51,7 @@ yuuka::derive_struct!(
         /// a report HAS provenance. Known value today:
         /// [`REPORT_ORIGIN_YOLO_TICK`]; unknown values must render generically
         /// (or be ignored), never fail the parse.
-    origin: String,
+        origin: String,
         /// Registration-carried localized display title of the emitting skill
         /// (lang → title, e.g. `{"en": "Memory Garbage Collection",
         /// "zh-Hans": "记忆整理"}`), resolved by the emitter from the skill's
@@ -63,7 +59,7 @@ yuuka::derive_struct!(
         /// and fall back to the raw `title` slug when the locale (or `en`) is
         /// missing.
         #[serde(default)]
-    title_i18n: BTreeMap<String, String>,
+        title_i18n: BTreeMap<String, String>,
     }
 );
 
@@ -133,27 +129,27 @@ yuuka::derive_struct!(
     /// roster as `PolemosDeviceList`; the client store keys entries by `node_id`.
     pub PolemosDeviceInfo {
         /// Device uuid; the client state tree keys the roster under `state.devices.<node_id>`.
-    node_id: Uuid,
+        node_id: Uuid,
         /// Display label for the host, shown in the Bridge Network host list.
-    name: String,
+        name: String,
         /// Host address the gateway reaches the device on (host name or literal address).
-    address: String,
+        address: String,
         /// Liveness string reported by the device; observed values: "online", "offline", "busy".
-    status: String,
+        status: String,
         /// Default workspace root on that host when advertised; `None` = not reported.
-    workspace_path: Option<String>,
+        workspace_path: Option<String>,
         /// The engines this node hosts, by name and count, as evernight records
         /// them; `None` = not declared.
         #[serde(default)]
-    stack_engines: Option<BTreeMap<String, u32>>,
+        stack_engines: Option<BTreeMap<String, u32>>,
         /// The node this record was synthesised under (a bridge child of a bench);
         /// `None` = a top-level node.
         #[serde(default)]
-    parent_node_id: Option<String>,
+        parent_node_id: Option<String>,
         /// The node the platform is controlled FROM (evernight's marking), false
         /// otherwise.
         #[serde(default)]
-    control_plane: bool,
+        control_plane: bool,
     }
 );
 
@@ -197,23 +193,23 @@ yuuka::derive_struct!(
     /// of the underlying transport.
     pub IndustrialSensorReading {
         /// Id of the station the point belongs to; matches `IndustrialStationInfo::station_id`.
-    station_id: String,
+        station_id: String,
         /// Transport that produced the reading (producer vocabulary, e.g. "modbus_rtu").
-    protocol: String,
+        protocol: String,
         /// Producer-side register/bit address, e.g. "HR:16" or "DB1.DBW4".
-    address: String,
+        address: String,
         /// Station-local point name; with `protocol` + `station_id` it forms the ingest key.
-    name: String,
+        name: String,
         /// Value exactly as read from the wire, before scaling.
-    raw_value: f64,
+        raw_value: f64,
         /// Engineering value after the station scaling is applied.
-    scaled_value: f64,
+        scaled_value: f64,
         /// Unit symbol of `scaled_value`, e.g. "MPa".
-    unit: String,
+        unit: String,
         /// Transport quality flag; world-state ingestion maps it onto its own `Quality`.
-    quality: String,
+        quality: String,
         /// Producer event time (RFC 3339); ingestion uses it as the entity wall clock.
-    timestamp: String,
+        timestamp: String,
     }
 );
 
@@ -224,25 +220,25 @@ yuuka::derive_struct!(
     /// Fired on threshold breach (breached=true) or clear (breached=false).
     pub IndustrialAlarmEvent {
         /// Id of the station whose point raised the event.
-    station_id: String,
+        station_id: String,
         /// Transport the point was read over; same vocabulary as `IndustrialSensorReading`.
-    protocol: String,
+        protocol: String,
         /// Register/bit address that changed state, e.g. "HR:16".
-    address: String,
+        address: String,
         /// Station-local point name; with `protocol` + `address` it identifies the point.
-    field_name: String,
+        field_name: String,
         /// Severity of the transition, ordered per ISA-18.2.
-    level: IndustrialAlarmLevel,
+        level: IndustrialAlarmLevel,
         /// Reading that triggered the event, in engineering units.
-    value: f64,
+        value: f64,
         /// Configured threshold the reading crossed, in the same unit as `value`.
-    threshold: f64,
+        threshold: f64,
         /// Unit shared by `value` and `threshold`.
-    unit: String,
+        unit: String,
         /// `true` on breach, `false` on clear; the same point re-emits with `false` when in range.
-    breached: bool,
+        breached: bool,
         /// Wall-clock time of the transition (RFC 3339).
-    timestamp: String,
+        timestamp: String,
     }
 );
 
@@ -472,15 +468,15 @@ yuuka::derive_struct!(
     /// register the session node.
     pub ClientNodeInfo {
         /// Machine host name of the connecting client.
-    hostname: String,
+        hostname: String,
         /// OS description string (producer vocabulary, e.g. "linux").
-    os: String,
+        os: String,
         /// Default workspace root on the client; absent = not advertised.
         #[serde(default)]
-    workspace_root: Option<String>,
+        workspace_root: Option<String>,
         /// Authenticated user the session belongs to; absent on pre-auth handshakes.
         #[serde(default)]
-    user_id: Option<Uuid>,
+        user_id: Option<Uuid>,
     }
 );
 
@@ -492,14 +488,14 @@ yuuka::derive_struct!(
     /// that message's `base_path`.
     pub FilePayload {
         /// Path relative to the batch `base_path`.
-    relative_path: String,
+        relative_path: String,
         /// File body, transferred inline in the message.
-    content: String,
+        content: String,
         /// Size of `content` in bytes.
-    size: u64,
+        size: u64,
         /// Source modification time as formatted by the sender; absent = not reported.
         #[serde(default)]
-    last_modified: Option<String>,
+        last_modified: Option<String>,
     }
 );
 
@@ -511,17 +507,17 @@ yuuka::derive_struct!(
     /// after `NoaReady`.
     pub NoaEvent {
         /// Producer event id; `NoaEventSyncAck::last_event_id` acknowledges up to it.
-    event_id: String,
+        event_id: String,
         /// Producer-defined event kind (e.g. the file-change classification).
-    event_type: String,
+        event_type: String,
         /// Wall-clock time the event was produced.
-    timestamp: String,
+        timestamp: String,
         /// Path the event concerns, for file-oriented events; absent otherwise.
-    file_path: Option<String>,
+        file_path: Option<String>,
         /// Content hash at event time when the producer computes one; absent otherwise.
-    content_hash: Option<String>,
+        content_hash: Option<String>,
         /// Free-form producer metadata; absent or `null` when the event carries none.
-    metadata: Option<serde_json::Value>,
+        metadata: Option<serde_json::Value>,
     }
 );
 
@@ -552,13 +548,13 @@ yuuka::derive_struct!(
     /// of that kind.
     pub FileTarget {
         /// Which filesystem `id` addresses.
-    kind: FileTargetKind,
+        kind: FileTargetKind,
         /// Container badge (`#demiurge` / `#001`), host id, or workspace id.
-    id: String,
+        id: String,
         /// Workspace the container slot belongs to (container slots are per-workspace);
         /// absent = target is not workspace-scoped.
         #[serde(default)]
-    workspace_id: Option<Uuid>,
+        workspace_id: Option<Uuid>,
     }
 );
 
@@ -569,11 +565,11 @@ yuuka::derive_struct!(
     /// One entry of a directory listing returned by `FileTree`.
     pub FileTreeEntry {
         /// Base name of the entry, without path separators.
-    name: String,
+        name: String,
         /// `"file"` | `"dir"` | `"symlink"`.
-    kind: String,
+        kind: String,
         /// Size in bytes; directory entries carry the size the filesystem reports.
-    size: u64,
+        size: u64,
     }
 );
 
@@ -588,25 +584,25 @@ yuuka::derive_struct!(
     /// page next to its workspaces.
     pub HostMetrics {
         /// Host id; joins `WorkspaceNode::host_id` and addresses the file browser target.
-    host_id: String,
+        host_id: String,
         /// Display host name.
-    hostname: String,
+        hostname: String,
         /// OS description string reported by the host.
-    os: String,
+        os: String,
         /// CPU utilization at sample time, in percent (0-100).
-    cpu_usage_percent: f64,
+        cpu_usage_percent: f64,
         /// Number of logical CPU cores.
-    cpu_cores: u32,
+        cpu_cores: u32,
         /// Memory in use, in bytes.
-    mem_used_bytes: u64,
+        mem_used_bytes: u64,
         /// Installed memory, in bytes.
-    mem_total_bytes: u64,
+        mem_total_bytes: u64,
         /// Uplink rate in bits per second; absent = not sampled.
         #[serde(default)]
-    net_up_bps: Option<u64>,
+        net_up_bps: Option<u64>,
         /// Downlink rate in bits per second; absent = not sampled.
         #[serde(default)]
-    net_down_bps: Option<u64>,
+        net_down_bps: Option<u64>,
     }
 );
 
@@ -650,20 +646,20 @@ yuuka::derive_struct!(
     pub WorkspaceNode {
         /// Workspace uuid; the same id is used by workspace-scoped sync messages
         /// (`PushWorkspaceFiles`, `RequestWorkspaceFiles`, `SwitchWorkspace`).
-    workspace_id: Uuid,
+        workspace_id: Uuid,
         /// Host the workspace runs on; joins `HostMetrics::host_id`.
-    host_id: String,
+        host_id: String,
         /// On-disk path of the checkout as seen by that host.
-    path: String,
+        path: String,
         /// User-facing alias; absent = show `path`.
         #[serde(default)]
-    alias: Option<String>,
+        alias: Option<String>,
         /// Git summary; absent when the checkout was not sampled or is not a repository.
         #[serde(default)]
-    git: Option<WorkspaceGitStatus>,
+        git: Option<WorkspaceGitStatus>,
         /// Per-agent token usage; empty when none was recorded.
         #[serde(default)]
-    token_usage: Vec<WorkspaceTokenUsage>,
+        token_usage: Vec<WorkspaceTokenUsage>,
     }
 );
 
@@ -674,13 +670,13 @@ yuuka::derive_struct!(
     /// A user account as returned by the `AuthListUsers` / `AuthGetUser` responses.
     pub AuthUserInfo {
         /// User id in the string form the auth service stores.
-    user_id: String,
+        user_id: String,
         /// Login name.
-    username: String,
+        username: String,
         /// Display name; absent = fall back to `username`.
-    display_name: Option<String>,
+        display_name: Option<String>,
         /// Whether the account is enabled for login.
-    is_active: bool,
+        is_active: bool,
     }
 );
 
@@ -694,13 +690,13 @@ yuuka::derive_struct!(
     /// simulator and by real agents; the webui appends it to the streaming store.
     pub ThinkingStepEntry {
         /// Producer-assigned step id; the client timeline keys steps by it.
-    id: String,
+        id: String,
         /// Text of the reasoning step as rendered in the thinking timeline.
-    content: String,
+        content: String,
         /// `"running"` | `"completed"`.
-    status: String,
+        status: String,
         /// Producer wall-clock time of the step.
-    timestamp: String,
+        timestamp: String,
     }
 );
 
@@ -714,15 +710,15 @@ yuuka::derive_struct!(
     /// execution plane gates tool runs on `agent_execute`.
     pub ActorClaims {
         /// End user the forwarded frame acts for.
-    user_id: Uuid,
+        user_id: Uuid,
         /// Whether that user holds the `agent_execute` permission the tool gate checks.
-    agent_execute: bool,
+        agent_execute: bool,
         /// The acting user's group identifiers (builtin keys for builtins,
         /// names for custom groups), resolved fresh by the gateway at send
         /// time. Empty for legacy senders that predate the field — group
         /// gated policies treat an empty list as "on no group" (fail-closed).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    groups: Vec<String>,
+        groups: Vec<String>,
     }
 );
 
@@ -891,10 +887,10 @@ yuuka::derive_enum!(
             session_id: Option<String>,
             /// Capabilities the client claims, so the server routes only matching work to it.
             #[serde(default)]
-            capabilities: Vec<ClientCapability>,
+            capabilities: Vec<plana_state_sync::ClientCapability>,
             /// Self-description registered for this client node; absent = not reported.
             #[serde(default)]
-            node_info: Option<ClientNodeInfo>,
+            node_info: Option<plana_state_sync::ClientNodeInfo>,
             /// Workspace the client wants the session scoped to; absent = left unscoped.
             #[serde(default)]
             workspace_id: Option<Uuid>,
@@ -953,7 +949,7 @@ yuuka::derive_enum!(
             /// gate tool runs on the originating user's standing.
             /// Absent on legacy/local senders — no gate applies.
             #[serde(default, skip_serializing_if = "Option::is_none")]
-            actor: Option<ActorClaims>,
+            actor: Option<plana_state_sync::ActorClaims>,
             /// The conversation's user-configured system prompt (persona),
             /// forwarded by the panel gateway on agent-mode turns (chest
             /// #1425). The runtime side injects it into the chain's LLM
@@ -974,7 +970,7 @@ yuuka::derive_enum!(
         /// Server → client final answer for one turn; follows the streaming chunks
         /// emitted for the same `agent_id`.
         AgentResponse {
-            agent_type: Agent,
+            agent_type: plana_state_sync::Agent,
             agent_id: String,
             #[serde(default)]
             agent_number: Option<AgentBadge>,
@@ -987,7 +983,7 @@ yuuka::derive_enum!(
         /// Server → client incremental model output (push topic `agent_streaming`);
         /// `is_done` marks the final chunk of the turn.
         AgentStreamingChunk {
-            agent_type: Agent,
+            agent_type: plana_state_sync::Agent,
             agent_id: String,
             #[serde(default)]
             agent_number: Option<AgentBadge>,
@@ -1008,15 +1004,15 @@ yuuka::derive_enum!(
         /// Server → client reasoning step for the agent thinking timeline
         /// (push topic `agent_thinking`).
         AgentThinkingStep {
-            agent_type: Agent,
+            agent_type: plana_state_sync::Agent,
             agent_id: String,
-            step: ThinkingStepEntry,
+            step: plana_state_sync::ThinkingStepEntry,
         },
         /// Server → client report card for one turn (push topic `reports`): body,
         /// preset options, usage, routing and the chain correlation ids.
         AgentReport {
-            report_type: ReportType,
-            agent_type: Agent,
+            report_type: plana_state_sync::ReportType,
+            agent_type: plana_state_sync::Agent,
             agent_id: String,
             #[serde(default)]
             agent_number: Option<AgentBadge>,
@@ -1028,7 +1024,7 @@ yuuka::derive_enum!(
             /// For `report_type: "query"`: whether `preset_options` are mutually
             /// exclusive (single) or pick-any (multiple). Omit ⇒ single.
             #[serde(default)]
-            selection_mode: Option<ReportSelection>,
+            selection_mode: Option<plana_state_sync::ReportSelection>,
             /// For `report_type: "query"`: whether the recipient may type a
             /// free-form answer in addition to (or instead of) picking presets.
             /// Omit ⇒ treated as `true` when `report_type == Query`.
@@ -1044,7 +1040,7 @@ yuuka::derive_enum!(
             #[serde(default)]
             tool_count: Option<u32>,
             #[serde(default)]
-            next_route: Option<RouteInfo>,
+            next_route: Option<plana_state_sync::RouteInfo>,
             #[serde(default)]
             stream: Option<LlmStream>,
             /// Boxed: this variant is the enum's largest and the error payload
@@ -1075,7 +1071,7 @@ yuuka::derive_enum!(
             /// large inline payloads and this field is absent on the vast
             /// majority of frames.
             #[serde(default, skip_serializing_if = "Option::is_none")]
-            provenance: Option<Box<ReportProvenance>>,
+            provenance: Option<Box<plana_state_sync::ReportProvenance>>,
         },
         /// Server-bound reply to an inquiry (`AgentReport { report_type: Query }`)
         /// sent earlier. `report_id` mirrors the original `agent_id`.
@@ -1090,7 +1086,7 @@ yuuka::derive_enum!(
         /// Server → client notice that the agent handed the turn from `from_skill`
         /// to `to_skill`.
         AgentTransfer {
-            agent_type: Agent,
+            agent_type: plana_state_sync::Agent,
             agent_id: String,
             #[serde(default)]
             agent_number: Option<AgentBadge>,
@@ -1109,10 +1105,10 @@ yuuka::derive_enum!(
         /// and what it is running.
         OrchestrationStatus {
             /// Stage of the skill chain this frame reports.
-            stage: SkillStage,
+            stage: plana_state_sync::SkillStage,
             agent: String,
             #[serde(default)]
-            agent_type: Option<Agent>,
+            agent_type: Option<plana_state_sync::Agent>,
             #[serde(default)]
             tool_name: Option<String>,
             /// Id of the tool invocation being reported; absent outside tool stages.
@@ -1133,7 +1129,7 @@ yuuka::derive_enum!(
             #[serde(default)]
             parameters_summary: Option<String>,
             result: String,
-            agent_type: Agent,
+            agent_type: plana_state_sync::Agent,
             agent_id: String,
             #[serde(default)]
             agent_number: Option<AgentBadge>,
@@ -1155,7 +1151,7 @@ yuuka::derive_enum!(
             /// frame, and consumers keep going with what they already have.
             seq: u64,
             /// What this frame carries: process output or a keepalive.
-            kind: ToolStreamKind,
+            kind: plana_state_sync::ToolStreamKind,
             /// Stdout delta (line-granular preferred); empty on `Heartbeat`.
             delta: String,
             /// Last frame of this call's stream; a `ToolResult` follows it.
@@ -1165,14 +1161,14 @@ yuuka::derive_enum!(
             #[serde(default)]
             truncated: bool,
             /// Emitting agent, same vocabulary as `ToolResult.agent_type`.
-            agent_type: Agent,
+            agent_type: plana_state_sync::Agent,
             /// Id of the emitting agent, same vocabulary as `ToolResult.agent_id`.
             agent_id: String,
         },
         /// Server → client tool invocation for the timeline (push topic
         /// `agent_tool_call`), with arguments and the current status.
         AgentToolCall {
-            agent_type: Agent,
+            agent_type: plana_state_sync::Agent,
             agent_id: String,
             tool: String,
             #[serde(default)]
@@ -1231,7 +1227,7 @@ yuuka::derive_enum!(
         /// no reply of its own.
         HumanReviewRequest {
             review_id: String,
-            agent_type: Agent,
+            agent_type: plana_state_sync::Agent,
             agent_id: String,
             title: String,
             content: String,
@@ -1247,7 +1243,7 @@ yuuka::derive_enum!(
         /// agent recommends.
         AskHumanRequest {
             consultation_id: String,
-            agent_type: Agent,
+            agent_type: plana_state_sync::Agent,
             agent_id: String,
             #[serde(default)]
             agent_number: Option<AgentBadge>,
@@ -1264,7 +1260,7 @@ yuuka::derive_enum!(
             consultation_id: String,
             selected_options: Vec<String>,
             custom_answer: Option<String>,
-            answered_by: AskAnswerSource,
+            answered_by: plana_state_sync::AskAnswerSource,
             timestamp: String,
         },
         /// Server -> client push of the auto-mode state (`enabled`, optional
@@ -1301,7 +1297,7 @@ yuuka::derive_enum!(
             title: String,
             #[serde(default)]
             description: Option<String>,
-            assigned_agent: Option<Agent>,
+            assigned_agent: Option<plana_state_sync::Agent>,
             #[serde(default)]
             parent_task_id: Option<Uuid>,
             #[serde(default)]
@@ -1521,7 +1517,7 @@ yuuka::derive_enum!(
         /// Blocking request for one agent VM's introspection snapshot; answered by
         /// `VmSnapshot`.
         RequestVmSnapshot {
-            agent_type: Agent,
+            agent_type: plana_state_sync::Agent,
             agent_id: String,
         },
         /// One-way VM snapshot of one agent: interpreter globals, container info, the
@@ -1529,9 +1525,9 @@ yuuka::derive_enum!(
         VmSnapshot {
             agent_id: String,
             globals: serde_json::Value,
-            container_info: Option<CosmosContainerInfo>,
+            container_info: Option<plana_state_sync::CosmosContainerInfo>,
             tool_list: Vec<String>,
-            op_log: Vec<CosmosOperationLogEntry>,
+            op_log: Vec<plana_state_sync::CosmosOperationLogEntry>,
         },
         // ═══ Agent Lifecycle (continued) ═══
         /// Client -> server request asking `agent_id` to run again, carrying the
@@ -1847,7 +1843,7 @@ yuuka::derive_enum!(
         /// One-way bridge-device roster push (scepter); the client store keys each
         /// entry under `state.devices.<node_id>`.
         PolemosDeviceList {
-            devices: Vec<PolemosDeviceInfo>,
+            devices: Vec<plana_state_sync::PolemosDeviceInfo>,
         },
         /// Register a bridge device with the gateway (host id, address, optional
         /// workspace path); answered by `RegisterPolemosDeviceResponse`.
@@ -1860,7 +1856,7 @@ yuuka::derive_enum!(
         RegisterPolemosDeviceResponse {
             success: bool,
             error: Option<String>,
-            device: Option<PolemosDeviceInfo>,
+            device: Option<plana_state_sync::PolemosDeviceInfo>,
             /// Per-node credential minted by the approval, in clear, exactly once.
             ///
             /// The operator's approval is what authorises a paired node to appear in
@@ -1886,19 +1882,19 @@ yuuka::derive_enum!(
         /// or batch form.
         IndustrialTelemetryPush {
             /// Single-reading form; senders that batch set it to `null` and fill `readings`.
-            reading: Option<IndustrialSensorReading>,
+            reading: Option<plana_state_sync::IndustrialSensorReading>,
             /// Batch form; absent on senders that push one reading at a time.
             #[serde(default)]
-            readings: Option<Vec<IndustrialSensorReading>>,
+            readings: Option<Vec<plana_state_sync::IndustrialSensorReading>>,
         },
         /// One-way alarm push carrying one breach or clear event.
         IndustrialAlarmPush {
-            event: IndustrialAlarmEvent,
+            event: plana_state_sync::IndustrialAlarmEvent,
         },
         /// One-way discovery progress push, mirroring `IndustrialDiscoveryProgress`.
         IndustrialDiscoveryPush {
             session_id: String,
-            phase: IndustrialDiscoveryPhase,
+            phase: plana_state_sync::IndustrialDiscoveryPhase,
             message: String,
             found_devices: u64,
             progress_percent: u32,
@@ -1977,7 +1973,7 @@ yuuka::derive_enum!(
             unit: String,
             reason: String,
             agent: String,
-            risk_level: WriteApprovalRisk,
+            risk_level: plana_state_sync::WriteApprovalRisk,
         },
         /// Ask the server to switch the session to another workspace; answered by
         /// `SwitchWorkspaceResponse`.
@@ -2003,7 +1999,7 @@ yuuka::derive_enum!(
         /// frame the transfer and each batch is answered by `PushWorkspaceFilesAck`.
         PushWorkspaceFiles {
             workspace_id: Uuid,
-            files: Vec<FilePayload>,
+            files: Vec<plana_state_sync::FilePayload>,
             base_path: String,
             #[serde(default)]
             batch_index: u32,
@@ -2079,7 +2075,7 @@ yuuka::derive_enum!(
         /// the sending side.
         NoaEventSync {
             workspace_id: Uuid,
-            events: Vec<NoaEvent>,
+            events: Vec<plana_state_sync::NoaEvent>,
             #[serde(default)]
             direction: Option<String>,
         },
@@ -2098,7 +2094,7 @@ yuuka::derive_enum!(
         /// id (the `FileTree` payload shape, not a typed `FileTree` frame), so
         /// there is no typed reply variant to pair.
         RequestFileTree {
-            target: FileTarget,
+            target: plana_state_sync::FileTarget,
             #[serde(default)]
             path: String,
         },
@@ -2107,16 +2103,16 @@ yuuka::derive_enum!(
         /// request id; this frame carries the same shape but is not what the
         /// server emits.
         FileTree {
-            target: FileTarget,
+            target: plana_state_sync::FileTarget,
             path: String,
-            entries: Vec<FileTreeEntry>,
+            entries: Vec<plana_state_sync::FileTreeEntry>,
         },
         /// Read one text file of a target (capped server-side). Scepter's
         /// raw-method arm sends `{target, path, content, size, truncated}` as a
         /// bare result on this frame's id (the `FileRead` payload shape, not a
         /// typed `FileRead` frame), so there is no typed reply variant to pair.
         RequestFileRead {
-            target: FileTarget,
+            target: plana_state_sync::FileTarget,
             path: String,
         },
         /// File-content payload shape; `truncated` marks a body cut at the server
@@ -2124,7 +2120,7 @@ yuuka::derive_enum!(
         /// request id; this frame carries the same shape but is not what the
         /// server emits.
         FileRead {
-            target: FileTarget,
+            target: plana_state_sync::FileTarget,
             path: String,
             content: String,
             size: u64,
@@ -2135,8 +2131,8 @@ yuuka::derive_enum!(
         RequestBridgeNetwork {},
         /// Host/workspace roster reply (or push) answering `RequestBridgeNetwork`.
         BridgeNetwork {
-            hosts: Vec<HostMetrics>,
-            workspaces: Vec<WorkspaceNode>,
+            hosts: Vec<plana_state_sync::HostMetrics>,
+            workspaces: Vec<plana_state_sync::WorkspaceNode>,
         },
         // ═══ System / UI Control ═══
         /// Server -> client push recording a badge moving from
@@ -2152,7 +2148,7 @@ yuuka::derive_enum!(
         },
         /// One-way system notification push (push topic `system_notification`).
         SystemMessage {
-            notification: SystemNotification,
+            notification: plana_state_sync::SystemNotification,
             timestamp: String,
         },
         /// Ask the server to control the bundled web UI (start/stop/...); answered by
@@ -2211,7 +2207,7 @@ yuuka::derive_enum!(
         /// User list reply; `users` is absent when the call failed.
         AuthListUsersResponse {
             ok: bool,
-            users: Option<Vec<AuthUserInfo>>,
+            users: Option<Vec<plana_state_sync::AuthUserInfo>>,
             error: Option<String>,
         },
         /// Fetch one user by id; answered by `AuthGetUserResponse`.
@@ -2221,7 +2217,7 @@ yuuka::derive_enum!(
         /// The requested user when found, `error` otherwise.
         AuthGetUserResponse {
             ok: bool,
-            user: Option<AuthUserInfo>,
+            user: Option<plana_state_sync::AuthUserInfo>,
             error: Option<String>,
         },
         /// Delete a user account by id; answered by `AuthDeleteUserResponse`.

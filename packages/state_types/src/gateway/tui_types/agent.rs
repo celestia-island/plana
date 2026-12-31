@@ -192,61 +192,61 @@ yuuka::derive_struct!(
     /// `Sync.AgentListResponse`, `Sync.AgentUpdate` and the snapshot payloads.
     pub TuiAgentInfo {
         /// Agent kind this row describes.
-    agent_type: Agent,
+        agent_type: plana_state_sync::Agent,
         /// Badge number assigned to the agent; `None` for agents without one (e.g.
         /// skill panels).
         #[serde(default)]
-    agent_number: Option<AgentBadge>,
+        agent_number: Option<AgentBadge>,
         /// Structured `AgentId` of the agent; `None` when only the plain-string
         /// `agent_id` is known.
         #[serde(default)]
-    agent_uuid: Option<AgentId>,
+        agent_uuid: Option<AgentId>,
         /// Plain-string key of this row, used to match list entries and patches.
-    agent_id: String,
+        agent_id: String,
         /// Lifecycle status (`Initializing` / `Online` / `Busy` / `Offline` /
         /// `Error`).
-    status: AgentStatus,
+        status: AgentStatus,
         /// Whether an LLM request is in flight for the agent.
-    llm_working: bool,
+        llm_working: bool,
         /// CPU load reported for the agent's container; the wire fixes no unit, so
         /// consumers should not assume a percentage scale.
-    cpu_usage: f64,
+        cpu_usage: f64,
         /// Resident memory of the agent's container, in megabytes.
-    memory_mb: u64,
+        memory_mb: u64,
         /// Id of the spawning agent; `None` for top-level agents.
-    parent_id: Option<String>,
+        parent_id: Option<String>,
         /// Fine-grained work phase, when the engine reports one.
         #[serde(default)]
-    work_status: Option<WorkStatus>,
+        work_status: Option<WorkStatus>,
         /// Model currently serving the agent, when known.
         #[serde(default)]
-    current_model: Option<String>,
+        current_model: Option<String>,
         /// Depth tier of the current model, when known.
         #[serde(default)]
-    model_tier: Option<plana_state_sync::types::ModelTier>,
+        model_tier: Option<plana_state_sync::types::ModelTier>,
         /// Handle of the live LLM stream, when one is open.
         #[serde(default)]
-    llm_handle: Option<String>,
+        llm_handle: Option<String>,
         /// `(input, output)` token counts for the current or last request; `None`
         /// when unreported.
         #[serde(default)]
-    token_usage: Option<(u32, u32)>,
+        token_usage: Option<(u32, u32)>,
         /// Number of tool invocations so far; `0` when the producer omits the
         /// counter.
         #[serde(default)]
-    tool_calls: u32,
+        tool_calls: u32,
         /// Current request state; `RequestState::Idle` when the producer omits it.
         #[serde(default)]
-    request_state: RequestState,
+        request_state: RequestState,
         /// How the last finished request ended; `CompletionOutcome::None` when
         /// omitted.
         #[serde(default)]
-    completion_outcome: CompletionOutcome,
+        completion_outcome: CompletionOutcome,
         /// Retries spent on the current request; `0` when omitted.
         #[serde(default)]
-    retry_count: u32,
+        retry_count: u32,
         /// Retry budget for the current request; `0` when omitted.
         #[serde(default)]
-    max_retries: u32,
+        max_retries: u32,
     }
 );

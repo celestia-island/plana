@@ -11,8 +11,8 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::agent::{CompletionOutcome, RequestState, TuiAgentInfo};
-use crate::agent::{Agent, WorkStatus};
+use super::agent::{CompletionOutcome, RequestState};
+use crate::agent::WorkStatus;
 use plana_core::{AgentBadge, AgentId};
 
 /// Runtime status of one container, as carried on the gateway wire.
@@ -50,88 +50,88 @@ yuuka::derive_struct!(
         /// Identity of the agent this patch targets; the only non-optional field. A
         /// receiver without it falls back to `agent_number`, then `agent_type`, as
         /// the tree key (`patch_agent_key`, `packages/sync/src/domains/agents.rs:81`).
-    agent_id: AgentId,
+        agent_id: AgentId,
         /// Badge number of the agent in the panel (`001`-style, `demiurge` for the
         /// root) - also the first fallback key when `agent_id` is unusable.
         #[serde(default)]
-    agent_number: Option<AgentBadge>,
+        agent_number: Option<AgentBadge>,
         /// Agent kind (for example `HubRis` or `SkeMma`); written through to the client
         /// and used as the last-resort patch key.
         #[serde(default)]
-    agent_type: Option<Agent>,
+        agent_type: Option<plana_state_sync::Agent>,
         /// Sender-assigned revision for this agent, stored verbatim as
         /// `state.agents.<id>.version` - the only ordering signal a field-level
         /// patch carries (`upsert_patches_field_level_incremental`,
         /// `packages/sync/src/domains/agents.rs:232`).
-    version: u64,
+        version: u64,
         /// New value of the agent's LLM-working flag when it flipped. The `_changed`
         /// suffix means "new value, sent only on change", not a delta.
         #[serde(default)]
-    llm_working_changed: Option<bool>,
+        llm_working_changed: Option<bool>,
         /// Replacement `WorkStatus` - the tagged execution phase, such as `Thinking`
         /// or `Executing { skill_name }`.
         #[serde(default)]
-    work_status: Option<WorkStatus>,
+        work_status: Option<WorkStatus>,
         /// Id of the model the agent is running on right now.
         #[serde(default)]
-    current_model: Option<String>,
+        current_model: Option<String>,
         /// Tier of `current_model` (`Deep`, `Normal` or `Basic`).
         #[serde(default)]
-    model_tier: Option<plana_state_sync::types::ModelTier>,
+        model_tier: Option<plana_state_sync::types::ModelTier>,
         /// Opaque handle of the agent's in-flight LLM call, for correlating its logs.
         #[serde(default)]
-    llm_handle: Option<String>,
+        llm_handle: Option<String>,
         /// Token increment `(input, output)` to add to the client's running counters;
         /// the pair order matches `WorkspaceTokenUsage`
         /// (`message/types/mod.rs:350`).
         #[serde(default)]
-    token_usage_delta: Option<(u32, u32)>,
+        token_usage_delta: Option<(u32, u32)>,
         /// Full `(input, output)` token totals, in the same order - the
         /// non-incremental counterpart of `token_usage_delta`.
         #[serde(default)]
-    token_usage_absolute: Option<(u32, u32)>,
+        token_usage_absolute: Option<(u32, u32)>,
         /// Replacement `RequestState` of the agent's current turn (`Idle`, `Waiting`,
         /// `Streaming`, `Retrying` or `WaitingTool`).
         #[serde(default)]
-    request_state: Option<RequestState>,
+        request_state: Option<RequestState>,
         /// Increment to add to the agent's cumulative tool-call counter.
         #[serde(default)]
-    tool_calls_delta: Option<u32>,
+        tool_calls_delta: Option<u32>,
         /// Increment to add to the agent's cumulative skill-call counter.
         #[serde(default)]
-    skill_calls_delta: Option<u32>,
+        skill_calls_delta: Option<u32>,
         /// CPU load of the agent; the unit is not pinned by this crate (see
         /// `ContainerInfo.cpu_usage`, which carries the same measure).
         #[serde(default)]
-    cpu_usage: Option<f64>,
+        cpu_usage: Option<f64>,
         /// Resident memory of the agent in MiB - the unit is in the field name.
         #[serde(default)]
-    memory_mb: Option<u64>,
+        memory_mb: Option<u64>,
         /// Replacement `CompletionOutcome` (`None`, `Reported` or `Failed`): how the
         /// agent's turn ended.
         #[serde(default)]
-    completion_outcome: Option<CompletionOutcome>,
+        completion_outcome: Option<CompletionOutcome>,
         /// Retries already consumed on the current turn.
         #[serde(default)]
-    retry_count: Option<u32>,
+        retry_count: Option<u32>,
         /// Retry budget for the current turn, the ceiling `retry_count` is measured
         /// against.
         #[serde(default)]
-    max_retries: Option<u32>,
+        max_retries: Option<u32>,
         /// Name of the skill-chain stage the agent is executing now, matching the stage
         /// names `SkillStage` events carry.
         #[serde(default)]
-    current_stage: Option<String>,
+        current_stage: Option<String>,
         /// Name of the stage the chain is expected to run next.
         #[serde(default)]
-    next_stage: Option<String>,
+        next_stage: Option<String>,
         /// Tool the agent is executing, rendered next to the agent type while
         /// `work_status` is `CallingTool` (`WorkStatus::display_tag`, `agent.rs:309`).
         #[serde(default)]
-    current_tool_name: Option<String>,
+        current_tool_name: Option<String>,
         /// Id of the agent that spawned this one; `None` for a root agent.
         #[serde(default)]
-    parent_id: Option<String>,
+        parent_id: Option<String>,
     }
 );
 
@@ -147,12 +147,12 @@ yuuka::derive_struct!(
     pub AgentSnapshot {
         /// Revision of the sender's agent store this roster was cut from - the
         /// snapshot-level counterpart of `AgentPatch.version`.
-    version: u64,
+        version: u64,
         /// Wall-clock time the snapshot was produced, epoch-millis `i64` (the
         /// convention of `Sync.UserMessage.timestamp`, `message/types/mod.rs:28`).
-    timestamp: i64,
+        timestamp: i64,
         /// The roster itself, in the sender's enumeration order.
-    agents: Vec<TuiAgentInfo>,
+        agents: Vec<plana_state_sync::TuiAgentInfo>,
     }
 );
 
@@ -167,16 +167,16 @@ yuuka::derive_struct!(
     /// `Sync.RequestGlobalSnapshot` (`packages/plana/src/jsonrpc/pending.rs:120`).
     pub GlobalSnapshot {
         /// Revision of the sender's state store that all three lists were cut from.
-    version: u64,
+        version: u64,
         /// Wall-clock time the snapshot was produced, epoch-millis `i64`.
-    timestamp: i64,
+        timestamp: i64,
         /// Full agent roster, the same rows as `AgentSnapshot.agents`.
-    agents: Vec<TuiAgentInfo>,
+        agents: Vec<plana_state_sync::TuiAgentInfo>,
         /// Full container roster, the same rows as `ContainerSnapshot.containers`.
-    containers: Vec<ContainerInfo>,
+        containers: Vec<ContainerInfo>,
         /// Tasks the sender counts as live - a working set, not the full task history a
         /// sender may have stored.
-    active_tasks: Vec<TaskInfo>,
+        active_tasks: Vec<TaskInfo>,
     }
 );
 
@@ -189,19 +189,19 @@ yuuka::derive_struct!(
     pub ModelInfo {
         /// Identifier the rest of the protocol selects this model by, as carried by
         /// `AgentPatch.current_model`.
-    id: String,
+        id: String,
         /// Human-readable label for the model in the dashboard.
-    name: String,
+        name: String,
         /// Provider this model belongs to, matching `ProviderInfo.name`.
-    provider_name: String,
+        provider_name: String,
         /// Semantics TBC — see `Sync.ModelsSnapshot`, message/types/mod.rs:866.
-    model_type: String,
+        model_type: String,
         /// Context window of the model in tokens; `None` when the sender does not know
         /// it (the FS mirror calls the same value `context_window`, `config_fs.rs:114`).
-    context_length: Option<u32>,
+        context_length: Option<u32>,
         /// Whether the model is currently selectable; configured-but-disabled models
         /// report `false`.
-    is_active: bool,
+        is_active: bool,
     }
 );
 
@@ -215,19 +215,19 @@ yuuka::derive_struct!(
     pub ProviderInfo {
         /// Provider key used to match models and config entries; not necessarily
         /// human-readable.
-    name: String,
+        name: String,
         /// Label shown for the provider in the dashboard.
-    display_name: String,
+        display_name: String,
         /// Base URL of the provider API; no credential material is part of it.
-    api_endpoint: String,
+        api_endpoint: String,
         /// Whether the server holds a stored key for this provider - the key value
         /// itself never travels on this wire.
-    has_api_key: bool,
+        has_api_key: bool,
         /// Model id used when a request names none; `None` when the provider has no
         /// default configured.
-    default_model: Option<String>,
+        default_model: Option<String>,
         /// Whether the provider is currently enabled for model selection.
-    is_active: bool,
+        is_active: bool,
     }
 );
 
@@ -243,7 +243,7 @@ pub struct TaskInfo {
     /// Title set at creation, shown as the task's label.
     pub title: String,
     /// Lifecycle status; snake_case strings (`not_started`, `in_progress`, ...) plus
-    /// the externally tagged `{"waiting": {...}}` form (`crate::TaskStatus`, `types.rs:11`).
+    /// the externally tagged `{"waiting": {...}}` form (`TaskStatus`, `types.rs:11`).
     pub status: crate::TaskStatus,
     /// Coarse completion counter, the snapshot twin of `progress` on
     /// `Sync.TaskStatusUpdate` (`message/types/mod.rs:748`); the scale is not
@@ -263,33 +263,33 @@ yuuka::derive_struct!(
     pub ContainerPatch {
         /// Identity of the container this patch targets, as the runtime reports it (a
         /// string, not a UUID).
-    container_id: String,
+        container_id: String,
         /// Sender-assigned revision for this container, the ordering field mirroring
         /// `AgentPatch.version`.
-    version: u64,
+        version: u64,
         /// New `ContainerStatus` (`running`, `exited`, ...) when it changed.
         #[serde(default)]
-    status_changed: Option<ContainerStatus>,
+        status_changed: Option<ContainerStatus>,
         /// New CPU load value when it changed; same measure as
         /// `ContainerInfo.cpu_usage`.
         #[serde(default)]
-    cpu_usage_changed: Option<f64>,
+        cpu_usage_changed: Option<f64>,
         /// New memory usage in MiB when it changed; `ContainerInfo` names the same
         /// measure `memory_mb`.
         #[serde(default)]
-    memory_usage_changed: Option<u64>,
+        memory_usage_changed: Option<u64>,
         /// New branch of the container when it changed.
         #[serde(default)]
-    branch_changed: Option<String>,
+        branch_changed: Option<String>,
         /// New read-only flag when it flipped.
         #[serde(default)]
-    is_read_only_changed: Option<bool>,
+        is_read_only_changed: Option<bool>,
         /// New panel badge when it was assigned or renamed.
         #[serde(default)]
-    badge_changed: Option<AgentBadge>,
+        badge_changed: Option<AgentBadge>,
         /// New skill the container is executing when it changed.
         #[serde(default)]
-    current_skill_changed: Option<String>,
+        current_skill_changed: Option<String>,
     }
 );
 
@@ -301,16 +301,16 @@ yuuka::derive_struct!(
     /// is the only field a sender must provide.
     pub TaskPatch {
         /// Identity of the task this patch targets.
-    task_id: Uuid,
+        task_id: Uuid,
         /// Sender-assigned revision for this task, mirroring `AgentPatch.version`.
-    version: u64,
-        /// New `crate::TaskStatus` when the task moved.
+        version: u64,
+        /// New `TaskStatus` when the task moved.
         #[serde(default)]
-    status_changed: Option<plana_state_sync::TaskStatus>,
+        status_changed: Option<plana_state_sync::TaskStatus>,
         /// New progress value when it moved; same unpinned scale as
         /// `TaskInfo.progress`.
         #[serde(default)]
-    progress_changed: Option<u8>,
+        progress_changed: Option<u8>,
     }
 );
 
@@ -395,11 +395,11 @@ yuuka::derive_struct!(
     /// (`packages/plana/src/jsonrpc/pending.rs:122`).
     pub ContainerSnapshot {
         /// Revision of the sender's container store this roster was cut from.
-    version: u64,
+        version: u64,
         /// Wall-clock time the snapshot was produced, epoch-millis `i64`.
-    timestamp: i64,
+        timestamp: i64,
         /// The roster itself, in the sender's enumeration order.
-    containers: Vec<ContainerInfo>,
+        containers: Vec<ContainerInfo>,
     }
 );
 
@@ -413,11 +413,11 @@ yuuka::derive_struct!(
     /// (`packages/plana/src/jsonrpc/pending.rs:124`).
     pub TasksSnapshot {
         /// Revision of the sender's task store this roster was cut from.
-    version: u64,
+        version: u64,
         /// Wall-clock time the snapshot was produced, epoch-millis `i64`.
-    timestamp: i64,
+        timestamp: i64,
         /// The roster itself, in the sender's enumeration order.
-    tasks: Vec<TaskInfo>,
+        tasks: Vec<TaskInfo>,
     }
 );
 
@@ -506,22 +506,22 @@ yuuka::derive_struct!(
     pub LogEntryData {
         /// Label of the emitting service, fixed when the log layer was installed
         /// (`PgLogLayer::new(tx, source)`).
-    source: String,
+        source: String,
         /// Container instance the record came from; `None` for server-wide records -
         /// the layer itself always sets `None`.
-    instance_uuid: Option<String>,
+        instance_uuid: Option<String>,
         /// Lowercase level as produced by the layer: `error`, `warn`, `info`, `debug` or
         /// `trace` (`packages/infra_services/src/pg_log_layer.rs:60`).
-    level: String,
+        level: String,
         /// Tracing target of the record, i.e. the module path that emitted it.
-    target: Option<String>,
+        target: Option<String>,
         /// Rendered message text, taken from the event's `message` field.
-    message: String,
+        message: String,
         /// Remaining structured event fields as a JSON object of stringified values;
         /// an empty object when the event carried none.
-    fields: serde_json::Value,
+        fields: serde_json::Value,
         /// RFC 3339 UTC creation time with millisecond precision and a `Z` suffix
         /// (`packages/infra_services/src/pg_log_layer.rs:53`).
-    created_at: String,
+        created_at: String,
     }
 );

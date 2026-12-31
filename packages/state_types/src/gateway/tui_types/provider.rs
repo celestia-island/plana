@@ -81,21 +81,21 @@ yuuka::derive_struct!(
     /// `Sync.UsagePeriodResponse` and `Sync.UsagePeriodUpdate`.
     pub UsagePeriodData {
         /// User the counters belong to.
-    user_id: Uuid,
+        user_id: Uuid,
         /// Window these counters cover.
-    period_type: PeriodType,
+        period_type: plana_state_sync::PeriodType,
         /// Start of the current window, in UTC.
-    start_time: DateTime<Utc>,
+        start_time: DateTime<Utc>,
         /// Tokens consumed in the window so far.
-    used_tokens: u64,
+        used_tokens: u64,
         /// Spend accumulated in the window; the wire fixes no currency, so pair it
         /// with the provider's billing currency.
-    cost: f64,
+        cost: f64,
         /// Remaining token allowance for the window; `None` when the payload reports
         /// no token cap.
-    remaining_tokens: Option<u64>,
+        remaining_tokens: Option<u64>,
         /// Remaining spend allowance for the window; `None` when the payload reports
         /// no cost cap.
-    remaining_cost: Option<f64>,
+        remaining_cost: Option<f64>,
     }
 );
