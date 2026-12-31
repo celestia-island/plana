@@ -3860,7 +3860,7 @@ mod sync_method_table_tests {
         ),
         (
             "InjectSecret",
-            "Scepter's raw-method arm stores one conversation secret and answers with an untyped `{ok, conversation_id, name, replaced, scanned, strong}` `Value` (`scepter/src/tui_connection/handlers/session_secret_handlers.rs`), so no typed envelope variant exists.",
+            "Scepter's raw-method arm stores one conversation secret and answers with an untyped `{ok, conversation_id, name, replaced, scanned}` `Value` (`scepter/src/tui_connection/handlers/session_secret_handlers.rs`), so no typed envelope variant exists.",
         ),
     ];
 
@@ -4281,7 +4281,7 @@ mod sync_method_table_tests {
     ///     `RequestModelServerAction` — scepter's raw-method arms return a bare
     ///     `Value` in an id-bearing response.
     ///   - `InjectSecret` — scepter's raw-method arm answers the id with
-    ///     `{ok, conversation_id, name, replaced, scanned, strong}` as a bare `Value`.
+    ///     `{ok, conversation_id, name, replaced, scanned}` as a bare `Value`.
     ///   - `GetUserPreferences` / `SyncPreferences` — chest's proxy answers the
     ///     id with the preference object.
     ///   - `HumanReviewResponse` — scepter's raw fast-path resolves the review
@@ -4350,7 +4350,7 @@ mod sync_method_table_tests {
         ),
         (
             "InjectSecret",
-            "Table-only surface: scepter's raw-method arm (`scepter/src/tui_connection/handlers/session_secret_handlers.rs`) answers the id with `{ok, conversation_id, name, replaced, scanned, strong}` (or `{ok:false, error:{code,message}}`) as a bare `Value`; chest forwards to it from `chat.injectSecret` (`chest-app/src/proxy/handlers/chat_secret.rs`).",
+            "Table-only surface: scepter's raw-method arm (`scepter/src/tui_connection/handlers/session_secret_handlers.rs`) answers the id with `{ok, conversation_id, name, replaced, scanned}` (or `{ok:false, error:{code,message}}`) as a bare `Value`; chest forwards to it from `chat.injectSecret` (`shittim-chest/packages/chest-app/src/proxy/handlers/chat_secret.rs`).",
         ),
     ];
 
