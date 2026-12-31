@@ -15,11 +15,17 @@ Mechanical only: every line is either copied verbatim (doc comments, serde
 attributes, field types) or rewritten by one fixed rule:
 
   * the enum head becomes ``pub enum SyncMessage {`` inside ``yuuka::derive_enum!``;
-  * the doc block above the old ``#[derive]`` moves below it (yuuka drops type
-    attributes written before ``#[derive]``);
+  * the doc block above the old ``#[derive]`` moves below it (yuuka refuses to
+    compile attributes written before ``#[derive]``, so they cannot stay there);
   * ``Debug, Clone`` leave the derive list (yuuka always adds them itself);
   * ``super::super::`` paths in the body gain one level, because the generated
     type lives in ``types::__SyncMessage``;
+  * ``crate::`` field paths become ``plana_state_sync::`` — the enum's field types
+    are embedded in the exported ``auto!`` helper macro, where ``crate`` would
+    mean the calling crate;
+  * ``#[macro_export]`` is added after the derive line: yuuka then exports the
+    ``__auto_SyncMessage`` helper macro at the crate root for other crates (the
+    hand-written enum had no such macro; nothing on the wire changes);
   * no ``= Default`` tail: the hand-written enum had no ``Default``.
 
 Anything the grammar does not recognise aborts the run, so an unfamiliar shape
@@ -70,6 +76,9 @@ out.append("// is the source of truth.")
 out.append("yuuka::derive_enum!(")
 # yuuka always derives Debug + Clone itself; listing them again conflicts.
 out.append("    " + DERIVE.replace("Debug, Clone, ", ""))
+# `#[macro_export]` makes yuuka export the `__auto_SyncMessage` helper macro at
+# the crate root, so downstream crates can `auto!` the type (y2 / y3).
+out.append("    #[macro_export]")
 out.append("    " + TAG)
 # yuuka drops type attributes written before #[derive]; the doc block goes after it.
 out.extend("    " + line for line in enum_doc)
@@ -83,7 +92,11 @@ variants = 0
 # so every `super::` the hand-written body wrote to reach a sibling of `types`
 # needs exactly one more level. Paths inside the body only.
 def rebase(line: str) -> str:
-    return line.replace("super::super::", "super::super::super::")
+    line = line.replace("super::super::", "super::super::super::")
+    # `#[macro_export]` puts field types into an exported macro body, where `crate::`
+    # means the *calling* crate; the crate's own name is the only self-path that
+    # resolves at a consumer's site (clippy::crate_in_macro_def guards this).
+    return line.replace(": crate::", ": plana_state_sync::")
 
 while k < len(body):
     line = body[k]
