@@ -671,1721 +671,1726 @@ pub enum ToolStreamKind {
     Heartbeat,
 }
 
-/// Wire enum of the sync protocol, internally tagged by `action`.
-///
-/// Variants are grouped below by domain. Pairing and delivery kind are
-/// declared centrally in `plana::jsonrpc::pending`, and kind answers ONE
-/// question: does the server send a frame back on this frame's own id? Three
-/// shapes:
-///
-/// - `SyncReq` / `AsyncReq` with `=> X` — the server answers on this id with
-///   the typed reply variant `X`. `SyncReq` blocks on it; `AsyncReq` receives
-///   it later through the pending-request registry.
-/// - `SyncReq` without `=>` — the server answers this id with an untyped
-///   result (a bare `{ok:true}`, a `{devices: [...]}` roster, a file payload,
-///   a raw `Value`), so there is no typed variant to name. Every such row is
-///   listed in `SYNC_REQ_WITHOUT_TYPED_REPLY` with what comes back.
-/// - `OneWay` — nothing ever comes back on this id, so there is nothing to
-///   wait for: server -> client pushes, and the client -> server frames the
-///   receiver consumes without answering on that id
-///   (`CLIENT_TO_SERVER_WITHOUT_REPLY`, with the code that settles each one).
-#[derive(Debug, Clone, Serialize, Deserialize, strum::VariantNames)]
-#[serde(tag = "action")]
-pub enum SyncMessage {
-    // ═══ Protocol / Connection ═══
-    /// Liveness probe (`Sync.Ping`, `SyncReq`) answered by the payload-free
-    /// `Sync.Pong` method.
-    Ping {
-        timestamp: u64,
-    },
-    // ═══ Layer-2 / Custom Agents ═══
-    /// Async request for the Layer-2 agent roster; answered by
-    /// `Layer2AgentListResponse`.
-    Layer2AgentList,
-    /// Layer-2 roster reply carrying one `Layer2AgentInfo` per registered agent.
-    Layer2AgentListResponse {
-        agents: Vec<super::super::layer2::Layer2AgentInfo>,
-    },
-    /// Async request for the tools one Layer-2 agent exposes (`agent_name`).
-    Layer2AgentToolTools {
-        agent_name: String,
-    },
-    /// Reply with the requested agent's tools.
-    Layer2AgentToolResponse {
-        agent_name: String,
-        tools: Vec<super::super::layer2::Layer2ToolInfo>,
-    },
-    /// Async request for the skills one Layer-2 agent exposes (`agent_name`).
-    Layer2AgentSkills {
-        agent_name: String,
-    },
-    /// Reply with the requested agent's skills.
-    Layer2AgentSkillsResponse {
-        agent_name: String,
-        skills: Vec<super::super::layer2::Layer2SkillInfo>,
-    },
-    /// Async request for one tool's prompt template (`agent_name`, `tool`, optional `lang`).
-    Layer2AgentToolPrompt {
-        agent_name: String,
-        tool: String,
-        lang: Option<String>,
-    },
-    /// Rendered tool prompt plus its display `name` and the `lang` actually served.
-    Layer2AgentToolPromptResponse {
-        agent_name: String,
-        tool: String,
-        lang: String,
-        content: String,
-        name: String,
-    },
-    /// Async request for one skill's prompt template (`agent_name`, `skill`, optional `lang`).
-    Layer2AgentSkillPrompt {
-        agent_name: String,
-        skill: String,
-        lang: Option<String>,
-    },
-    /// Rendered skill prompt plus its display `name` and the `lang` actually served.
-    Layer2AgentSkillPromptResponse {
-        agent_name: String,
-        skill: String,
-        lang: String,
-        content: String,
-        name: String,
-    },
-    /// P5 prompt registry: list every addressable prompt (builtin souls,
-    /// system fragments, and every registered plugin agent's
-    /// tools/skills) with cache-oriented metadata only.
-    PromptRegistryList,
-    /// Reply to `PromptRegistryList`.
-    PromptRegistryListResponse {
-        items: Vec<super::super::prompt_registry::PromptRegistryItem>,
-    },
-    /// Fetch one document by `(level, agent_key, name)`; `lang` is
-    /// REQUIRED — a locale outside the item's `langs` is a named
-    /// refusal, never a silent fallback.
-    PromptRegistryGet {
-        level: super::super::prompt_registry::PromptLevel,
-        agent_key: String,
-        name: String,
-        lang: String,
-    },
-    /// The served document with its metadata.
-    PromptRegistryGetResponse {
-        doc: super::super::prompt_registry::PromptRegistryDoc,
-    },
-    /// Request for the subscribed custom-agent roster; answered by `CustomAgentListResponse`.
-    CustomAgentList,
-    /// Roster reply carrying one `CustomAgentInfo` per subscribed agent.
-    CustomAgentListResponse {
-        agents: Vec<super::super::layer2::CustomAgentInfo>,
-    },
-    /// Install a custom agent from a marketplace source, repository or URL.
-    SubscribeCustomAgent {
-        source: String,
-        repository: Option<String>,
-        url: Option<String>,
-    },
-    /// Outcome of `SubscribeCustomAgent`: the installed agent plus its skills and permissions.
-    SubscribeCustomAgentResponse {
-        success: bool,
-        error: Option<String>,
-        agent: Option<super::super::layer2::CustomAgentInfo>,
-        skills: Vec<String>,
-        permissions: Vec<String>,
-    },
-    /// Remove a subscribed custom agent by `name`.
-    UnsubscribeCustomAgent {
-        name: String,
-    },
-    /// Outcome of `UnsubscribeCustomAgent`; `error` is set when the name was unknown.
-    UnsubscribeCustomAgentResponse {
-        success: bool,
-        error: Option<String>,
-    },
-    // ═══ Protocol / Connection (continued) ═══
-    /// One-way announcement of the server build: `version` plus free-form `build_info`.
-    ServerVersion {
-        version: String,
-        build_info: String,
-    },
-    /// Blocking handshake (`SyncReq`): the client presents its token, claimed
-    /// capabilities and node description; the server answers `HandshakeAck`.
-    ConnectHandshake {
-        /// Service credential the session is authenticated with.
-        token: String,
-        /// Session to resume; absent = the server mints a new one.
-        #[serde(default)]
-        session_id: Option<String>,
-        /// Capabilities the client claims, so the server routes only matching work to it.
-        #[serde(default)]
-        capabilities: Vec<ClientCapability>,
-        /// Self-description registered for this client node; absent = not reported.
-        #[serde(default)]
-        node_info: Option<ClientNodeInfo>,
-        /// Workspace the client wants the session scoped to; absent = left unscoped.
-        #[serde(default)]
-        workspace_id: Option<Uuid>,
-        /// Identifies the client type: "cli" for request/response CLI,
-        /// "tui" for the full-featured TUI. When "cli", the server
-        /// skips PubSub bridge and filters background-agent broadcasts.
-        #[serde(default)]
-        client_type: Option<String>,
-    },
-    /// Handshake result: `ok` plus the session the client is bound to.
-    HandshakeAck {
-        ok: bool,
-        /// Failure reason when `ok` is false; absent on success.
-        #[serde(default)]
-        error: Option<String>,
-        /// Session id assigned (or resumed) for this connection.
-        #[serde(default)]
-        session_id: Option<String>,
-        /// Set by the server when this ack answers a re-connect rather than a fresh session.
-        #[serde(default)]
-        reconnect: bool,
-    },
-    /// One-way notice that the two sides disagree on the build, carrying both
-    /// version strings so the client can decide whether to continue.
-    VersionMismatch {
-        server_version: String,
-        client_version: String,
-    },
-    // ═══ Agent Lifecycle ═══
-    /// Client → server user turn (one-way): prompt text, optional images and
-    /// topic correlation. The server routes it into the agent chain and answers
-    /// with `AgentStreamingChunk` / `AgentReport` for the same conversation.
-    UserMessage {
-        sender_id: String,
-        content: String,
-        #[serde(deserialize_with = "deserialize_string_or_number")]
-        timestamp: String,
-        /// Language tag of the prompt (e.g. "en"); absent = unspecified.
-        #[serde(default)]
-        language: Option<String>,
-        /// Images attached to the turn; absent = text-only turn.
-        #[serde(default)]
-        images: Option<Vec<plana_core::LlmImageContent>>,
-        /// Workspace the turn is scoped to, when the sender targets one.
-        #[serde(default)]
-        workspace_id: Option<Uuid>,
-        /// Client-supplied topic correlation id (e.g. the shittim-chest
-        /// conversation id). When present the server reuses that
-        /// conversation instead of minting a fresh one, so follow-up
-        /// replies chain into the same topic thread.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        conversation_id: Option<Uuid>,
-        /// Acting end-user assertion (tool-execution permission
-        /// dimension). The panel gateway stamps it on
-        /// service-authenticated forwards so the execution plane can
-        /// gate tool runs on the originating user's standing.
-        /// Absent on legacy/local senders — no gate applies.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        actor: Option<ActorClaims>,
-        /// The conversation's user-configured system prompt (persona),
-        /// forwarded by the panel gateway on agent-mode turns (chest
-        /// #1425). The runtime side injects it into the chain's LLM
-        /// calls so the user's preset prompts survive the hop; absent on
-        /// simple-mode turns and legacy senders — no persona applies.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        system_prompt: Option<String>,
-        /// The turn's workspace primary languages, ordered by priority
-        /// (e.g. ["zh-Hans", "en"]), forwarded by the panel gateway from
-        /// the workspace's configuration (falling back to the sender's
-        /// UI locale). The runtime side uses the ordered list to
-        /// localize prompt assembly (comment-language rule, preferred-
-        /// language line); absent on legacy senders — the runtime falls
-        /// back to `language`, then server-side config.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        languages: Option<Vec<String>>,
-    },
-    /// Server → client final answer for one turn; follows the streaming chunks
-    /// emitted for the same `agent_id`.
-    AgentResponse {
-        agent_type: Agent,
-        agent_id: String,
-        #[serde(default)]
-        agent_number: Option<AgentBadge>,
-        content: String,
-        timestamp: String,
-        parent_id: Option<String>,
-        #[serde(default)]
-        workspace_id: Option<Uuid>,
-    },
-    /// Server → client incremental model output (push topic `agent_streaming`);
-    /// `is_done` marks the final chunk of the turn.
-    AgentStreamingChunk {
-        agent_type: Agent,
-        agent_id: String,
-        #[serde(default)]
-        agent_number: Option<AgentBadge>,
-        chunk: String,
-        is_done: bool,
-        timestamp: String,
-        #[serde(default)]
-        chunk_kind: Option<StreamChunkKind>,
-        #[serde(default)]
-        workspace_id: Option<Uuid>,
-        /// Topic correlation: the conversation this chunk belongs to (one
-        /// conversation per user turn), the same id `AgentReport` carries.
-        /// Absent on emitters that do not stamp a conversation; a consumer
-        /// filtering streams by conversation treats an absent id as unclassified.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        conversation_id: Option<Uuid>,
-    },
-    /// Server → client reasoning step for the agent thinking timeline
-    /// (push topic `agent_thinking`).
-    AgentThinkingStep {
-        agent_type: Agent,
-        agent_id: String,
-        step: ThinkingStepEntry,
-    },
-    /// Server → client report card for one turn (push topic `reports`): body,
-    /// preset options, usage, routing and the chain correlation ids.
-    AgentReport {
-        report_type: ReportType,
-        agent_type: Agent,
-        agent_id: String,
-        #[serde(default)]
-        agent_number: Option<AgentBadge>,
-        title: String,
-        content: String,
-        summary: Option<String>,
-        timestamp: String,
-        preset_options: Vec<String>,
-        /// For `report_type: "query"`: whether `preset_options` are mutually
-        /// exclusive (single) or pick-any (multiple). Omit ⇒ single.
-        #[serde(default)]
-        selection_mode: Option<ReportSelection>,
-        /// For `report_type: "query"`: whether the recipient may type a
-        /// free-form answer in addition to (or instead of) picking presets.
-        /// Omit ⇒ treated as `true` when `report_type == Query`.
-        #[serde(default)]
-        allow_custom_reply: Option<bool>,
-        /// Subset of `preset_options` the agent suggests.
-        #[serde(default)]
-        recommended_options: Vec<String>,
-        model_name: Option<String>,
-        token_usage: Option<(u32, u32)>,
-        #[serde(default)]
-        skill_count: Option<u32>,
-        #[serde(default)]
-        tool_count: Option<u32>,
-        #[serde(default)]
-        next_route: Option<RouteInfo>,
-        #[serde(default)]
-        stream: Option<LlmStream>,
-        /// Boxed: this variant is the enum's largest and the error payload
-        /// carries an inline `HashMap`; boxing keeps the variant under the
-        /// `clippy::large_enum_variant` spread now that `provenance` rides
-        /// along (the envelope already transports the whole enum behind
-        /// `Box<SyncMessage>`). Serde- and TS-transparent.
-        #[serde(default)]
-        error: Option<Box<StructuredAgentError>>,
-        /// Topic correlation: the conversation this report belongs to
-        /// (one conversation per user turn). Client-supplied via
-        /// `UserMessage.conversation_id` when present, else minted by
-        /// the server at skill-chain pre-init.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        conversation_id: Option<Uuid>,
-        /// The task (skill-chain run) that produced this report.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        task_id: Option<Uuid>,
-        /// Workspace scope of the originating chain, when known.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        workspace_id: Option<Uuid>,
-        /// Provenance of the chain that emitted this report. `None` is the
-        /// historical user/machine-turn shape (byte-identical wire for every
-        /// pre-existing emitter). The YOLO cruise daemon's autonomous ticks
-        /// stamp [`REPORT_ORIGIN_YOLO_TICK`] so panels can present the report
-        /// as scheduled-task output (registration-carried localized title,
-        /// clock icon) instead of user chat. Boxed: the enum already carries
-        /// large inline payloads and this field is absent on the vast
-        /// majority of frames.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        provenance: Option<Box<ReportProvenance>>,
-    },
-    /// Server-bound reply to an inquiry (`AgentReport { report_type: Query }`)
-    /// sent earlier. `report_id` mirrors the original `agent_id`.
-    AgentReportReply {
-        report_id: String,
-        #[serde(default)]
-        selected_options: Vec<String>,
-        #[serde(default)]
-        custom_answer: Option<String>,
-        timestamp: String,
-    },
-    /// Server → client notice that the agent handed the turn from `from_skill`
-    /// to `to_skill`.
-    AgentTransfer {
-        agent_type: Agent,
-        agent_id: String,
-        #[serde(default)]
-        agent_number: Option<AgentBadge>,
-        from_skill: String,
-        to_skill: String,
-        #[serde(default)]
-        stream: Option<LlmStream>,
-        #[serde(default)]
-        summary: Option<String>,
-        #[serde(default)]
-        model_name: Option<String>,
-        #[serde(default)]
-        token_usage: Option<(u32, u32)>,
-    },
-    /// Server → client orchestration progress: the `SkillStage` the chain reached
-    /// and what it is running.
-    OrchestrationStatus {
-        /// Stage of the skill chain this frame reports.
-        stage: SkillStage,
-        agent: String,
-        #[serde(default)]
-        agent_type: Option<Agent>,
-        #[serde(default)]
-        tool_name: Option<String>,
-        /// Id of the tool invocation being reported; absent outside tool stages.
-        #[serde(default)]
-        call_id: Option<Uuid>,
-        /// Id of the spawning agent; absent for root chains.
-        #[serde(default)]
-        parent_agent: Option<Uuid>,
-        /// Human-readable summary of the tool arguments; absent when not reported.
-        #[serde(default)]
-        parameters_summary: Option<String>,
-    },
-    /// Server → client result of one tool run (push topic `tool_result`);
-    /// `call_id` matches the tool call reported through `OrchestrationStatus`.
-    ToolResult {
-        tool_name: String,
-        call_id: Uuid,
-        #[serde(default)]
-        parameters_summary: Option<String>,
-        result: String,
-        agent_type: Agent,
-        agent_id: String,
-        #[serde(default)]
-        agent_number: Option<AgentBadge>,
-        success: bool,
-        #[serde(default)]
-        duration_ms: Option<u64>,
-    },
-    /// Server → client PTC tool stream (push topic `tool_stream`): stdout
-    /// deltas plus keepalive for ONE tool run, `call_id` matching the tool
-    /// call reported through `OrchestrationStatus`. Stdout deltas are
-    /// line-granular where the producer can manage it; a `Heartbeat` carries
-    /// an empty `delta` and just marks the run alive. `truncated` says the
-    /// server stopped sending deltas for this call after capping the stream.
-    ToolStream {
-        /// Id of the tool invocation this stream belongs to; matches
-        /// `OrchestrationStatus.call_id`.
-        call_id: Uuid,
-        /// Monotonic per-call frame number, 0-based; a gap means a dropped
-        /// frame, and consumers keep going with what they already have.
-        seq: u64,
-        /// What this frame carries: process output or a keepalive.
-        kind: ToolStreamKind,
-        /// Stdout delta (line-granular preferred); empty on `Heartbeat`.
-        delta: String,
-        /// Last frame of this call's stream; a `ToolResult` follows it.
-        #[serde(default)]
-        is_final: bool,
-        /// The server capped this call's stream and stopped sending deltas.
-        #[serde(default)]
-        truncated: bool,
-        /// Emitting agent, same vocabulary as `ToolResult.agent_type`.
-        agent_type: Agent,
-        /// Id of the emitting agent, same vocabulary as `ToolResult.agent_id`.
-        agent_id: String,
-    },
-    /// Server → client tool invocation for the timeline (push topic
-    /// `agent_tool_call`), with arguments and the current status.
-    AgentToolCall {
-        agent_type: Agent,
-        agent_id: String,
-        tool: String,
-        #[serde(default)]
-        params: Option<serde_json::Value>,
-        #[serde(default)]
-        result: Option<String>,
-        status: String,
-    },
-    /// Server → client swarm-cursor demo projection (push topic
-    /// `swarm_cursor`): one staged visual plan for the demo overlay.
-    /// Carries the visual frames plus the audience binding — the server
-    /// routes it to the originating browser session, and the client
-    /// drops any event whose audience does not match (fail-closed).
-    /// Visual-only by contract: no page data, no real input actions.
-    SwarmCursorProjection {
-        /// Unique animation id (uuidv7); clients dedup on it.
-        animation_id: String,
-        /// Monotonic per-session sequence for ordering/dedup.
-        seq: u64,
-        /// Stage name (e.g. `panel-overview`, `chat-evidence`).
-        stage: String,
-        /// Action frames for this stage (the demo projection DSL).
-        frames: Vec<serde_json::Value>,
-        /// Cursor count (1..=12).
-        cursors: u8,
-        /// Speed multiplier (0.25..=3).
-        speed: f64,
-        /// Palette id (aurora | ember | mono | high-contrast).
-        palette: String,
-        /// Reduced-motion policy (auto | on | off).
-        reduce_motion: String,
-        /// Mode (replay | live).
-        mode: String,
-        /// Container anchor the projection is clipped to (empty = active panel).
-        #[serde(default)]
-        container: Option<String>,
-        /// Planned total duration in ms.
-        planned_ms: u64,
-        /// Audience binding: the projection is only valid for this session.
-        audience_conversation_id: String,
-        /// Audience binding: originating user id.
-        audience_user_id: String,
-        /// TTL in ms (= planned_ms + 30s live wait margin); stale plans are dropped.
-        ttl_ms: u64,
-    },
-    /// Server -> client one-way carry of the trailing `tail` text for
-    /// `agent_id`, distinct from the incremental `AgentStreamingChunk` deltas.
-    StreamingTail {
-        agent_id: String,
-        tail: String,
-    },
-    /// Server → client human-in-the-loop review request (push topic
-    /// `human_review`): the item to review plus the `review_id` to answer
-    /// with. The human answers with a separate `HumanReviewResponse` frame,
-    /// and scepter replies to THAT frame with a bare `{ok}` — this frame gets
-    /// no reply of its own.
-    HumanReviewRequest {
-        review_id: String,
-        agent_type: Agent,
-        agent_id: String,
-        title: String,
-        content: String,
-        timestamp: String,
-    },
-    /// Client → server answer to a `HumanReviewRequest`, matched by `review_id`.
-    HumanReviewResponse {
-        review_id: String,
-        choice: String,
-        comment: String,
-    },
-    /// Server → client consultation question, with preset options and the one the
-    /// agent recommends.
-    AskHumanRequest {
-        consultation_id: String,
-        agent_type: Agent,
-        agent_id: String,
-        #[serde(default)]
-        agent_number: Option<AgentBadge>,
-        question: String,
-        question_localized: String,
-        context: Option<String>,
-        options: Vec<String>,
-        recommended: Option<String>,
-        timestamp: String,
-    },
-    /// Client → server answer to an `AskHumanRequest`; the async reply is
-    /// `AskHumanReplyResponse`.
-    AskHumanReply {
-        consultation_id: String,
-        selected_options: Vec<String>,
-        custom_answer: Option<String>,
-        answered_by: AskAnswerSource,
-        timestamp: String,
-    },
-    /// Server -> client push of the auto-mode state (`enabled`, optional
-    /// `timeout_secs`) — the same payload as
-    /// `SystemNotification::AutoModeChanged`.
-    AutoModeUpdate {
-        enabled: bool,
-        timeout_secs: Option<u64>,
-    },
-    /// One-way identity announcement: a scepter-side connection declares the
-    /// device it serves so the gateway can bind the session to that device.
-    ScepterIdentity {
-        device_id: Uuid,
-    },
-    /// Blocking request for the agent roster; answered by `AgentListResponse`.
-    /// Clients on the state-tree protocol declare the `state.agents` viewport
-    /// instead of polling this method.
-    ListAgents,
-    /// Agent roster reply; the client store upserts each entry under
-    /// `state.agents.<agent_id>`.
-    AgentListResponse {
-        agents: Vec<super::super::agent::TuiAgentInfo>,
-    },
-    /// One-way update of a single roster entry; the client store re-upserts it
-    /// under `state.agents.<agent_id>`.
-    AgentUpdate {
-        agent: super::super::agent::TuiAgentInfo,
-    },
-    // ═══ Task Management ═══
-    /// One-way notice that a task/issue pair was created (push topic `task`).
-    TaskCreated {
-        task_id: Uuid,
-        issue_id: Uuid,
-        title: String,
-        #[serde(default)]
-        description: Option<String>,
-        assigned_agent: Option<Agent>,
-        #[serde(default)]
-        parent_task_id: Option<Uuid>,
-        #[serde(default)]
-        badge: Option<AgentBadge>,
-        /// Topic correlation: the conversation this task was spawned
-        /// for, when the spawning chain knows one.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        conversation_id: Option<Uuid>,
-        /// Task Decompose estimate for this task, in degrees, when the
-        /// spawning chain produced one (chest reserves against it).
-        /// Absent on senders that do not estimate: old payloads and old
-        /// receivers stay wire-compatible in both directions.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        estimated_degrees: Option<i64>,
-    },
-    /// One-way task progress update (push topic `task`): `status` plus `progress`
-    /// in percent. Senders with fresh task metadata attach it here so live
-    /// consumers do not have to wait for the next tree snapshot. Every
-    /// metadata field is optional: old senders omit them, and a status
-    /// transition without fresh accounting or window readings must leave the
-    /// consumer's last known usage/model/occupancy untouched.
-    TaskStatusUpdate {
-        task_id: Uuid,
-        status: crate::TaskStatus,
-        progress: u8,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        token_usage: Option<(u32, u32)>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        model_name: Option<String>,
-        /// Widest single provider prompt for the task's current generation,
-        /// in input tokens. `Some` = a fresh occupancy reading;
-        /// `None`/absent = a status-only update, so consumers keep the
-        /// reading they already show. Optional like `token_usage`: old
-        /// senders omit the key.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        window_occupancy_tokens: Option<u32>,
-        /// Context window of the task's model, in tokens, matching
-        /// `ModelEntry.context_window`. `None`/absent = the window size is
-        /// unknown to the sender; consumers keep their catalog fallback.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        window_tokens: Option<u64>,
-    },
-    /// A task's estimate was updated after creation (S2c: the skill chain
-    /// refines its estimate). Wire consumers use this to adjust reserves;
-    /// consumers reading the value must use `!= null` — `Some(0)` is a
-    /// legitimate zero-cost estimate, not "no estimate".
-    TaskEstimateUpdated {
-        task_id: Uuid,
-        #[serde(default)]
-        estimated_degrees: Option<i64>,
-    },
-    // ═══ LLM Provider Configuration ═══
-    /// Register a new LLM provider (name, credential, endpoint, default model);
-    /// answered by `LlmProviderConfigured`.
-    ConfigureLlmProvider {
-        provider_name: String,
-        api_key: String,
-        api_endpoint: Option<String>,
-        default_model: String,
-        provider_type: String,
-    },
-    /// Outcome of `ConfigureLlmProvider`.
-    LlmProviderConfigured {
-        provider_name: String,
-        success: bool,
-        error: Option<String>,
-    },
-    /// Change a provider's display name; answered by `ProviderRenamed`.
-    RenameProvider {
-        provider_name: String,
-        new_display_name: String,
-    },
-    /// Outcome of `RenameProvider`.
-    ProviderRenamed {
-        provider_name: String,
-        new_display_name: String,
-        success: bool,
-        error: Option<String>,
-    },
-    /// Patch a provider's credential and/or endpoint; absent members stay
-    /// unchanged. Answered by `ProviderEdited`.
-    EditProvider {
-        provider_name: String,
-        api_key: Option<String>,
-        api_endpoint: Option<String>,
-    },
-    /// Outcome of `EditProvider`.
-    ProviderEdited {
-        provider_name: String,
-        success: bool,
-        error: Option<String>,
-    },
-    /// Remove a provider configuration by name; answered by `ProviderDeleted`.
-    DeleteProvider {
-        provider_name: String,
-    },
-    /// Outcome of `DeleteProvider`.
-    ProviderDeleted {
-        provider_name: String,
-        success: bool,
-        error: Option<String>,
-    },
-    /// Request the configured-provider catalogue; answered by
-    /// `ConfiguredProvidersList`.
-    ListConfiguredProviders,
-    /// The configured-provider catalogue.
-    ConfiguredProvidersList {
-        providers: Vec<super::super::provider::ConfiguredProvider>,
-    },
-    /// Update one model's provider configuration (endpoint, context window,
-    /// pricing, quotas, modality flags); absent members stay unchanged. Answered
-    /// by `ModelProviderConfigUpdated`.
-    UpdateModelProviderConfig {
-        provider_name: String,
-        display_name: Option<String>,
-        endpoint_url: Option<String>,
-        model_id: Option<String>,
-        context_window: Option<u64>,
-        compression_threshold: Option<u64>,
-        usage_type: Option<String>,
-        price_input: Option<f64>,
-        price_cache_input: Option<f64>,
-        price_output: Option<f64>,
-        period_reset_hours: Option<u64>,
-        period_data_limit: Option<u64>,
-        period_request_limit: Option<u64>,
-        supports_image: Option<bool>,
-        supports_audio: Option<bool>,
-        supports_video: Option<bool>,
-        can_reason: Option<bool>,
-    },
-    /// Outcome of `UpdateModelProviderConfig`.
-    ModelProviderConfigUpdated {
-        provider_name: String,
-        success: bool,
-        error: Option<String>,
-    },
-    /// Probe an endpoint/credential pair with the given wire `protocol`; answered
-    /// by `EndpointValidated`.
-    ValidateEndpoint {
-        provider_name: String,
-        api_endpoint: String,
-        api_key: Option<String>,
-        protocol: GenProtocol,
-    },
-    /// Result of `ValidateEndpoint`: reachability plus measured latency or the
-    /// probe error.
-    EndpointValidated {
-        provider_name: String,
-        is_reachable: bool,
-        latency_ms: Option<u64>,
-        error: Option<String>,
-    },
-    /// Query usage-period accounting for one user (`user_id` absent = all users);
-    /// answered by `UsagePeriodResponse`.
-    UsagePeriodQuery {
-        user_id: Option<String>,
-        period_types: Vec<super::super::provider::PeriodType>,
-    },
-    /// Usage-period rows answering `UsagePeriodQuery`.
-    UsagePeriodResponse {
-        data: Vec<super::super::provider::UsagePeriodData>,
-    },
-    /// One-way push of refreshed usage-period rows, so clients need not poll.
-    UsagePeriodUpdate {
-        data: Vec<super::super::provider::UsagePeriodData>,
-    },
-    // ═══ State Sync / Snapshots ═══
-    /// Blocking request for a full state snapshot; answered by the `FullSnapshot`
-    /// method, which has no variant in this enum.
-    RequestFullSnapshot,
-    /// One-way field-level agent increment from entelecheia: each patch carries
-    /// `agent_id` plus only the changed fields, and the client store replaces
-    /// them one by one under `state.agents.<agent_id>`.
-    AgentPatch {
-        patches: Vec<super::super::snapshot::AgentPatch>,
-    },
-    /// One-way full agent snapshot, applied as the authoritative agent state for
-    /// its scope.
-    AgentSnapshot {
-        snapshot: super::super::snapshot::AgentSnapshot,
-    },
-    /// Blocking request for the global snapshot; answered by `GlobalSnapshot`.
-    RequestGlobalSnapshot,
-    /// One-way global snapshot (versioned agents, containers and active tasks).
-    GlobalSnapshot {
-        snapshot: super::super::snapshot::GlobalSnapshot,
-    },
-    /// One-way snapshot of the model catalogue the client renders.
-    ModelsSnapshot {
-        models: Vec<super::super::snapshot::ModelInfo>,
-    },
-    /// One-way snapshot of the provider entries the client renders.
-    ProvidersSnapshot {
-        providers: Vec<super::super::snapshot::ProviderInfo>,
-    },
-    /// One-way container increments applied by the client container store.
-    ContainerPatch {
-        patches: Vec<super::super::snapshot::ContainerPatch>,
-    },
-    /// Blocking request for the container snapshot; answered by `ContainerSnapshot`.
-    RequestContainerSnapshot,
-    /// One-way versioned container snapshot.
-    ContainerSnapshot {
-        snapshot: super::super::snapshot::ContainerSnapshot,
-    },
-    /// One-way task increments applied by the client task store.
-    TaskPatch {
-        patches: Vec<super::super::snapshot::TaskPatch>,
-    },
-    /// Blocking request for the task snapshot; answered by `TasksSnapshot`.
-    RequestTasksSnapshot,
-    /// One-way versioned task snapshot.
-    TasksSnapshot {
-        snapshot: super::super::snapshot::TasksSnapshot,
-    },
-    /// Blocking request for one agent VM's introspection snapshot; answered by
-    /// `VmSnapshot`.
-    RequestVmSnapshot {
-        agent_type: Agent,
-        agent_id: String,
-    },
-    /// One-way VM snapshot of one agent: interpreter globals, container info, the
-    /// available tools and the operation log.
-    VmSnapshot {
-        agent_id: String,
-        globals: serde_json::Value,
-        container_info: Option<CosmosContainerInfo>,
-        tool_list: Vec<String>,
-        op_log: Vec<CosmosOperationLogEntry>,
-    },
-    // ═══ Agent Lifecycle (continued) ═══
-    /// Client -> server request asking `agent_id` to run again, carrying the
-    /// `attempt` counter the server uses to bound retries.
-    RetryAgentRequest {
-        agent_id: String,
-        attempt: u32,
-    },
-    /// Client -> server, payload-free: asks the server to undo the last agent
-    /// turn of the session.
-    UndoRequest,
-    // ═══ Config Filesystem ═══
-    /// Blocking request for the provider configuration read from disk; answered by
-    /// `ProvidersFromFsResponse`.
-    GetProvidersFromFs,
-    /// Provider files discovered in the on-disk config store.
-    ProvidersFromFsResponse {
-        providers: Vec<super::super::config_fs::ProviderFsInfo>,
-    },
-    /// Blocking request for the model configuration read from disk; answered by
-    /// `ModelsFromFsResponse`.
-    GetModelsFromFs,
-    /// Model files discovered in the on-disk config store.
-    ModelsFromFsResponse {
-        models: Vec<super::super::config_fs::ModelFsInfo>,
-    },
-    /// Ask the server to re-read one provider's configuration from disk
-    /// (`provider_id`) without editing it.
-    ReloadProviderConfig {
-        provider_id: String,
-    },
-    /// Ask the server to re-read one model's configuration from disk
-    /// (`provider_id` + `model_id`).
-    ReloadModelConfig {
-        provider_id: String,
-        model_id: String,
-    },
-    /// Blocking request for the on-disk user configuration; answered by
-    /// `UserConfigResponse`.
-    GetUserConfig,
-    /// The user configuration as read from disk.
-    UserConfigResponse {
-        config: super::super::config_fs::UserInfo,
-    },
-    /// Write the supplied user configuration back to disk; `config` replaces the
-    /// stored value.
-    UpdateUserConfig {
-        config: super::super::config_fs::UserInfo,
-    },
-    /// Ask the server to re-read the user configuration from disk.
-    ReloadUserConfig,
-    /// Ask the server to re-read every agent configuration from disk.
-    ReloadAllAgentConfigs,
-    /// Ask the server to re-read one agent's configuration (`agent_name`).
-    ReloadAgentConfig {
-        agent_name: String,
-    },
-    /// Request the stored API-key registry; answered by `KeysListResponse`.
-    ListKeys,
-    /// The stored API-key entries.
-    KeysListResponse {
-        keys: Vec<super::super::config_fs::KeyInfo>,
-    },
-    /// Store or replace one provider's credential, with optional metadata.
-    SaveApiKey {
-        provider: String,
-        api_key: String,
-        metadata: Option<super::super::config_fs::KeyMetadata>,
-    },
-    /// Delete one provider's stored credential.
-    DeleteApiKey {
-        provider: String,
-    },
-    /// Request the metadata of one provider's stored credential; answered by
-    /// `ApiKeyInfoResponse`.
-    GetApiKeyInfo {
-        provider: String,
-    },
-    /// Metadata of the requested stored credential.
-    ApiKeyInfoResponse {
-        info: super::super::config_fs::KeyInfo,
-    },
-    // ═══ Semantic Search ═══
-    /// Semantic-search query: free text, a source filter and a score floor;
-    /// answered by `SearchResponse`.
-    SearchRequest {
-        query: String,
-        #[serde(default = "default_search_limit")]
-        limit: u64,
-        /// Optional source filter (e.g. "report", "knowledge").
-        source: Option<String>,
-        #[serde(default)]
-        min_score: f64,
-    },
-    /// Semantic-search hits for the preceding `SearchRequest`.
-    SearchResponse {
-        response: super::super::search::SearchResponse,
-    },
-    // ═══ Long-term Memory ═══
-    /// Store a node into the long-term memory service (Philia).
-    MemoryStoreRequest {
-        text: String,
-        node_type: String,
-        #[serde(default)]
-        source_episode_id: Option<String>,
-        #[serde(default)]
-        related_node_ids: Option<Vec<String>>,
-        #[serde(default)]
-        properties: Option<std::collections::HashMap<String, String>>,
-        /// The ownership scope of the stored memory (see
-        /// `plana_celestia_types::tools::philia::MemoryStoreParams::scope`).
-        #[serde(default)]
-        scope: Option<String>,
-    },
-    /// Id assigned to the stored memory node.
-    MemoryStoreResponse {
-        node_id: String,
-    },
-    /// Semantic long-term memory query.
-    MemoryQueryRequest {
-        query: String,
-        #[serde(default = "default_search_limit")]
-        limit: u64,
-        #[serde(default)]
-        graph_depth: Option<u64>,
-        #[serde(default)]
-        node_type_filter: Option<String>,
-        #[serde(default)]
-        subgraph: Option<bool>,
-        /// Read-side scope restriction (see
-        /// `plana_celestia_types::tools::philia::MemoryQueryParams::scopes`).
-        #[serde(default)]
-        scopes: Option<Vec<String>>,
-    },
-    /// Memory query result set plus the total hit count.
-    MemoryQueryResponse {
-        query: String,
-        total: usize,
-        results: Vec<plana_celestia_types::tools::philia::MemoryQueryItem>,
-    },
-    /// Delete a stored memory node by id.
-    MemoryDeleteRequest {
-        node_id: String,
-    },
-    /// Whether the node existed and was removed.
-    MemoryDeleteResponse {
-        deleted: bool,
-    },
-    // ═══ Conversation History (lazy-loaded reports) ═══
-    /// Emitted once when the server creates a conversation for the active task,
-    /// so the client can later request paginated message history.
-    ConversationStarted {
-        conversation_id: Uuid,
-    },
-    /// Paginated request for the newest messages of one conversation; answered by
-    /// `MessagesResponse`.
-    RequestRecentMessages {
-        conversation_id: Uuid,
-        /// The workspace the caller is bound to — the per-workspace scope
-        /// key for the GLOBAL branch (nil conversation). Absent on older
-        /// callers (serde default), which keeps the scepter-wide tail.
-        #[serde(default)]
-        workspace_id: Option<Uuid>,
-        #[serde(default = "default_history_limit")]
-        limit: u64,
-    },
-    /// Paginated request for messages older than the `before_created_at` cursor;
-    /// answered by `MessagesResponse`.
-    RequestOlderMessages {
-        conversation_id: Uuid,
-        /// ISO-8601 cursor: load messages created strictly before this time.
-        before_created_at: String,
-        #[serde(default = "default_history_limit")]
-        limit: u64,
-    },
-    /// One page of conversation history.
-    MessagesResponse {
-        conversation_id: Uuid,
-        page: super::super::history::MessagesPage,
-    },
-    // ═══ Knowledge Base ═══
-    /// Run one knowledge-base creation request; answered by
-    /// `CreateKnowledgeBaseResponse`.
-    CreateKnowledgeBase {
-        request: super::super::knowledge_base::CreateKnowledgeBaseRequest,
-    },
-    /// Result of the wrapped knowledge-base creation request.
-    CreateKnowledgeBaseResponse {
-        response: super::super::knowledge_base::CreateKnowledgeBaseResponse,
-    },
-    /// Add a document to a knowledge base.
-    AddDocument {
-        request: super::super::knowledge_base::AddDocumentRequest,
-    },
-    /// Result of the wrapped add-document request.
-    AddDocumentResponse {
-        response: super::super::knowledge_base::AddDocumentResponse,
-    },
-    /// Query one knowledge base for relevant chunks.
-    QueryKnowledgeBase {
-        request: super::super::knowledge_base::QueryKnowledgeBaseRequest,
-    },
-    /// Retrieved chunks plus the wrapped query result.
-    QueryKnowledgeBaseResponse {
-        response: super::super::knowledge_base::QueryKnowledgeBaseResponse,
-    },
-    /// Create a knowledge-base subscription (source plus schedule).
-    CreateSubscription {
-        request: super::super::knowledge_base::CreateSubscriptionRequest,
-    },
-    /// Result of the wrapped subscription creation.
-    CreateSubscriptionResponse {
-        response: super::super::knowledge_base::CreateSubscriptionResponse,
-    },
-    /// Trigger one manual sync of a knowledge-base subscription.
-    SyncSubscription {
-        request: super::super::knowledge_base::SyncSubscriptionRequest,
-    },
-    /// Result of the wrapped subscription sync.
-    SyncSubscriptionResponse {
-        response: super::super::knowledge_base::SyncSubscriptionResponse,
-    },
-    /// Remove a knowledge-base subscription by id.
-    DeleteSubscription {
-        subscription_id: Uuid,
-    },
-    /// Result of the wrapped subscription deletion.
-    DeleteSubscriptionResponse {
-        response: super::super::knowledge_base::DeleteSubscriptionResponse,
-    },
-    /// Fetch one knowledge base by id.
-    GetKnowledgeBase {
-        knowledge_base_id: Uuid,
-    },
-    /// The knowledge base when the id is known; `None` otherwise.
-    GetKnowledgeBaseResponse {
-        knowledge_base: Option<super::super::knowledge_base::KnowledgeBaseInfo>,
-    },
-    /// List knowledge bases, optionally filtered.
-    ListKnowledgeBases {
-        filters: Option<super::super::knowledge_base::KnowledgeBaseFilters>,
-    },
-    /// Knowledge bases matching the filter.
-    ListKnowledgeBasesResponse {
-        knowledge_bases: Vec<super::super::knowledge_base::KnowledgeBaseInfo>,
-    },
-    /// Delete a knowledge base by id.
-    DeleteKnowledgeBase {
-        knowledge_base_id: Uuid,
-    },
-    /// Result of the wrapped knowledge-base deletion.
-    DeleteKnowledgeBaseResponse {
-        response: super::super::knowledge_base::DeleteKnowledgeBaseResponse,
-    },
-    // ═══ Workspace ═══
-    /// Open (resolve and attach) a workspace by URI; answered by
-    /// `OpenWorkspaceResponse`.
-    OpenWorkspace {
-        uri: String,
-        /// Additional workspace URIs provisioned into the SAME workspace:
-        /// each is resolved against the opened workspace's resolved path
-        /// (git remotes clone into a subdirectory of it). `None` keeps the
-        /// single-source open; older receivers that don't know the field
-        /// drop it silently (serde internally-tagged enums ignore unknown
-        /// keys), so the field is additively wire-safe both ways.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        extra_sources: Option<Vec<String>>,
-        /// Edge node the primary source was discovered through. Routing and
-        /// provenance metadata only: it never enters the workspace URI or the
-        /// workspace UUID, so existing `noa://`/`git://` identifiers stay
-        /// byte-stable. Carries no secrets and no URLs. Older senders omit it
-        /// (serde defaults to `None`), so the field is additively wire-safe
-        /// both ways.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        origin_node_id: Option<String>,
-        /// Per-extra origin, one slot per `extra_sources` entry, aligned
-        /// index-for-index. Each slot is independently optional on purpose:
-        /// a mixed git/noa/polemos source list needs no empty-string sentinel
-        /// for the sources that have no origin. Length alignment against
-        /// `extra_sources` is enforced by
-        /// `plana_core::canonicalize_aligned_origin_node_ids` at the consuming
-        /// engine boundary — never silently padded or truncated. The engine
-        /// persists/routes by the returned trimmed slots, not these raw strings.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        extra_origin_node_ids: Option<Vec<Option<String>>>,
-    },
-    /// Result of `OpenWorkspace`, carrying the new workspace id on success.
-    OpenWorkspaceResponse {
-        success: bool,
-        workspace_id: Option<Uuid>,
-        #[serde(default)]
-        error: Option<String>,
-    },
-    /// One-way workspace status push: display name, connection kind, resolved path,
-    /// remote URL, branch and host.
-    WorkspaceStatus {
-        workspace_id: Uuid,
-        display_name: Option<String>,
-        connection_kind: String,
-        resolved_path: Option<String>,
-        remote_url: Option<String>,
-        branch: Option<String>,
-        host_id: Option<String>,
-    },
-    /// Blocking request for the workspace status; answered by `WorkspaceStatus`.
-    RequestWorkspaceStatus,
-    /// Blocking request for the bridge-device roster; the roster comes back
-    /// as a bare `{devices: [...]}` result on this frame's id (`roster_reply`
-    /// sends the legacy `PolemosDeviceList` push only when the caller sends
-    /// no id). Clients on the state-tree protocol declare the
-    /// `state.devices` viewport instead of polling this method.
-    ListPolemosDevices,
-    /// One-way bridge-device roster push (scepter); the client store keys each
-    /// entry under `state.devices.<node_id>`.
-    PolemosDeviceList {
-        devices: Vec<PolemosDeviceInfo>,
-    },
-    /// Register a bridge device with the gateway (host id, address, optional
-    /// workspace path); answered by `RegisterPolemosDeviceResponse`.
-    RegisterPolemosDevice {
-        host_id: String,
-        address: String,
-        workspace_path: Option<String>,
-    },
-    /// Result of `RegisterPolemosDevice`, echoing the stored device entry.
-    RegisterPolemosDeviceResponse {
-        success: bool,
-        error: Option<String>,
-        device: Option<PolemosDeviceInfo>,
-        /// Per-node credential minted by the approval, in clear, exactly once.
-        ///
-        /// The operator's approval is what authorises a paired node to appear in
-        /// the workspace source picker, and this is the only channel that
-        /// carries the proof back to that node: the pairing request table
-        /// deliberately stores no secret and no hash, and the node is the one
-        /// party that can keep it. The value is therefore returned here, at
-        /// approval time, and is absent on every later read of the entry.
-        ///
-        /// Absent when the caller is not entitled to it — a re-registration of
-        /// a node that already has a secret, since re-issuing would silently
-        /// rotate a credential the node is still using. Peers that predate this
-        /// field simply never emit it, and ignore it if they receive it.
-        ///
-        /// Consumer rule: an empty string is treated as "not supplied", never
-        /// as a credential, so a caller that fills the `Some` arm with `""`
-        /// cannot authenticate anything.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        registration_secret: Option<String>,
-    },
-    // ── Industrial push events (scepter → shittim-chest) ──────────
-    /// One-way telemetry push (scepter → shittim-chest webui), in single-reading
-    /// or batch form.
-    IndustrialTelemetryPush {
-        /// Single-reading form; senders that batch set it to `null` and fill `readings`.
-        reading: Option<IndustrialSensorReading>,
-        /// Batch form; absent on senders that push one reading at a time.
-        #[serde(default)]
-        readings: Option<Vec<IndustrialSensorReading>>,
-    },
-    /// One-way alarm push carrying one breach or clear event.
-    IndustrialAlarmPush {
-        event: IndustrialAlarmEvent,
-    },
-    /// One-way discovery progress push, mirroring `IndustrialDiscoveryProgress`.
-    IndustrialDiscoveryPush {
-        session_id: String,
-        phase: IndustrialDiscoveryPhase,
-        message: String,
-        found_devices: u64,
-        progress_percent: u32,
-        #[serde(default)]
-        raw_findings: Option<serde_json::Value>,
-    },
-    // ── Dashboard push events (P3#A4: agent → webui panels) ─────────
-    // Payloads match the shittim-chest webui handlers
-    // (`useWebSocketHandlers.ts`): layout_id (layoutId alias), widget_id
-    // (widgetId alias), op ("create" | "update" | "delete"). Layout and
-    // widget bodies travel as opaque JSON the agent constructs.
-    /// One-way dashboard descriptor push (agent → webui panel): replaces the panel
-    /// layout named by `layout_id`.
-    DashboardLayoutPush {
-        layout_id: String,
-        /// Full dashboard descriptor ({title, subtitle?, widgets[]}).
-        layout: serde_json::Value,
-    },
-    /// One-way widget data push for a dashboard layout.
-    ViewDataPush {
-        layout_id: String,
-        widget_id: String,
-        /// Per-widget data payload ({columns/rows}, {items}, …).
-        data: serde_json::Value,
-        /// false = shallow-merge into existing data (incremental).
-        #[serde(default)]
-        full_replace: bool,
-    },
-    /// One-way widget create/update/delete on an existing layout (`op`).
-    ViewInstancePush {
-        layout_id: String,
-        /// "create" | "update" | "delete".
-        op: String,
-        /// Widget descriptor ({id, type, title?, source, span?, …}).
-        widget: serde_json::Value,
-    },
-    // ── Pipeline execution progress (P3#C2 streaming) ────────────────
-    // Streamed from the chest backend while a media pipeline runs so the
-    // webui can update node states without polling pipeline.history.
-    /// One-way media-pipeline progress push from the chest backend, per node, so
-    /// the webui need not poll `pipeline.history`.
-    PipelineProgress {
-        run_id: String,
-        /// Node id currently reporting progress.
-        node_id: String,
-        /// Node status: "running" | "complete" | "error" | "skipped".
-        status: String,
-        /// 0–1 progress (running nodes).
-        #[serde(default)]
-        progress: f64,
-        /// Error message (status == "error").
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        error: Option<String>,
-    },
-    /// One-way terminal push for a pipeline run: completed and failed node counts.
-    PipelineDone {
-        run_id: String,
-        completed: u32,
-        failed: u32,
-    },
-    /// One-way write-approval request push; the operator UI echoes `request_id`
-    /// back through `industrial.approveWrite`.
-    IndustrialWriteApprovalPush {
-        /// Matches `WriteApprovalRequest::request_id` — the operator UI
-        /// must echo this back in `industrial.approveWrite` so the resolver
-        /// can wake the awaiting producer. `#[serde(default)]` keeps older
-        /// clients parseable.
-        #[serde(default)]
-        request_id: String,
-        station_id: String,
-        protocol: String,
-        address: String,
-        field_name: String,
-        current_value: f64,
-        proposed_value: f64,
-        unit: String,
-        reason: String,
-        agent: String,
-        risk_level: WriteApprovalRisk,
-    },
-    /// Ask the server to switch the session to another workspace; answered by
-    /// `SwitchWorkspaceResponse`.
-    SwitchWorkspace {
-        workspace_id: Uuid,
-    },
-    /// Result of `SwitchWorkspace`, echoing the workspace that is now active.
-    SwitchWorkspaceResponse {
-        success: bool,
-        workspace_id: Uuid,
-        error: Option<String>,
-    },
-    /// Client -> server: reports the client's current directory `path`,
-    /// optionally scoped by `device_id` / `device_type`.
-    SetClientCwd {
-        path: String,
-        #[serde(default)]
-        device_id: Option<Uuid>,
-        #[serde(default)]
-        device_type: Option<String>,
-    },
-    /// Upload one batch of files into a workspace; `batch_index`/`batch_total`
-    /// frame the transfer and each batch is answered by `PushWorkspaceFilesAck`.
-    PushWorkspaceFiles {
-        workspace_id: Uuid,
-        files: Vec<FilePayload>,
-        base_path: String,
-        #[serde(default)]
-        batch_index: u32,
-        #[serde(default)]
-        batch_total: u32,
-    },
-    /// Per-batch acknowledgement of `PushWorkspaceFiles`: accepted count or error.
-    PushWorkspaceFilesAck {
-        workspace_id: Uuid,
-        batch_index: u32,
-        accepted: u32,
-        error: Option<String>,
-    },
-    /// Ask the peer to send workspace files matching the globs (minus the exclude
-    /// patterns); the files travel back as `PushWorkspaceFiles` batches.
-    RequestWorkspaceFiles {
-        workspace_id: Uuid,
-        glob_patterns: Vec<String>,
-        #[serde(default)]
-        exclude_patterns: Vec<String>,
-    },
-    /// Server -> client push announcing that `workspace_id` is ready, naming
-    /// the `container_id` backing it.
-    WorkspaceReady {
-        workspace_id: Uuid,
-        container_id: Option<String>,
-    },
-    // ═══ Noa Workspace ═══
-    /// NOA round trip step 1 (scepter → client): open `remote_name`/`remote_path`
-    /// as a NOA workspace.
-    RequestNoaHandshake {
-        workspace_id: Uuid,
-        remote_name: String,
-        remote_path: String,
-    },
-    /// NOA round trip step 2 (client → scepter): the client's view of the
-    /// workspace — repo id, current branch, whether NOA was initialized.
-    NoaHandshakeResponse {
-        workspace_id: Uuid,
-        repo_id: String,
-        current_branch: String,
-        #[serde(default)]
-        noa_initialized: bool,
-        #[serde(default)]
-        gitignore_updated: bool,
-    },
-    /// NOA round trip step 3 (scepter → client): branch picker with the candidate
-    /// branches, a suggestion and the reason for it.
-    NoaAuthRequest {
-        workspace_id: Uuid,
-        branches: Vec<String>,
-        suggested_branch: String,
-        reason: String,
-    },
-    /// NOA round trip step 4 (client → scepter): the branch the user picked and
-    /// whether they approved it.
-    NoaAuthResponse {
-        workspace_id: Uuid,
-        selected_branch: String,
-        #[serde(default)]
-        branch_base: Option<String>,
-        #[serde(default)]
-        approved: bool,
-    },
-    /// NOA terminal event (scepter → client): the workspace is ready on `branch`
-    /// at `snapshot_id`.
-    NoaReady {
-        workspace_id: Uuid,
-        branch: String,
-        snapshot_id: String,
-    },
-    /// Bidirectional NOA event batch exchanged after `NoaReady`; `direction` names
-    /// the sending side.
-    NoaEventSync {
-        workspace_id: Uuid,
-        events: Vec<NoaEvent>,
-        #[serde(default)]
-        direction: Option<String>,
-    },
-    /// Acknowledgement of a `NoaEventSync` batch, naming the last event id the
-    /// sender consumed.
-    NoaEventSyncAck {
-        workspace_id: Uuid,
-        last_event_id: String,
-    },
-    // ═══ File Browsing ═══
-    // List/read files inside a container (#demiurge / #NNN), on a host, or in
-    // a workspace checkout. The node-list container cards, the Bridge Network
-    // cards and the workspace browser all open this same file browser.
-    /// List one directory level of a target. Scepter's raw-method arm sends
-    /// the listing as a bare `{target, path, entries}` result on this frame's
-    /// id (the `FileTree` payload shape, not a typed `FileTree` frame), so
-    /// there is no typed reply variant to pair.
-    RequestFileTree {
-        target: FileTarget,
-        #[serde(default)]
-        path: String,
-    },
-    /// Payload shape of a directory listing reply for the requested target
-    /// and path. The live reply to `RequestFileTree` is a bare result on the
-    /// request id; this frame carries the same shape but is not what the
-    /// server emits.
-    FileTree {
-        target: FileTarget,
-        path: String,
-        entries: Vec<FileTreeEntry>,
-    },
-    /// Read one text file of a target (capped server-side). Scepter's
-    /// raw-method arm sends `{target, path, content, size, truncated}` as a
-    /// bare result on this frame's id (the `FileRead` payload shape, not a
-    /// typed `FileRead` frame), so there is no typed reply variant to pair.
-    RequestFileRead {
-        target: FileTarget,
-        path: String,
-    },
-    /// File-content payload shape; `truncated` marks a body cut at the server
-    /// cap. The live reply to `RequestFileRead` is a bare result on the
-    /// request id; this frame carries the same shape but is not what the
-    /// server emits.
-    FileRead {
-        target: FileTarget,
-        path: String,
-        content: String,
-        size: u64,
-        #[serde(default)]
-        truncated: bool,
-    },
-    // ═══ Bridge Network ═══
-    RequestBridgeNetwork {},
-    /// Host/workspace roster reply (or push) answering `RequestBridgeNetwork`.
-    BridgeNetwork {
-        hosts: Vec<HostMetrics>,
-        workspaces: Vec<WorkspaceNode>,
-    },
-    // ═══ System / UI Control ═══
-    /// Server -> client push recording a badge moving from
-    /// `previous_llm_session_id` / `previous_container_id` to the current pair,
-    /// correlated by `transition_uuid`.
-    BadgeTransition {
-        previous_llm_session_id: String,
-        current_llm_session_id: String,
-        previous_container_id: String,
-        current_container_id: String,
-        transition_uuid: Uuid,
-        linked_session_uuid: Option<Uuid>,
-    },
-    /// One-way system notification push (push topic `system_notification`).
-    SystemMessage {
-        notification: SystemNotification,
-        timestamp: String,
-    },
-    /// Ask the server to control the bundled web UI (start/stop/...); answered by
-    /// `WebUiControlResponse`.
-    WebUiControl {
-        command: String,
-    },
-    /// Result of `WebUiControl`, carrying the UI URL when it is running.
-    WebUiControlResponse {
-        command: String,
-        success: bool,
-        message: String,
-        url: Option<String>,
-    },
-    /// One-way web-UI status push: running flag, URL and container id.
-    WebUiStatus {
-        running: bool,
-        url: Option<String>,
-        container_id: Option<String>,
-    },
-    /// Blocking request for the web-UI status; answered by `WebUiStatus`.
-    RequestWebUiStatus,
-    // ═══ Authentication ═══
-    /// Authenticate a user with username and password; answered by
-    /// `AuthLoginResponse`.
-    AuthLogin {
-        username: String,
-        password: String,
-    },
-    /// Login result: token, session and profile on success, `error` otherwise.
-    AuthLoginResponse {
-        ok: bool,
-        token: Option<String>,
-        session_id: Option<String>,
-        user_id: Option<String>,
-        username: Option<String>,
-        display_name: Option<String>,
-        role: Option<String>,
-        error: Option<String>,
-    },
-    /// Create a user account; answered by `AuthRegisterResponse`.
-    AuthRegister {
-        username: String,
-        password: String,
-        display_name: Option<String>,
-    },
-    /// Outcome of `AuthRegister`.
-    AuthRegisterResponse {
-        ok: bool,
-        user_id: Option<String>,
-        username: Option<String>,
-        error: Option<String>,
-    },
-    /// Request the user list; answered by `AuthListUsersResponse`.
-    AuthListUsers,
-    /// User list reply; `users` is absent when the call failed.
-    AuthListUsersResponse {
-        ok: bool,
-        users: Option<Vec<AuthUserInfo>>,
-        error: Option<String>,
-    },
-    /// Fetch one user by id; answered by `AuthGetUserResponse`.
-    AuthGetUser {
-        user_id: String,
-    },
-    /// The requested user when found, `error` otherwise.
-    AuthGetUserResponse {
-        ok: bool,
-        user: Option<AuthUserInfo>,
-        error: Option<String>,
-    },
-    /// Delete a user account by id; answered by `AuthDeleteUserResponse`.
-    AuthDeleteUser {
-        user_id: String,
-    },
-    /// Outcome of `AuthDeleteUser`.
-    AuthDeleteUserResponse {
-        ok: bool,
-        error: Option<String>,
-    },
-    /// Change one user's password, presenting the old one for verification;
-    /// answered by `AuthChangePasswordResponse`.
-    AuthChangePassword {
-        user_id: String,
-        old_password: String,
-        new_password: String,
-    },
-    /// Outcome of `AuthChangePassword`.
-    AuthChangePasswordResponse {
-        ok: bool,
-        error: Option<String>,
-    },
-    // ═══ Log Subscription ═══
-    /// Subscribe to one container's log stream (`instance_uuid`, optional `tail`
-    /// backlog); answered by `SubscribeContainerLogsResponse`.
-    SubscribeContainerLogs {
-        instance_uuid: String,
-        tail: Option<u32>,
-    },
-    /// Subscription result; `entries` seeds the client with the requested backlog.
-    SubscribeContainerLogsResponse {
-        ok: bool,
-        error: Option<String>,
-        entries: Vec<super::super::snapshot::LogEntryData>,
-    },
-    /// End a container log subscription by instance uuid.
-    UnsubscribeContainerLogs {
-        instance_uuid: String,
-    },
-    /// Outcome of `UnsubscribeContainerLogs`.
-    UnsubscribeContainerLogsResponse {
-        ok: bool,
-        error: Option<String>,
-    },
-    /// One-way container log line (push topic `container_logs`) for subscribers of
-    /// `instance_uuid`.
-    ContainerLogEntry {
-        instance_uuid: String,
-        entry: super::super::snapshot::LogEntryData,
-    },
-    /// Subscribe to the server's own log stream (optional `tail`); answered by
-    /// `SubscribeServerLogsResponse`.
-    SubscribeServerLogs {
-        tail: Option<u32>,
-    },
-    /// Subscription result; `entries` seeds the requested backlog.
-    SubscribeServerLogsResponse {
-        ok: bool,
-        error: Option<String>,
-        entries: Vec<super::super::snapshot::LogEntryData>,
-    },
-    /// End the server log subscription.
-    UnsubscribeServerLogs,
-    /// Outcome of `UnsubscribeServerLogs`.
-    UnsubscribeServerLogsResponse {
-        ok: bool,
-        error: Option<String>,
-    },
-    /// One-way server log line (push topic `server_logs`).
-    ServerLogEntry {
-        entry: super::super::snapshot::LogEntryData,
-    },
-    // ═══ YOLO Cruise Control ═══
-    /// Start YOLO cruise control (async request); answered by `YoloStartResponse`.
-    YoloStart,
-    /// Outcome of `YoloStart`.
-    YoloStartResponse {
-        ok: bool,
-        error: Option<String>,
-    },
-    /// Stop the YOLO loop (async request); answered by `YoloStopResponse`.
-    YoloStop,
-    /// Outcome of `YoloStop`.
-    YoloStopResponse {
-        ok: bool,
-        error: Option<String>,
-    },
-    /// Terminate the YOLO loop and its in-flight work (async request); answered by
-    /// `YoloTerminateResponse`.
-    YoloTerminate,
-    /// Outcome of `YoloTerminate`.
-    YoloTerminateResponse {
-        ok: bool,
-        error: Option<String>,
-    },
-    /// Async request for the YOLO loop status; answered by `YoloStatusResponse`.
-    YoloStatus,
-    /// Loop status: active flag, cycle count, start time, current cycle and the
-    /// per-tier status list.
-    YoloStatusResponse {
-        active: bool,
-        loop_count: u64,
-        started_at: Option<String>,
-        current_cycle: Option<String>,
-        #[serde(default)]
-        tiers: Vec<super::super::yolo::YoloTierStatus>,
-    },
-    /// Async request for the YOLO tier configuration; answered by
-    /// `YoloConfigResponse`.
-    YoloGetConfig,
-    /// Configured YOLO tiers with their intervals and tasks.
-    YoloConfigResponse {
-        tiers: Vec<super::super::yolo::YoloTierConfig>,
-    },
-    /// Enable or disable one tier task (`tier`, `agent`, `skill`); answered by
-    /// `YoloUpdateTaskResponse`.
-    YoloUpdateTask {
-        tier: String,
-        agent: String,
-        skill: String,
-        enabled: bool,
-    },
-    /// Outcome of `YoloUpdateTask`.
-    YoloUpdateTaskResponse {
-        ok: bool,
-        error: Option<String>,
-    },
-    /// Set one tier's loop interval in seconds; `tier` names a `YoloTaskTier`
-    /// (e.g. "periodic"). Answered by `YoloSetTierIntervalResponse`.
-    YoloSetTierInterval {
-        tier: String,
-        interval_secs: u64,
-    },
-    /// Outcome of `YoloSetTierInterval`.
-    YoloSetTierIntervalResponse {
-        ok: bool,
-        error: Option<String>,
-    },
-    /// Run one tier's tasks immediately, outside its interval; answered by
-    /// `YoloRunTierNowResponse`.
-    YoloRunTierNow {
-        tier: String,
-    },
-    /// Outcome of `YoloRunTierNow`.
-    YoloRunTierNowResponse {
-        ok: bool,
-        error: Option<String>,
-    },
-    /// One-way per-step progress of a YOLO cycle (push topic `yolo_cycle`).
-    YoloCycleStep {
-        skill: String,
-        loop_count: u64,
-        status: String,
-        #[serde(default)]
-        token_usage: Option<(u32, u32)>,
-        #[serde(default)]
-        model_name: Option<String>,
-    },
-    /// One-way terminal event of a YOLO cycle (push topic `yolo_cycle`) with its
-    /// duration.
-    YoloCycleComplete {
-        loop_count: u64,
-        duration_ms: u64,
-    },
-    /// One-way notice that a skill chain started (push topic `skill_chain`).
-    SkillChainStart,
-    /// One-way per-skill progress of a chain (push topic `skill_chain`).
-    SkillChainStep {
-        skill: String,
-        status: String,
-    },
-    /// One-way notice that a skill chain finished (push topic `skill_chain`).
-    SkillChainComplete {
-        skill: String,
-    },
-    /// One-way notice that one YOLO tier task started.
-    YoloTaskStart {
-        tier: String,
-        agent: String,
-        skill: String,
-    },
-    /// One-way notice that one YOLO tier task finished, with duration and usage.
-    YoloTaskDone {
-        tier: String,
-        agent: String,
-        skill: String,
-        duration_ms: u64,
-        #[serde(default)]
-        token_usage: Option<(u32, u32)>,
-        #[serde(default)]
-        model_name: Option<String>,
-    },
-    /// One-way notice that one YOLO tier task failed.
-    YoloTaskError {
-        tier: String,
-        agent: String,
-        skill: String,
-        error: String,
-    },
+// Declared with `yuuka::derive_enum!`. The DSL was derived mechanically from
+// the former hand-written enum by scripts/convert_sync_message.py; the DSL
+// is the source of truth.
+yuuka::derive_enum!(
+    #[derive(Serialize, Deserialize, strum::VariantNames)]
+    #[serde(tag = "action")]
+    /// Wire enum of the sync protocol, internally tagged by `action`.
+    ///
+    /// Variants are grouped below by domain. Pairing and delivery kind are
+    /// declared centrally in `plana::jsonrpc::pending`, and kind answers ONE
+    /// question: does the server send a frame back on this frame's own id? Three
+    /// shapes:
+    ///
+    /// - `SyncReq` / `AsyncReq` with `=> X` — the server answers on this id with
+    ///   the typed reply variant `X`. `SyncReq` blocks on it; `AsyncReq` receives
+    ///   it later through the pending-request registry.
+    /// - `SyncReq` without `=>` — the server answers this id with an untyped
+    ///   result (a bare `{ok:true}`, a `{devices: [...]}` roster, a file payload,
+    ///   a raw `Value`), so there is no typed variant to name. Every such row is
+    ///   listed in `SYNC_REQ_WITHOUT_TYPED_REPLY` with what comes back.
+    /// - `OneWay` — nothing ever comes back on this id, so there is nothing to
+    ///   wait for: server -> client pushes, and the client -> server frames the
+    ///   receiver consumes without answering on that id
+    ///   (`CLIENT_TO_SERVER_WITHOUT_REPLY`, with the code that settles each one).
+    pub enum SyncMessage {
+        // ═══ Protocol / Connection ═══
+        /// Liveness probe (`Sync.Ping`, `SyncReq`) answered by the payload-free
+        /// `Sync.Pong` method.
+        Ping {
+            timestamp: u64,
+        },
+        // ═══ Layer-2 / Custom Agents ═══
+        /// Async request for the Layer-2 agent roster; answered by
+        /// `Layer2AgentListResponse`.
+        Layer2AgentList,
+        /// Layer-2 roster reply carrying one `Layer2AgentInfo` per registered agent.
+        Layer2AgentListResponse {
+            agents: Vec<super::super::super::layer2::Layer2AgentInfo>,
+        },
+        /// Async request for the tools one Layer-2 agent exposes (`agent_name`).
+        Layer2AgentToolTools {
+            agent_name: String,
+        },
+        /// Reply with the requested agent's tools.
+        Layer2AgentToolResponse {
+            agent_name: String,
+            tools: Vec<super::super::super::layer2::Layer2ToolInfo>,
+        },
+        /// Async request for the skills one Layer-2 agent exposes (`agent_name`).
+        Layer2AgentSkills {
+            agent_name: String,
+        },
+        /// Reply with the requested agent's skills.
+        Layer2AgentSkillsResponse {
+            agent_name: String,
+            skills: Vec<super::super::super::layer2::Layer2SkillInfo>,
+        },
+        /// Async request for one tool's prompt template (`agent_name`, `tool`, optional `lang`).
+        Layer2AgentToolPrompt {
+            agent_name: String,
+            tool: String,
+            lang: Option<String>,
+        },
+        /// Rendered tool prompt plus its display `name` and the `lang` actually served.
+        Layer2AgentToolPromptResponse {
+            agent_name: String,
+            tool: String,
+            lang: String,
+            content: String,
+            name: String,
+        },
+        /// Async request for one skill's prompt template (`agent_name`, `skill`, optional `lang`).
+        Layer2AgentSkillPrompt {
+            agent_name: String,
+            skill: String,
+            lang: Option<String>,
+        },
+        /// Rendered skill prompt plus its display `name` and the `lang` actually served.
+        Layer2AgentSkillPromptResponse {
+            agent_name: String,
+            skill: String,
+            lang: String,
+            content: String,
+            name: String,
+        },
+        /// P5 prompt registry: list every addressable prompt (builtin souls,
+        /// system fragments, and every registered plugin agent's
+        /// tools/skills) with cache-oriented metadata only.
+        PromptRegistryList,
+        /// Reply to `PromptRegistryList`.
+        PromptRegistryListResponse {
+            items: Vec<super::super::super::prompt_registry::PromptRegistryItem>,
+        },
+        /// Fetch one document by `(level, agent_key, name)`; `lang` is
+        /// REQUIRED — a locale outside the item's `langs` is a named
+        /// refusal, never a silent fallback.
+        PromptRegistryGet {
+            level: super::super::super::prompt_registry::PromptLevel,
+            agent_key: String,
+            name: String,
+            lang: String,
+        },
+        /// The served document with its metadata.
+        PromptRegistryGetResponse {
+            doc: super::super::super::prompt_registry::PromptRegistryDoc,
+        },
+        /// Request for the subscribed custom-agent roster; answered by `CustomAgentListResponse`.
+        CustomAgentList,
+        /// Roster reply carrying one `CustomAgentInfo` per subscribed agent.
+        CustomAgentListResponse {
+            agents: Vec<super::super::super::layer2::CustomAgentInfo>,
+        },
+        /// Install a custom agent from a marketplace source, repository or URL.
+        SubscribeCustomAgent {
+            source: String,
+            repository: Option<String>,
+            url: Option<String>,
+        },
+        /// Outcome of `SubscribeCustomAgent`: the installed agent plus its skills and permissions.
+        SubscribeCustomAgentResponse {
+            success: bool,
+            error: Option<String>,
+            agent: Option<super::super::super::layer2::CustomAgentInfo>,
+            skills: Vec<String>,
+            permissions: Vec<String>,
+        },
+        /// Remove a subscribed custom agent by `name`.
+        UnsubscribeCustomAgent {
+            name: String,
+        },
+        /// Outcome of `UnsubscribeCustomAgent`; `error` is set when the name was unknown.
+        UnsubscribeCustomAgentResponse {
+            success: bool,
+            error: Option<String>,
+        },
+        // ═══ Protocol / Connection (continued) ═══
+        /// One-way announcement of the server build: `version` plus free-form `build_info`.
+        ServerVersion {
+            version: String,
+            build_info: String,
+        },
+        /// Blocking handshake (`SyncReq`): the client presents its token, claimed
+        /// capabilities and node description; the server answers `HandshakeAck`.
+        ConnectHandshake {
+            /// Service credential the session is authenticated with.
+            token: String,
+            /// Session to resume; absent = the server mints a new one.
+            #[serde(default)]
+            session_id: Option<String>,
+            /// Capabilities the client claims, so the server routes only matching work to it.
+            #[serde(default)]
+            capabilities: Vec<ClientCapability>,
+            /// Self-description registered for this client node; absent = not reported.
+            #[serde(default)]
+            node_info: Option<ClientNodeInfo>,
+            /// Workspace the client wants the session scoped to; absent = left unscoped.
+            #[serde(default)]
+            workspace_id: Option<Uuid>,
+            /// Identifies the client type: "cli" for request/response CLI,
+            /// "tui" for the full-featured TUI. When "cli", the server
+            /// skips PubSub bridge and filters background-agent broadcasts.
+            #[serde(default)]
+            client_type: Option<String>,
+        },
+        /// Handshake result: `ok` plus the session the client is bound to.
+        HandshakeAck {
+            ok: bool,
+            /// Failure reason when `ok` is false; absent on success.
+            #[serde(default)]
+            error: Option<String>,
+            /// Session id assigned (or resumed) for this connection.
+            #[serde(default)]
+            session_id: Option<String>,
+            /// Set by the server when this ack answers a re-connect rather than a fresh session.
+            #[serde(default)]
+            reconnect: bool,
+        },
+        /// One-way notice that the two sides disagree on the build, carrying both
+        /// version strings so the client can decide whether to continue.
+        VersionMismatch {
+            server_version: String,
+            client_version: String,
+        },
+        // ═══ Agent Lifecycle ═══
+        /// Client → server user turn (one-way): prompt text, optional images and
+        /// topic correlation. The server routes it into the agent chain and answers
+        /// with `AgentStreamingChunk` / `AgentReport` for the same conversation.
+        UserMessage {
+            sender_id: String,
+            content: String,
+            #[serde(deserialize_with = "deserialize_string_or_number")]
+            timestamp: String,
+            /// Language tag of the prompt (e.g. "en"); absent = unspecified.
+            #[serde(default)]
+            language: Option<String>,
+            /// Images attached to the turn; absent = text-only turn.
+            #[serde(default)]
+            images: Option<Vec<plana_core::LlmImageContent>>,
+            /// Workspace the turn is scoped to, when the sender targets one.
+            #[serde(default)]
+            workspace_id: Option<Uuid>,
+            /// Client-supplied topic correlation id (e.g. the shittim-chest
+            /// conversation id). When present the server reuses that
+            /// conversation instead of minting a fresh one, so follow-up
+            /// replies chain into the same topic thread.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            conversation_id: Option<Uuid>,
+            /// Acting end-user assertion (tool-execution permission
+            /// dimension). The panel gateway stamps it on
+            /// service-authenticated forwards so the execution plane can
+            /// gate tool runs on the originating user's standing.
+            /// Absent on legacy/local senders — no gate applies.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            actor: Option<ActorClaims>,
+            /// The conversation's user-configured system prompt (persona),
+            /// forwarded by the panel gateway on agent-mode turns (chest
+            /// #1425). The runtime side injects it into the chain's LLM
+            /// calls so the user's preset prompts survive the hop; absent on
+            /// simple-mode turns and legacy senders — no persona applies.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            system_prompt: Option<String>,
+            /// The turn's workspace primary languages, ordered by priority
+            /// (e.g. ["zh-Hans", "en"]), forwarded by the panel gateway from
+            /// the workspace's configuration (falling back to the sender's
+            /// UI locale). The runtime side uses the ordered list to
+            /// localize prompt assembly (comment-language rule, preferred-
+            /// language line); absent on legacy senders — the runtime falls
+            /// back to `language`, then server-side config.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            languages: Option<Vec<String>>,
+        },
+        /// Server → client final answer for one turn; follows the streaming chunks
+        /// emitted for the same `agent_id`.
+        AgentResponse {
+            agent_type: Agent,
+            agent_id: String,
+            #[serde(default)]
+            agent_number: Option<AgentBadge>,
+            content: String,
+            timestamp: String,
+            parent_id: Option<String>,
+            #[serde(default)]
+            workspace_id: Option<Uuid>,
+        },
+        /// Server → client incremental model output (push topic `agent_streaming`);
+        /// `is_done` marks the final chunk of the turn.
+        AgentStreamingChunk {
+            agent_type: Agent,
+            agent_id: String,
+            #[serde(default)]
+            agent_number: Option<AgentBadge>,
+            chunk: String,
+            is_done: bool,
+            timestamp: String,
+            #[serde(default)]
+            chunk_kind: Option<StreamChunkKind>,
+            #[serde(default)]
+            workspace_id: Option<Uuid>,
+            /// Topic correlation: the conversation this chunk belongs to (one
+            /// conversation per user turn), the same id `AgentReport` carries.
+            /// Absent on emitters that do not stamp a conversation; a consumer
+            /// filtering streams by conversation treats an absent id as unclassified.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            conversation_id: Option<Uuid>,
+        },
+        /// Server → client reasoning step for the agent thinking timeline
+        /// (push topic `agent_thinking`).
+        AgentThinkingStep {
+            agent_type: Agent,
+            agent_id: String,
+            step: ThinkingStepEntry,
+        },
+        /// Server → client report card for one turn (push topic `reports`): body,
+        /// preset options, usage, routing and the chain correlation ids.
+        AgentReport {
+            report_type: ReportType,
+            agent_type: Agent,
+            agent_id: String,
+            #[serde(default)]
+            agent_number: Option<AgentBadge>,
+            title: String,
+            content: String,
+            summary: Option<String>,
+            timestamp: String,
+            preset_options: Vec<String>,
+            /// For `report_type: "query"`: whether `preset_options` are mutually
+            /// exclusive (single) or pick-any (multiple). Omit ⇒ single.
+            #[serde(default)]
+            selection_mode: Option<ReportSelection>,
+            /// For `report_type: "query"`: whether the recipient may type a
+            /// free-form answer in addition to (or instead of) picking presets.
+            /// Omit ⇒ treated as `true` when `report_type == Query`.
+            #[serde(default)]
+            allow_custom_reply: Option<bool>,
+            /// Subset of `preset_options` the agent suggests.
+            #[serde(default)]
+            recommended_options: Vec<String>,
+            model_name: Option<String>,
+            token_usage: Option<(u32, u32)>,
+            #[serde(default)]
+            skill_count: Option<u32>,
+            #[serde(default)]
+            tool_count: Option<u32>,
+            #[serde(default)]
+            next_route: Option<RouteInfo>,
+            #[serde(default)]
+            stream: Option<LlmStream>,
+            /// Boxed: this variant is the enum's largest and the error payload
+            /// carries an inline `HashMap`; boxing keeps the variant under the
+            /// `clippy::large_enum_variant` spread now that `provenance` rides
+            /// along (the envelope already transports the whole enum behind
+            /// `Box<SyncMessage>`). Serde- and TS-transparent.
+            #[serde(default)]
+            error: Option<Box<StructuredAgentError>>,
+            /// Topic correlation: the conversation this report belongs to
+            /// (one conversation per user turn). Client-supplied via
+            /// `UserMessage.conversation_id` when present, else minted by
+            /// the server at skill-chain pre-init.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            conversation_id: Option<Uuid>,
+            /// The task (skill-chain run) that produced this report.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            task_id: Option<Uuid>,
+            /// Workspace scope of the originating chain, when known.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            workspace_id: Option<Uuid>,
+            /// Provenance of the chain that emitted this report. `None` is the
+            /// historical user/machine-turn shape (byte-identical wire for every
+            /// pre-existing emitter). The YOLO cruise daemon's autonomous ticks
+            /// stamp [`REPORT_ORIGIN_YOLO_TICK`] so panels can present the report
+            /// as scheduled-task output (registration-carried localized title,
+            /// clock icon) instead of user chat. Boxed: the enum already carries
+            /// large inline payloads and this field is absent on the vast
+            /// majority of frames.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            provenance: Option<Box<ReportProvenance>>,
+        },
+        /// Server-bound reply to an inquiry (`AgentReport { report_type: Query }`)
+        /// sent earlier. `report_id` mirrors the original `agent_id`.
+        AgentReportReply {
+            report_id: String,
+            #[serde(default)]
+            selected_options: Vec<String>,
+            #[serde(default)]
+            custom_answer: Option<String>,
+            timestamp: String,
+        },
+        /// Server → client notice that the agent handed the turn from `from_skill`
+        /// to `to_skill`.
+        AgentTransfer {
+            agent_type: Agent,
+            agent_id: String,
+            #[serde(default)]
+            agent_number: Option<AgentBadge>,
+            from_skill: String,
+            to_skill: String,
+            #[serde(default)]
+            stream: Option<LlmStream>,
+            #[serde(default)]
+            summary: Option<String>,
+            #[serde(default)]
+            model_name: Option<String>,
+            #[serde(default)]
+            token_usage: Option<(u32, u32)>,
+        },
+        /// Server → client orchestration progress: the `SkillStage` the chain reached
+        /// and what it is running.
+        OrchestrationStatus {
+            /// Stage of the skill chain this frame reports.
+            stage: SkillStage,
+            agent: String,
+            #[serde(default)]
+            agent_type: Option<Agent>,
+            #[serde(default)]
+            tool_name: Option<String>,
+            /// Id of the tool invocation being reported; absent outside tool stages.
+            #[serde(default)]
+            call_id: Option<Uuid>,
+            /// Id of the spawning agent; absent for root chains.
+            #[serde(default)]
+            parent_agent: Option<Uuid>,
+            /// Human-readable summary of the tool arguments; absent when not reported.
+            #[serde(default)]
+            parameters_summary: Option<String>,
+        },
+        /// Server → client result of one tool run (push topic `tool_result`);
+        /// `call_id` matches the tool call reported through `OrchestrationStatus`.
+        ToolResult {
+            tool_name: String,
+            call_id: Uuid,
+            #[serde(default)]
+            parameters_summary: Option<String>,
+            result: String,
+            agent_type: Agent,
+            agent_id: String,
+            #[serde(default)]
+            agent_number: Option<AgentBadge>,
+            success: bool,
+            #[serde(default)]
+            duration_ms: Option<u64>,
+        },
+        /// Server → client PTC tool stream (push topic `tool_stream`): stdout
+        /// deltas plus keepalive for ONE tool run, `call_id` matching the tool
+        /// call reported through `OrchestrationStatus`. Stdout deltas are
+        /// line-granular where the producer can manage it; a `Heartbeat` carries
+        /// an empty `delta` and just marks the run alive. `truncated` says the
+        /// server stopped sending deltas for this call after capping the stream.
+        ToolStream {
+            /// Id of the tool invocation this stream belongs to; matches
+            /// `OrchestrationStatus.call_id`.
+            call_id: Uuid,
+            /// Monotonic per-call frame number, 0-based; a gap means a dropped
+            /// frame, and consumers keep going with what they already have.
+            seq: u64,
+            /// What this frame carries: process output or a keepalive.
+            kind: ToolStreamKind,
+            /// Stdout delta (line-granular preferred); empty on `Heartbeat`.
+            delta: String,
+            /// Last frame of this call's stream; a `ToolResult` follows it.
+            #[serde(default)]
+            is_final: bool,
+            /// The server capped this call's stream and stopped sending deltas.
+            #[serde(default)]
+            truncated: bool,
+            /// Emitting agent, same vocabulary as `ToolResult.agent_type`.
+            agent_type: Agent,
+            /// Id of the emitting agent, same vocabulary as `ToolResult.agent_id`.
+            agent_id: String,
+        },
+        /// Server → client tool invocation for the timeline (push topic
+        /// `agent_tool_call`), with arguments and the current status.
+        AgentToolCall {
+            agent_type: Agent,
+            agent_id: String,
+            tool: String,
+            #[serde(default)]
+            params: Option<serde_json::Value>,
+            #[serde(default)]
+            result: Option<String>,
+            status: String,
+        },
+        /// Server → client swarm-cursor demo projection (push topic
+        /// `swarm_cursor`): one staged visual plan for the demo overlay.
+        /// Carries the visual frames plus the audience binding — the server
+        /// routes it to the originating browser session, and the client
+        /// drops any event whose audience does not match (fail-closed).
+        /// Visual-only by contract: no page data, no real input actions.
+        SwarmCursorProjection {
+            /// Unique animation id (uuidv7); clients dedup on it.
+            animation_id: String,
+            /// Monotonic per-session sequence for ordering/dedup.
+            seq: u64,
+            /// Stage name (e.g. `panel-overview`, `chat-evidence`).
+            stage: String,
+            /// Action frames for this stage (the demo projection DSL).
+            frames: Vec<serde_json::Value>,
+            /// Cursor count (1..=12).
+            cursors: u8,
+            /// Speed multiplier (0.25..=3).
+            speed: f64,
+            /// Palette id (aurora | ember | mono | high-contrast).
+            palette: String,
+            /// Reduced-motion policy (auto | on | off).
+            reduce_motion: String,
+            /// Mode (replay | live).
+            mode: String,
+            /// Container anchor the projection is clipped to (empty = active panel).
+            #[serde(default)]
+            container: Option<String>,
+            /// Planned total duration in ms.
+            planned_ms: u64,
+            /// Audience binding: the projection is only valid for this session.
+            audience_conversation_id: String,
+            /// Audience binding: originating user id.
+            audience_user_id: String,
+            /// TTL in ms (= planned_ms + 30s live wait margin); stale plans are dropped.
+            ttl_ms: u64,
+        },
+        /// Server -> client one-way carry of the trailing `tail` text for
+        /// `agent_id`, distinct from the incremental `AgentStreamingChunk` deltas.
+        StreamingTail {
+            agent_id: String,
+            tail: String,
+        },
+        /// Server → client human-in-the-loop review request (push topic
+        /// `human_review`): the item to review plus the `review_id` to answer
+        /// with. The human answers with a separate `HumanReviewResponse` frame,
+        /// and scepter replies to THAT frame with a bare `{ok}` — this frame gets
+        /// no reply of its own.
+        HumanReviewRequest {
+            review_id: String,
+            agent_type: Agent,
+            agent_id: String,
+            title: String,
+            content: String,
+            timestamp: String,
+        },
+        /// Client → server answer to a `HumanReviewRequest`, matched by `review_id`.
+        HumanReviewResponse {
+            review_id: String,
+            choice: String,
+            comment: String,
+        },
+        /// Server → client consultation question, with preset options and the one the
+        /// agent recommends.
+        AskHumanRequest {
+            consultation_id: String,
+            agent_type: Agent,
+            agent_id: String,
+            #[serde(default)]
+            agent_number: Option<AgentBadge>,
+            question: String,
+            question_localized: String,
+            context: Option<String>,
+            options: Vec<String>,
+            recommended: Option<String>,
+            timestamp: String,
+        },
+        /// Client → server answer to an `AskHumanRequest`; the async reply is
+        /// `AskHumanReplyResponse`.
+        AskHumanReply {
+            consultation_id: String,
+            selected_options: Vec<String>,
+            custom_answer: Option<String>,
+            answered_by: AskAnswerSource,
+            timestamp: String,
+        },
+        /// Server -> client push of the auto-mode state (`enabled`, optional
+        /// `timeout_secs`) — the same payload as
+        /// `SystemNotification::AutoModeChanged`.
+        AutoModeUpdate {
+            enabled: bool,
+            timeout_secs: Option<u64>,
+        },
+        /// One-way identity announcement: a scepter-side connection declares the
+        /// device it serves so the gateway can bind the session to that device.
+        ScepterIdentity {
+            device_id: Uuid,
+        },
+        /// Blocking request for the agent roster; answered by `AgentListResponse`.
+        /// Clients on the state-tree protocol declare the `state.agents` viewport
+        /// instead of polling this method.
+        ListAgents,
+        /// Agent roster reply; the client store upserts each entry under
+        /// `state.agents.<agent_id>`.
+        AgentListResponse {
+            agents: Vec<super::super::super::agent::TuiAgentInfo>,
+        },
+        /// One-way update of a single roster entry; the client store re-upserts it
+        /// under `state.agents.<agent_id>`.
+        AgentUpdate {
+            agent: super::super::super::agent::TuiAgentInfo,
+        },
+        // ═══ Task Management ═══
+        /// One-way notice that a task/issue pair was created (push topic `task`).
+        TaskCreated {
+            task_id: Uuid,
+            issue_id: Uuid,
+            title: String,
+            #[serde(default)]
+            description: Option<String>,
+            assigned_agent: Option<Agent>,
+            #[serde(default)]
+            parent_task_id: Option<Uuid>,
+            #[serde(default)]
+            badge: Option<AgentBadge>,
+            /// Topic correlation: the conversation this task was spawned
+            /// for, when the spawning chain knows one.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            conversation_id: Option<Uuid>,
+            /// Task Decompose estimate for this task, in degrees, when the
+            /// spawning chain produced one (chest reserves against it).
+            /// Absent on senders that do not estimate: old payloads and old
+            /// receivers stay wire-compatible in both directions.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            estimated_degrees: Option<i64>,
+        },
+        /// One-way task progress update (push topic `task`): `status` plus `progress`
+        /// in percent. Senders with fresh task metadata attach it here so live
+        /// consumers do not have to wait for the next tree snapshot. Every
+        /// metadata field is optional: old senders omit them, and a status
+        /// transition without fresh accounting or window readings must leave the
+        /// consumer's last known usage/model/occupancy untouched.
+        TaskStatusUpdate {
+            task_id: Uuid,
+            status: crate::TaskStatus,
+            progress: u8,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            token_usage: Option<(u32, u32)>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            model_name: Option<String>,
+            /// Widest single provider prompt for the task's current generation,
+            /// in input tokens. `Some` = a fresh occupancy reading;
+            /// `None`/absent = a status-only update, so consumers keep the
+            /// reading they already show. Optional like `token_usage`: old
+            /// senders omit the key.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            window_occupancy_tokens: Option<u32>,
+            /// Context window of the task's model, in tokens, matching
+            /// `ModelEntry.context_window`. `None`/absent = the window size is
+            /// unknown to the sender; consumers keep their catalog fallback.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            window_tokens: Option<u64>,
+        },
+        /// A task's estimate was updated after creation (S2c: the skill chain
+        /// refines its estimate). Wire consumers use this to adjust reserves;
+        /// consumers reading the value must use `!= null` — `Some(0)` is a
+        /// legitimate zero-cost estimate, not "no estimate".
+        TaskEstimateUpdated {
+            task_id: Uuid,
+            #[serde(default)]
+            estimated_degrees: Option<i64>,
+        },
+        // ═══ LLM Provider Configuration ═══
+        /// Register a new LLM provider (name, credential, endpoint, default model);
+        /// answered by `LlmProviderConfigured`.
+        ConfigureLlmProvider {
+            provider_name: String,
+            api_key: String,
+            api_endpoint: Option<String>,
+            default_model: String,
+            provider_type: String,
+        },
+        /// Outcome of `ConfigureLlmProvider`.
+        LlmProviderConfigured {
+            provider_name: String,
+            success: bool,
+            error: Option<String>,
+        },
+        /// Change a provider's display name; answered by `ProviderRenamed`.
+        RenameProvider {
+            provider_name: String,
+            new_display_name: String,
+        },
+        /// Outcome of `RenameProvider`.
+        ProviderRenamed {
+            provider_name: String,
+            new_display_name: String,
+            success: bool,
+            error: Option<String>,
+        },
+        /// Patch a provider's credential and/or endpoint; absent members stay
+        /// unchanged. Answered by `ProviderEdited`.
+        EditProvider {
+            provider_name: String,
+            api_key: Option<String>,
+            api_endpoint: Option<String>,
+        },
+        /// Outcome of `EditProvider`.
+        ProviderEdited {
+            provider_name: String,
+            success: bool,
+            error: Option<String>,
+        },
+        /// Remove a provider configuration by name; answered by `ProviderDeleted`.
+        DeleteProvider {
+            provider_name: String,
+        },
+        /// Outcome of `DeleteProvider`.
+        ProviderDeleted {
+            provider_name: String,
+            success: bool,
+            error: Option<String>,
+        },
+        /// Request the configured-provider catalogue; answered by
+        /// `ConfiguredProvidersList`.
+        ListConfiguredProviders,
+        /// The configured-provider catalogue.
+        ConfiguredProvidersList {
+            providers: Vec<super::super::super::provider::ConfiguredProvider>,
+        },
+        /// Update one model's provider configuration (endpoint, context window,
+        /// pricing, quotas, modality flags); absent members stay unchanged. Answered
+        /// by `ModelProviderConfigUpdated`.
+        UpdateModelProviderConfig {
+            provider_name: String,
+            display_name: Option<String>,
+            endpoint_url: Option<String>,
+            model_id: Option<String>,
+            context_window: Option<u64>,
+            compression_threshold: Option<u64>,
+            usage_type: Option<String>,
+            price_input: Option<f64>,
+            price_cache_input: Option<f64>,
+            price_output: Option<f64>,
+            period_reset_hours: Option<u64>,
+            period_data_limit: Option<u64>,
+            period_request_limit: Option<u64>,
+            supports_image: Option<bool>,
+            supports_audio: Option<bool>,
+            supports_video: Option<bool>,
+            can_reason: Option<bool>,
+        },
+        /// Outcome of `UpdateModelProviderConfig`.
+        ModelProviderConfigUpdated {
+            provider_name: String,
+            success: bool,
+            error: Option<String>,
+        },
+        /// Probe an endpoint/credential pair with the given wire `protocol`; answered
+        /// by `EndpointValidated`.
+        ValidateEndpoint {
+            provider_name: String,
+            api_endpoint: String,
+            api_key: Option<String>,
+            protocol: GenProtocol,
+        },
+        /// Result of `ValidateEndpoint`: reachability plus measured latency or the
+        /// probe error.
+        EndpointValidated {
+            provider_name: String,
+            is_reachable: bool,
+            latency_ms: Option<u64>,
+            error: Option<String>,
+        },
+        /// Query usage-period accounting for one user (`user_id` absent = all users);
+        /// answered by `UsagePeriodResponse`.
+        UsagePeriodQuery {
+            user_id: Option<String>,
+            period_types: Vec<super::super::super::provider::PeriodType>,
+        },
+        /// Usage-period rows answering `UsagePeriodQuery`.
+        UsagePeriodResponse {
+            data: Vec<super::super::super::provider::UsagePeriodData>,
+        },
+        /// One-way push of refreshed usage-period rows, so clients need not poll.
+        UsagePeriodUpdate {
+            data: Vec<super::super::super::provider::UsagePeriodData>,
+        },
+        // ═══ State Sync / Snapshots ═══
+        /// Blocking request for a full state snapshot; answered by the `FullSnapshot`
+        /// method, which has no variant in this enum.
+        RequestFullSnapshot,
+        /// One-way field-level agent increment from entelecheia: each patch carries
+        /// `agent_id` plus only the changed fields, and the client store replaces
+        /// them one by one under `state.agents.<agent_id>`.
+        AgentPatch {
+            patches: Vec<super::super::super::snapshot::AgentPatch>,
+        },
+        /// One-way full agent snapshot, applied as the authoritative agent state for
+        /// its scope.
+        AgentSnapshot {
+            snapshot: super::super::super::snapshot::AgentSnapshot,
+        },
+        /// Blocking request for the global snapshot; answered by `GlobalSnapshot`.
+        RequestGlobalSnapshot,
+        /// One-way global snapshot (versioned agents, containers and active tasks).
+        GlobalSnapshot {
+            snapshot: super::super::super::snapshot::GlobalSnapshot,
+        },
+        /// One-way snapshot of the model catalogue the client renders.
+        ModelsSnapshot {
+            models: Vec<super::super::super::snapshot::ModelInfo>,
+        },
+        /// One-way snapshot of the provider entries the client renders.
+        ProvidersSnapshot {
+            providers: Vec<super::super::super::snapshot::ProviderInfo>,
+        },
+        /// One-way container increments applied by the client container store.
+        ContainerPatch {
+            patches: Vec<super::super::super::snapshot::ContainerPatch>,
+        },
+        /// Blocking request for the container snapshot; answered by `ContainerSnapshot`.
+        RequestContainerSnapshot,
+        /// One-way versioned container snapshot.
+        ContainerSnapshot {
+            snapshot: super::super::super::snapshot::ContainerSnapshot,
+        },
+        /// One-way task increments applied by the client task store.
+        TaskPatch {
+            patches: Vec<super::super::super::snapshot::TaskPatch>,
+        },
+        /// Blocking request for the task snapshot; answered by `TasksSnapshot`.
+        RequestTasksSnapshot,
+        /// One-way versioned task snapshot.
+        TasksSnapshot {
+            snapshot: super::super::super::snapshot::TasksSnapshot,
+        },
+        /// Blocking request for one agent VM's introspection snapshot; answered by
+        /// `VmSnapshot`.
+        RequestVmSnapshot {
+            agent_type: Agent,
+            agent_id: String,
+        },
+        /// One-way VM snapshot of one agent: interpreter globals, container info, the
+        /// available tools and the operation log.
+        VmSnapshot {
+            agent_id: String,
+            globals: serde_json::Value,
+            container_info: Option<CosmosContainerInfo>,
+            tool_list: Vec<String>,
+            op_log: Vec<CosmosOperationLogEntry>,
+        },
+        // ═══ Agent Lifecycle (continued) ═══
+        /// Client -> server request asking `agent_id` to run again, carrying the
+        /// `attempt` counter the server uses to bound retries.
+        RetryAgentRequest {
+            agent_id: String,
+            attempt: u32,
+        },
+        /// Client -> server, payload-free: asks the server to undo the last agent
+        /// turn of the session.
+        UndoRequest,
+        // ═══ Config Filesystem ═══
+        /// Blocking request for the provider configuration read from disk; answered by
+        /// `ProvidersFromFsResponse`.
+        GetProvidersFromFs,
+        /// Provider files discovered in the on-disk config store.
+        ProvidersFromFsResponse {
+            providers: Vec<super::super::super::config_fs::ProviderFsInfo>,
+        },
+        /// Blocking request for the model configuration read from disk; answered by
+        /// `ModelsFromFsResponse`.
+        GetModelsFromFs,
+        /// Model files discovered in the on-disk config store.
+        ModelsFromFsResponse {
+            models: Vec<super::super::super::config_fs::ModelFsInfo>,
+        },
+        /// Ask the server to re-read one provider's configuration from disk
+        /// (`provider_id`) without editing it.
+        ReloadProviderConfig {
+            provider_id: String,
+        },
+        /// Ask the server to re-read one model's configuration from disk
+        /// (`provider_id` + `model_id`).
+        ReloadModelConfig {
+            provider_id: String,
+            model_id: String,
+        },
+        /// Blocking request for the on-disk user configuration; answered by
+        /// `UserConfigResponse`.
+        GetUserConfig,
+        /// The user configuration as read from disk.
+        UserConfigResponse {
+            config: super::super::super::config_fs::UserInfo,
+        },
+        /// Write the supplied user configuration back to disk; `config` replaces the
+        /// stored value.
+        UpdateUserConfig {
+            config: super::super::super::config_fs::UserInfo,
+        },
+        /// Ask the server to re-read the user configuration from disk.
+        ReloadUserConfig,
+        /// Ask the server to re-read every agent configuration from disk.
+        ReloadAllAgentConfigs,
+        /// Ask the server to re-read one agent's configuration (`agent_name`).
+        ReloadAgentConfig {
+            agent_name: String,
+        },
+        /// Request the stored API-key registry; answered by `KeysListResponse`.
+        ListKeys,
+        /// The stored API-key entries.
+        KeysListResponse {
+            keys: Vec<super::super::super::config_fs::KeyInfo>,
+        },
+        /// Store or replace one provider's credential, with optional metadata.
+        SaveApiKey {
+            provider: String,
+            api_key: String,
+            metadata: Option<super::super::super::config_fs::KeyMetadata>,
+        },
+        /// Delete one provider's stored credential.
+        DeleteApiKey {
+            provider: String,
+        },
+        /// Request the metadata of one provider's stored credential; answered by
+        /// `ApiKeyInfoResponse`.
+        GetApiKeyInfo {
+            provider: String,
+        },
+        /// Metadata of the requested stored credential.
+        ApiKeyInfoResponse {
+            info: super::super::super::config_fs::KeyInfo,
+        },
+        // ═══ Semantic Search ═══
+        /// Semantic-search query: free text, a source filter and a score floor;
+        /// answered by `SearchResponse`.
+        SearchRequest {
+            query: String,
+            #[serde(default = "default_search_limit")]
+            limit: u64,
+            /// Optional source filter (e.g. "report", "knowledge").
+            source: Option<String>,
+            #[serde(default)]
+            min_score: f64,
+        },
+        /// Semantic-search hits for the preceding `SearchRequest`.
+        SearchResponse {
+            response: super::super::super::search::SearchResponse,
+        },
+        // ═══ Long-term Memory ═══
+        /// Store a node into the long-term memory service (Philia).
+        MemoryStoreRequest {
+            text: String,
+            node_type: String,
+            #[serde(default)]
+            source_episode_id: Option<String>,
+            #[serde(default)]
+            related_node_ids: Option<Vec<String>>,
+            #[serde(default)]
+            properties: Option<std::collections::HashMap<String, String>>,
+            /// The ownership scope of the stored memory (see
+            /// `plana_celestia_types::tools::philia::MemoryStoreParams::scope`).
+            #[serde(default)]
+            scope: Option<String>,
+        },
+        /// Id assigned to the stored memory node.
+        MemoryStoreResponse {
+            node_id: String,
+        },
+        /// Semantic long-term memory query.
+        MemoryQueryRequest {
+            query: String,
+            #[serde(default = "default_search_limit")]
+            limit: u64,
+            #[serde(default)]
+            graph_depth: Option<u64>,
+            #[serde(default)]
+            node_type_filter: Option<String>,
+            #[serde(default)]
+            subgraph: Option<bool>,
+            /// Read-side scope restriction (see
+            /// `plana_celestia_types::tools::philia::MemoryQueryParams::scopes`).
+            #[serde(default)]
+            scopes: Option<Vec<String>>,
+        },
+        /// Memory query result set plus the total hit count.
+        MemoryQueryResponse {
+            query: String,
+            total: usize,
+            results: Vec<plana_celestia_types::tools::philia::MemoryQueryItem>,
+        },
+        /// Delete a stored memory node by id.
+        MemoryDeleteRequest {
+            node_id: String,
+        },
+        /// Whether the node existed and was removed.
+        MemoryDeleteResponse {
+            deleted: bool,
+        },
+        // ═══ Conversation History (lazy-loaded reports) ═══
+        /// Emitted once when the server creates a conversation for the active task,
+        /// so the client can later request paginated message history.
+        ConversationStarted {
+            conversation_id: Uuid,
+        },
+        /// Paginated request for the newest messages of one conversation; answered by
+        /// `MessagesResponse`.
+        RequestRecentMessages {
+            conversation_id: Uuid,
+            /// The workspace the caller is bound to — the per-workspace scope
+            /// key for the GLOBAL branch (nil conversation). Absent on older
+            /// callers (serde default), which keeps the scepter-wide tail.
+            #[serde(default)]
+            workspace_id: Option<Uuid>,
+            #[serde(default = "default_history_limit")]
+            limit: u64,
+        },
+        /// Paginated request for messages older than the `before_created_at` cursor;
+        /// answered by `MessagesResponse`.
+        RequestOlderMessages {
+            conversation_id: Uuid,
+            /// ISO-8601 cursor: load messages created strictly before this time.
+            before_created_at: String,
+            #[serde(default = "default_history_limit")]
+            limit: u64,
+        },
+        /// One page of conversation history.
+        MessagesResponse {
+            conversation_id: Uuid,
+            page: super::super::super::history::MessagesPage,
+        },
+        // ═══ Knowledge Base ═══
+        /// Run one knowledge-base creation request; answered by
+        /// `CreateKnowledgeBaseResponse`.
+        CreateKnowledgeBase {
+            request: super::super::super::knowledge_base::CreateKnowledgeBaseRequest,
+        },
+        /// Result of the wrapped knowledge-base creation request.
+        CreateKnowledgeBaseResponse {
+            response: super::super::super::knowledge_base::CreateKnowledgeBaseResponse,
+        },
+        /// Add a document to a knowledge base.
+        AddDocument {
+            request: super::super::super::knowledge_base::AddDocumentRequest,
+        },
+        /// Result of the wrapped add-document request.
+        AddDocumentResponse {
+            response: super::super::super::knowledge_base::AddDocumentResponse,
+        },
+        /// Query one knowledge base for relevant chunks.
+        QueryKnowledgeBase {
+            request: super::super::super::knowledge_base::QueryKnowledgeBaseRequest,
+        },
+        /// Retrieved chunks plus the wrapped query result.
+        QueryKnowledgeBaseResponse {
+            response: super::super::super::knowledge_base::QueryKnowledgeBaseResponse,
+        },
+        /// Create a knowledge-base subscription (source plus schedule).
+        CreateSubscription {
+            request: super::super::super::knowledge_base::CreateSubscriptionRequest,
+        },
+        /// Result of the wrapped subscription creation.
+        CreateSubscriptionResponse {
+            response: super::super::super::knowledge_base::CreateSubscriptionResponse,
+        },
+        /// Trigger one manual sync of a knowledge-base subscription.
+        SyncSubscription {
+            request: super::super::super::knowledge_base::SyncSubscriptionRequest,
+        },
+        /// Result of the wrapped subscription sync.
+        SyncSubscriptionResponse {
+            response: super::super::super::knowledge_base::SyncSubscriptionResponse,
+        },
+        /// Remove a knowledge-base subscription by id.
+        DeleteSubscription {
+            subscription_id: Uuid,
+        },
+        /// Result of the wrapped subscription deletion.
+        DeleteSubscriptionResponse {
+            response: super::super::super::knowledge_base::DeleteSubscriptionResponse,
+        },
+        /// Fetch one knowledge base by id.
+        GetKnowledgeBase {
+            knowledge_base_id: Uuid,
+        },
+        /// The knowledge base when the id is known; `None` otherwise.
+        GetKnowledgeBaseResponse {
+            knowledge_base: Option<super::super::super::knowledge_base::KnowledgeBaseInfo>,
+        },
+        /// List knowledge bases, optionally filtered.
+        ListKnowledgeBases {
+            filters: Option<super::super::super::knowledge_base::KnowledgeBaseFilters>,
+        },
+        /// Knowledge bases matching the filter.
+        ListKnowledgeBasesResponse {
+            knowledge_bases: Vec<super::super::super::knowledge_base::KnowledgeBaseInfo>,
+        },
+        /// Delete a knowledge base by id.
+        DeleteKnowledgeBase {
+            knowledge_base_id: Uuid,
+        },
+        /// Result of the wrapped knowledge-base deletion.
+        DeleteKnowledgeBaseResponse {
+            response: super::super::super::knowledge_base::DeleteKnowledgeBaseResponse,
+        },
+        // ═══ Workspace ═══
+        /// Open (resolve and attach) a workspace by URI; answered by
+        /// `OpenWorkspaceResponse`.
+        OpenWorkspace {
+            uri: String,
+            /// Additional workspace URIs provisioned into the SAME workspace:
+            /// each is resolved against the opened workspace's resolved path
+            /// (git remotes clone into a subdirectory of it). `None` keeps the
+            /// single-source open; older receivers that don't know the field
+            /// drop it silently (serde internally-tagged enums ignore unknown
+            /// keys), so the field is additively wire-safe both ways.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            extra_sources: Option<Vec<String>>,
+            /// Edge node the primary source was discovered through. Routing and
+            /// provenance metadata only: it never enters the workspace URI or the
+            /// workspace UUID, so existing `noa://`/`git://` identifiers stay
+            /// byte-stable. Carries no secrets and no URLs. Older senders omit it
+            /// (serde defaults to `None`), so the field is additively wire-safe
+            /// both ways.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            origin_node_id: Option<String>,
+            /// Per-extra origin, one slot per `extra_sources` entry, aligned
+            /// index-for-index. Each slot is independently optional on purpose:
+            /// a mixed git/noa/polemos source list needs no empty-string sentinel
+            /// for the sources that have no origin. Length alignment against
+            /// `extra_sources` is enforced by
+            /// `plana_core::canonicalize_aligned_origin_node_ids` at the consuming
+            /// engine boundary — never silently padded or truncated. The engine
+            /// persists/routes by the returned trimmed slots, not these raw strings.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            extra_origin_node_ids: Option<Vec<Option<String>>>,
+        },
+        /// Result of `OpenWorkspace`, carrying the new workspace id on success.
+        OpenWorkspaceResponse {
+            success: bool,
+            workspace_id: Option<Uuid>,
+            #[serde(default)]
+            error: Option<String>,
+        },
+        /// One-way workspace status push: display name, connection kind, resolved path,
+        /// remote URL, branch and host.
+        WorkspaceStatus {
+            workspace_id: Uuid,
+            display_name: Option<String>,
+            connection_kind: String,
+            resolved_path: Option<String>,
+            remote_url: Option<String>,
+            branch: Option<String>,
+            host_id: Option<String>,
+        },
+        /// Blocking request for the workspace status; answered by `WorkspaceStatus`.
+        RequestWorkspaceStatus,
+        /// Blocking request for the bridge-device roster; the roster comes back
+        /// as a bare `{devices: [...]}` result on this frame's id (`roster_reply`
+        /// sends the legacy `PolemosDeviceList` push only when the caller sends
+        /// no id). Clients on the state-tree protocol declare the
+        /// `state.devices` viewport instead of polling this method.
+        ListPolemosDevices,
+        /// One-way bridge-device roster push (scepter); the client store keys each
+        /// entry under `state.devices.<node_id>`.
+        PolemosDeviceList {
+            devices: Vec<PolemosDeviceInfo>,
+        },
+        /// Register a bridge device with the gateway (host id, address, optional
+        /// workspace path); answered by `RegisterPolemosDeviceResponse`.
+        RegisterPolemosDevice {
+            host_id: String,
+            address: String,
+            workspace_path: Option<String>,
+        },
+        /// Result of `RegisterPolemosDevice`, echoing the stored device entry.
+        RegisterPolemosDeviceResponse {
+            success: bool,
+            error: Option<String>,
+            device: Option<PolemosDeviceInfo>,
+            /// Per-node credential minted by the approval, in clear, exactly once.
+            ///
+            /// The operator's approval is what authorises a paired node to appear in
+            /// the workspace source picker, and this is the only channel that
+            /// carries the proof back to that node: the pairing request table
+            /// deliberately stores no secret and no hash, and the node is the one
+            /// party that can keep it. The value is therefore returned here, at
+            /// approval time, and is absent on every later read of the entry.
+            ///
+            /// Absent when the caller is not entitled to it — a re-registration of
+            /// a node that already has a secret, since re-issuing would silently
+            /// rotate a credential the node is still using. Peers that predate this
+            /// field simply never emit it, and ignore it if they receive it.
+            ///
+            /// Consumer rule: an empty string is treated as "not supplied", never
+            /// as a credential, so a caller that fills the `Some` arm with `""`
+            /// cannot authenticate anything.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            registration_secret: Option<String>,
+        },
+        // ── Industrial push events (scepter → shittim-chest) ──────────
+        /// One-way telemetry push (scepter → shittim-chest webui), in single-reading
+        /// or batch form.
+        IndustrialTelemetryPush {
+            /// Single-reading form; senders that batch set it to `null` and fill `readings`.
+            reading: Option<IndustrialSensorReading>,
+            /// Batch form; absent on senders that push one reading at a time.
+            #[serde(default)]
+            readings: Option<Vec<IndustrialSensorReading>>,
+        },
+        /// One-way alarm push carrying one breach or clear event.
+        IndustrialAlarmPush {
+            event: IndustrialAlarmEvent,
+        },
+        /// One-way discovery progress push, mirroring `IndustrialDiscoveryProgress`.
+        IndustrialDiscoveryPush {
+            session_id: String,
+            phase: IndustrialDiscoveryPhase,
+            message: String,
+            found_devices: u64,
+            progress_percent: u32,
+            #[serde(default)]
+            raw_findings: Option<serde_json::Value>,
+        },
+        // ── Dashboard push events (P3#A4: agent → webui panels) ─────────
+        // Payloads match the shittim-chest webui handlers
+        // (`useWebSocketHandlers.ts`): layout_id (layoutId alias), widget_id
+        // (widgetId alias), op ("create" | "update" | "delete"). Layout and
+        // widget bodies travel as opaque JSON the agent constructs.
+        /// One-way dashboard descriptor push (agent → webui panel): replaces the panel
+        /// layout named by `layout_id`.
+        DashboardLayoutPush {
+            layout_id: String,
+            /// Full dashboard descriptor ({title, subtitle?, widgets[]}).
+            layout: serde_json::Value,
+        },
+        /// One-way widget data push for a dashboard layout.
+        ViewDataPush {
+            layout_id: String,
+            widget_id: String,
+            /// Per-widget data payload ({columns/rows}, {items}, …).
+            data: serde_json::Value,
+            /// false = shallow-merge into existing data (incremental).
+            #[serde(default)]
+            full_replace: bool,
+        },
+        /// One-way widget create/update/delete on an existing layout (`op`).
+        ViewInstancePush {
+            layout_id: String,
+            /// "create" | "update" | "delete".
+            op: String,
+            /// Widget descriptor ({id, type, title?, source, span?, …}).
+            widget: serde_json::Value,
+        },
+        // ── Pipeline execution progress (P3#C2 streaming) ────────────────
+        // Streamed from the chest backend while a media pipeline runs so the
+        // webui can update node states without polling pipeline.history.
+        /// One-way media-pipeline progress push from the chest backend, per node, so
+        /// the webui need not poll `pipeline.history`.
+        PipelineProgress {
+            run_id: String,
+            /// Node id currently reporting progress.
+            node_id: String,
+            /// Node status: "running" | "complete" | "error" | "skipped".
+            status: String,
+            /// 0–1 progress (running nodes).
+            #[serde(default)]
+            progress: f64,
+            /// Error message (status == "error").
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            error: Option<String>,
+        },
+        /// One-way terminal push for a pipeline run: completed and failed node counts.
+        PipelineDone {
+            run_id: String,
+            completed: u32,
+            failed: u32,
+        },
+        /// One-way write-approval request push; the operator UI echoes `request_id`
+        /// back through `industrial.approveWrite`.
+        IndustrialWriteApprovalPush {
+            /// Matches `WriteApprovalRequest::request_id` — the operator UI
+            /// must echo this back in `industrial.approveWrite` so the resolver
+            /// can wake the awaiting producer. `#[serde(default)]` keeps older
+            /// clients parseable.
+            #[serde(default)]
+            request_id: String,
+            station_id: String,
+            protocol: String,
+            address: String,
+            field_name: String,
+            current_value: f64,
+            proposed_value: f64,
+            unit: String,
+            reason: String,
+            agent: String,
+            risk_level: WriteApprovalRisk,
+        },
+        /// Ask the server to switch the session to another workspace; answered by
+        /// `SwitchWorkspaceResponse`.
+        SwitchWorkspace {
+            workspace_id: Uuid,
+        },
+        /// Result of `SwitchWorkspace`, echoing the workspace that is now active.
+        SwitchWorkspaceResponse {
+            success: bool,
+            workspace_id: Uuid,
+            error: Option<String>,
+        },
+        /// Client -> server: reports the client's current directory `path`,
+        /// optionally scoped by `device_id` / `device_type`.
+        SetClientCwd {
+            path: String,
+            #[serde(default)]
+            device_id: Option<Uuid>,
+            #[serde(default)]
+            device_type: Option<String>,
+        },
+        /// Upload one batch of files into a workspace; `batch_index`/`batch_total`
+        /// frame the transfer and each batch is answered by `PushWorkspaceFilesAck`.
+        PushWorkspaceFiles {
+            workspace_id: Uuid,
+            files: Vec<FilePayload>,
+            base_path: String,
+            #[serde(default)]
+            batch_index: u32,
+            #[serde(default)]
+            batch_total: u32,
+        },
+        /// Per-batch acknowledgement of `PushWorkspaceFiles`: accepted count or error.
+        PushWorkspaceFilesAck {
+            workspace_id: Uuid,
+            batch_index: u32,
+            accepted: u32,
+            error: Option<String>,
+        },
+        /// Ask the peer to send workspace files matching the globs (minus the exclude
+        /// patterns); the files travel back as `PushWorkspaceFiles` batches.
+        RequestWorkspaceFiles {
+            workspace_id: Uuid,
+            glob_patterns: Vec<String>,
+            #[serde(default)]
+            exclude_patterns: Vec<String>,
+        },
+        /// Server -> client push announcing that `workspace_id` is ready, naming
+        /// the `container_id` backing it.
+        WorkspaceReady {
+            workspace_id: Uuid,
+            container_id: Option<String>,
+        },
+        // ═══ Noa Workspace ═══
+        /// NOA round trip step 1 (scepter → client): open `remote_name`/`remote_path`
+        /// as a NOA workspace.
+        RequestNoaHandshake {
+            workspace_id: Uuid,
+            remote_name: String,
+            remote_path: String,
+        },
+        /// NOA round trip step 2 (client → scepter): the client's view of the
+        /// workspace — repo id, current branch, whether NOA was initialized.
+        NoaHandshakeResponse {
+            workspace_id: Uuid,
+            repo_id: String,
+            current_branch: String,
+            #[serde(default)]
+            noa_initialized: bool,
+            #[serde(default)]
+            gitignore_updated: bool,
+        },
+        /// NOA round trip step 3 (scepter → client): branch picker with the candidate
+        /// branches, a suggestion and the reason for it.
+        NoaAuthRequest {
+            workspace_id: Uuid,
+            branches: Vec<String>,
+            suggested_branch: String,
+            reason: String,
+        },
+        /// NOA round trip step 4 (client → scepter): the branch the user picked and
+        /// whether they approved it.
+        NoaAuthResponse {
+            workspace_id: Uuid,
+            selected_branch: String,
+            #[serde(default)]
+            branch_base: Option<String>,
+            #[serde(default)]
+            approved: bool,
+        },
+        /// NOA terminal event (scepter → client): the workspace is ready on `branch`
+        /// at `snapshot_id`.
+        NoaReady {
+            workspace_id: Uuid,
+            branch: String,
+            snapshot_id: String,
+        },
+        /// Bidirectional NOA event batch exchanged after `NoaReady`; `direction` names
+        /// the sending side.
+        NoaEventSync {
+            workspace_id: Uuid,
+            events: Vec<NoaEvent>,
+            #[serde(default)]
+            direction: Option<String>,
+        },
+        /// Acknowledgement of a `NoaEventSync` batch, naming the last event id the
+        /// sender consumed.
+        NoaEventSyncAck {
+            workspace_id: Uuid,
+            last_event_id: String,
+        },
+        // ═══ File Browsing ═══
+        // List/read files inside a container (#demiurge / #NNN), on a host, or in
+        // a workspace checkout. The node-list container cards, the Bridge Network
+        // cards and the workspace browser all open this same file browser.
+        /// List one directory level of a target. Scepter's raw-method arm sends
+        /// the listing as a bare `{target, path, entries}` result on this frame's
+        /// id (the `FileTree` payload shape, not a typed `FileTree` frame), so
+        /// there is no typed reply variant to pair.
+        RequestFileTree {
+            target: FileTarget,
+            #[serde(default)]
+            path: String,
+        },
+        /// Payload shape of a directory listing reply for the requested target
+        /// and path. The live reply to `RequestFileTree` is a bare result on the
+        /// request id; this frame carries the same shape but is not what the
+        /// server emits.
+        FileTree {
+            target: FileTarget,
+            path: String,
+            entries: Vec<FileTreeEntry>,
+        },
+        /// Read one text file of a target (capped server-side). Scepter's
+        /// raw-method arm sends `{target, path, content, size, truncated}` as a
+        /// bare result on this frame's id (the `FileRead` payload shape, not a
+        /// typed `FileRead` frame), so there is no typed reply variant to pair.
+        RequestFileRead {
+            target: FileTarget,
+            path: String,
+        },
+        /// File-content payload shape; `truncated` marks a body cut at the server
+        /// cap. The live reply to `RequestFileRead` is a bare result on the
+        /// request id; this frame carries the same shape but is not what the
+        /// server emits.
+        FileRead {
+            target: FileTarget,
+            path: String,
+            content: String,
+            size: u64,
+            #[serde(default)]
+            truncated: bool,
+        },
+        // ═══ Bridge Network ═══
+        RequestBridgeNetwork {},
+        /// Host/workspace roster reply (or push) answering `RequestBridgeNetwork`.
+        BridgeNetwork {
+            hosts: Vec<HostMetrics>,
+            workspaces: Vec<WorkspaceNode>,
+        },
+        // ═══ System / UI Control ═══
+        /// Server -> client push recording a badge moving from
+        /// `previous_llm_session_id` / `previous_container_id` to the current pair,
+        /// correlated by `transition_uuid`.
+        BadgeTransition {
+            previous_llm_session_id: String,
+            current_llm_session_id: String,
+            previous_container_id: String,
+            current_container_id: String,
+            transition_uuid: Uuid,
+            linked_session_uuid: Option<Uuid>,
+        },
+        /// One-way system notification push (push topic `system_notification`).
+        SystemMessage {
+            notification: SystemNotification,
+            timestamp: String,
+        },
+        /// Ask the server to control the bundled web UI (start/stop/...); answered by
+        /// `WebUiControlResponse`.
+        WebUiControl {
+            command: String,
+        },
+        /// Result of `WebUiControl`, carrying the UI URL when it is running.
+        WebUiControlResponse {
+            command: String,
+            success: bool,
+            message: String,
+            url: Option<String>,
+        },
+        /// One-way web-UI status push: running flag, URL and container id.
+        WebUiStatus {
+            running: bool,
+            url: Option<String>,
+            container_id: Option<String>,
+        },
+        /// Blocking request for the web-UI status; answered by `WebUiStatus`.
+        RequestWebUiStatus,
+        // ═══ Authentication ═══
+        /// Authenticate a user with username and password; answered by
+        /// `AuthLoginResponse`.
+        AuthLogin {
+            username: String,
+            password: String,
+        },
+        /// Login result: token, session and profile on success, `error` otherwise.
+        AuthLoginResponse {
+            ok: bool,
+            token: Option<String>,
+            session_id: Option<String>,
+            user_id: Option<String>,
+            username: Option<String>,
+            display_name: Option<String>,
+            role: Option<String>,
+            error: Option<String>,
+        },
+        /// Create a user account; answered by `AuthRegisterResponse`.
+        AuthRegister {
+            username: String,
+            password: String,
+            display_name: Option<String>,
+        },
+        /// Outcome of `AuthRegister`.
+        AuthRegisterResponse {
+            ok: bool,
+            user_id: Option<String>,
+            username: Option<String>,
+            error: Option<String>,
+        },
+        /// Request the user list; answered by `AuthListUsersResponse`.
+        AuthListUsers,
+        /// User list reply; `users` is absent when the call failed.
+        AuthListUsersResponse {
+            ok: bool,
+            users: Option<Vec<AuthUserInfo>>,
+            error: Option<String>,
+        },
+        /// Fetch one user by id; answered by `AuthGetUserResponse`.
+        AuthGetUser {
+            user_id: String,
+        },
+        /// The requested user when found, `error` otherwise.
+        AuthGetUserResponse {
+            ok: bool,
+            user: Option<AuthUserInfo>,
+            error: Option<String>,
+        },
+        /// Delete a user account by id; answered by `AuthDeleteUserResponse`.
+        AuthDeleteUser {
+            user_id: String,
+        },
+        /// Outcome of `AuthDeleteUser`.
+        AuthDeleteUserResponse {
+            ok: bool,
+            error: Option<String>,
+        },
+        /// Change one user's password, presenting the old one for verification;
+        /// answered by `AuthChangePasswordResponse`.
+        AuthChangePassword {
+            user_id: String,
+            old_password: String,
+            new_password: String,
+        },
+        /// Outcome of `AuthChangePassword`.
+        AuthChangePasswordResponse {
+            ok: bool,
+            error: Option<String>,
+        },
+        // ═══ Log Subscription ═══
+        /// Subscribe to one container's log stream (`instance_uuid`, optional `tail`
+        /// backlog); answered by `SubscribeContainerLogsResponse`.
+        SubscribeContainerLogs {
+            instance_uuid: String,
+            tail: Option<u32>,
+        },
+        /// Subscription result; `entries` seeds the client with the requested backlog.
+        SubscribeContainerLogsResponse {
+            ok: bool,
+            error: Option<String>,
+            entries: Vec<super::super::super::snapshot::LogEntryData>,
+        },
+        /// End a container log subscription by instance uuid.
+        UnsubscribeContainerLogs {
+            instance_uuid: String,
+        },
+        /// Outcome of `UnsubscribeContainerLogs`.
+        UnsubscribeContainerLogsResponse {
+            ok: bool,
+            error: Option<String>,
+        },
+        /// One-way container log line (push topic `container_logs`) for subscribers of
+        /// `instance_uuid`.
+        ContainerLogEntry {
+            instance_uuid: String,
+            entry: super::super::super::snapshot::LogEntryData,
+        },
+        /// Subscribe to the server's own log stream (optional `tail`); answered by
+        /// `SubscribeServerLogsResponse`.
+        SubscribeServerLogs {
+            tail: Option<u32>,
+        },
+        /// Subscription result; `entries` seeds the requested backlog.
+        SubscribeServerLogsResponse {
+            ok: bool,
+            error: Option<String>,
+            entries: Vec<super::super::super::snapshot::LogEntryData>,
+        },
+        /// End the server log subscription.
+        UnsubscribeServerLogs,
+        /// Outcome of `UnsubscribeServerLogs`.
+        UnsubscribeServerLogsResponse {
+            ok: bool,
+            error: Option<String>,
+        },
+        /// One-way server log line (push topic `server_logs`).
+        ServerLogEntry {
+            entry: super::super::super::snapshot::LogEntryData,
+        },
+        // ═══ YOLO Cruise Control ═══
+        /// Start YOLO cruise control (async request); answered by `YoloStartResponse`.
+        YoloStart,
+        /// Outcome of `YoloStart`.
+        YoloStartResponse {
+            ok: bool,
+            error: Option<String>,
+        },
+        /// Stop the YOLO loop (async request); answered by `YoloStopResponse`.
+        YoloStop,
+        /// Outcome of `YoloStop`.
+        YoloStopResponse {
+            ok: bool,
+            error: Option<String>,
+        },
+        /// Terminate the YOLO loop and its in-flight work (async request); answered by
+        /// `YoloTerminateResponse`.
+        YoloTerminate,
+        /// Outcome of `YoloTerminate`.
+        YoloTerminateResponse {
+            ok: bool,
+            error: Option<String>,
+        },
+        /// Async request for the YOLO loop status; answered by `YoloStatusResponse`.
+        YoloStatus,
+        /// Loop status: active flag, cycle count, start time, current cycle and the
+        /// per-tier status list.
+        YoloStatusResponse {
+            active: bool,
+            loop_count: u64,
+            started_at: Option<String>,
+            current_cycle: Option<String>,
+            #[serde(default)]
+            tiers: Vec<super::super::super::yolo::YoloTierStatus>,
+        },
+        /// Async request for the YOLO tier configuration; answered by
+        /// `YoloConfigResponse`.
+        YoloGetConfig,
+        /// Configured YOLO tiers with their intervals and tasks.
+        YoloConfigResponse {
+            tiers: Vec<super::super::super::yolo::YoloTierConfig>,
+        },
+        /// Enable or disable one tier task (`tier`, `agent`, `skill`); answered by
+        /// `YoloUpdateTaskResponse`.
+        YoloUpdateTask {
+            tier: String,
+            agent: String,
+            skill: String,
+            enabled: bool,
+        },
+        /// Outcome of `YoloUpdateTask`.
+        YoloUpdateTaskResponse {
+            ok: bool,
+            error: Option<String>,
+        },
+        /// Set one tier's loop interval in seconds; `tier` names a `YoloTaskTier`
+        /// (e.g. "periodic"). Answered by `YoloSetTierIntervalResponse`.
+        YoloSetTierInterval {
+            tier: String,
+            interval_secs: u64,
+        },
+        /// Outcome of `YoloSetTierInterval`.
+        YoloSetTierIntervalResponse {
+            ok: bool,
+            error: Option<String>,
+        },
+        /// Run one tier's tasks immediately, outside its interval; answered by
+        /// `YoloRunTierNowResponse`.
+        YoloRunTierNow {
+            tier: String,
+        },
+        /// Outcome of `YoloRunTierNow`.
+        YoloRunTierNowResponse {
+            ok: bool,
+            error: Option<String>,
+        },
+        /// One-way per-step progress of a YOLO cycle (push topic `yolo_cycle`).
+        YoloCycleStep {
+            skill: String,
+            loop_count: u64,
+            status: String,
+            #[serde(default)]
+            token_usage: Option<(u32, u32)>,
+            #[serde(default)]
+            model_name: Option<String>,
+        },
+        /// One-way terminal event of a YOLO cycle (push topic `yolo_cycle`) with its
+        /// duration.
+        YoloCycleComplete {
+            loop_count: u64,
+            duration_ms: u64,
+        },
+        /// One-way notice that a skill chain started (push topic `skill_chain`).
+        SkillChainStart,
+        /// One-way per-skill progress of a chain (push topic `skill_chain`).
+        SkillChainStep {
+            skill: String,
+            status: String,
+        },
+        /// One-way notice that a skill chain finished (push topic `skill_chain`).
+        SkillChainComplete {
+            skill: String,
+        },
+        /// One-way notice that one YOLO tier task started.
+        YoloTaskStart {
+            tier: String,
+            agent: String,
+            skill: String,
+        },
+        /// One-way notice that one YOLO tier task finished, with duration and usage.
+        YoloTaskDone {
+            tier: String,
+            agent: String,
+            skill: String,
+            duration_ms: u64,
+            #[serde(default)]
+            token_usage: Option<(u32, u32)>,
+            #[serde(default)]
+            model_name: Option<String>,
+        },
+        /// One-way notice that one YOLO tier task failed.
+        YoloTaskError {
+            tier: String,
+            agent: String,
+            skill: String,
+            error: String,
+        },
 
-    /// Read the arbiter's standing for one container instance (`instance_uuid`);
-    /// answered by `ArbiterStatusResponse`.
-    ArbiterStatus {
-        instance_uuid: String,
-    },
-    /// Arbiter status reply; `status` carries the raw authority object.
-    ArbiterStatusResponse {
-        ok: bool,
-        status: Option<serde_json::Value>,
-        error: Option<String>,
-    },
-    /// Revoke a running instance's authority through the arbiter; `delegator_id`
-    /// names the requesting authority and `reason` is kept with the lockdown.
-    ArbiterLockdown {
-        instance_uuid: String,
-        delegator_id: String,
-        reason: String,
-    },
-    /// Outcome of `ArbiterLockdown`.
-    ArbiterLockdownResponse {
-        ok: bool,
-        error: Option<String>,
-    },
-    /// Lift a lockdown and restore the instance to `target_level` (auth level
-    /// vocabulary, e.g. "L3").
-    ArbiterRestore {
-        instance_uuid: String,
-        delegator_id: String,
-        target_level: String,
-    },
-    /// Outcome of `ArbiterRestore`.
-    ArbiterRestoreResponse {
-        ok: bool,
-        error: Option<String>,
-    },
-}
+        /// Read the arbiter's standing for one container instance (`instance_uuid`);
+        /// answered by `ArbiterStatusResponse`.
+        ArbiterStatus {
+            instance_uuid: String,
+        },
+        /// Arbiter status reply; `status` carries the raw authority object.
+        ArbiterStatusResponse {
+            ok: bool,
+            status: Option<serde_json::Value>,
+            error: Option<String>,
+        },
+        /// Revoke a running instance's authority through the arbiter; `delegator_id`
+        /// names the requesting authority and `reason` is kept with the lockdown.
+        ArbiterLockdown {
+            instance_uuid: String,
+            delegator_id: String,
+            reason: String,
+        },
+        /// Outcome of `ArbiterLockdown`.
+        ArbiterLockdownResponse {
+            ok: bool,
+            error: Option<String>,
+        },
+        /// Lift a lockdown and restore the instance to `target_level` (auth level
+        /// vocabulary, e.g. "L3").
+        ArbiterRestore {
+            instance_uuid: String,
+            delegator_id: String,
+            target_level: String,
+        },
+        /// Outcome of `ArbiterRestore`.
+        ArbiterRestoreResponse {
+            ok: bool,
+            error: Option<String>,
+        },
+    }
+);
 
 #[cfg(test)]
 mod tests {
@@ -4095,14 +4100,20 @@ mod sync_method_table_tests {
         }
 
         // `mod.rs`: doc lines at enum-arm indentation, then the variant name.
-        let arm_re = Regex::new(r"^    ([A-Z][A-Za-z0-9_]*)\s*(\{|,|\(|$)").unwrap();
+        // The enum is generated by `yuuka::derive_enum!`, so its arms sit one
+        // DSL level deep (8 spaces); the scan accepts that and the plain 4-space
+        // form alike, so the prose is read whichever way the enum is declared.
+        let arm_re = Regex::new(r"^ {4,8}([A-Z][A-Za-z0-9_]*)\s*(\{|,|\(|$)").unwrap();
         let mut pending: Vec<String> = Vec::new();
         for line in TYPES_SRC.lines() {
-            if let Some(rest) = line.strip_prefix("    ///") {
+            let rest = line
+                .strip_prefix("    ///")
+                .or_else(|| line.strip_prefix("        ///"));
+            if let Some(rest) = rest {
                 pending.push(rest.trim().to_string());
                 continue;
             }
-            if line.starts_with("    //") {
+            if line.starts_with("    //") || line.starts_with("        //") {
                 continue;
             }
             if line.trim().is_empty() {
@@ -4487,6 +4498,61 @@ mod sync_method_table_tests {
         );
     }
 
+    /// serde snapshot of the generated `SyncMessage`: the 227 variant names, in
+    /// declaration order, exactly as the hand-written enum declared them. The enum
+    /// is generated by `yuuka::derive_enum!` (scripts/convert_sync_message.py); this
+    /// pin is what makes "the DSL did not change the wire" a test instead of a claim.
+    /// MUT:sync-variant-catalogue — adding, removing or reordering a variant, or
+    /// letting the generator reorder arms, turns this red.
+    #[test]
+    fn sync_variant_catalogue_matches_the_hand_written_enum() {
+        use strum::VariantNames;
+        const EXPECTED: &str = "Ping,Layer2AgentList,Layer2AgentListResponse,Layer2AgentToolTools,Layer2AgentToolResponse,Layer2AgentSkills,Layer2AgentSkillsResponse,Layer2AgentToolPrompt,Layer2AgentToolPromptResponse,Layer2AgentSkillPrompt,Layer2AgentSkillPromptResponse,PromptRegistryList,PromptRegistryListResponse,PromptRegistryGet,PromptRegistryGetResponse,CustomAgentList,CustomAgentListResponse,SubscribeCustomAgent,SubscribeCustomAgentResponse,UnsubscribeCustomAgent,UnsubscribeCustomAgentResponse,ServerVersion,ConnectHandshake,HandshakeAck,VersionMismatch,UserMessage,AgentResponse,AgentStreamingChunk,AgentThinkingStep,AgentReport,AgentReportReply,AgentTransfer,OrchestrationStatus,ToolResult,ToolStream,AgentToolCall,SwarmCursorProjection,StreamingTail,HumanReviewRequest,HumanReviewResponse,AskHumanRequest,AskHumanReply,AutoModeUpdate,ScepterIdentity,ListAgents,AgentListResponse,AgentUpdate,TaskCreated,TaskStatusUpdate,TaskEstimateUpdated,ConfigureLlmProvider,LlmProviderConfigured,RenameProvider,ProviderRenamed,EditProvider,ProviderEdited,DeleteProvider,ProviderDeleted,ListConfiguredProviders,ConfiguredProvidersList,UpdateModelProviderConfig,ModelProviderConfigUpdated,ValidateEndpoint,EndpointValidated,UsagePeriodQuery,UsagePeriodResponse,UsagePeriodUpdate,RequestFullSnapshot,AgentPatch,AgentSnapshot,RequestGlobalSnapshot,GlobalSnapshot,ModelsSnapshot,ProvidersSnapshot,ContainerPatch,RequestContainerSnapshot,ContainerSnapshot,TaskPatch,RequestTasksSnapshot,TasksSnapshot,RequestVmSnapshot,VmSnapshot,RetryAgentRequest,UndoRequest,GetProvidersFromFs,ProvidersFromFsResponse,GetModelsFromFs,ModelsFromFsResponse,ReloadProviderConfig,ReloadModelConfig,GetUserConfig,UserConfigResponse,UpdateUserConfig,ReloadUserConfig,ReloadAllAgentConfigs,ReloadAgentConfig,ListKeys,KeysListResponse,SaveApiKey,DeleteApiKey,GetApiKeyInfo,ApiKeyInfoResponse,SearchRequest,SearchResponse,MemoryStoreRequest,MemoryStoreResponse,MemoryQueryRequest,MemoryQueryResponse,MemoryDeleteRequest,MemoryDeleteResponse,ConversationStarted,RequestRecentMessages,RequestOlderMessages,MessagesResponse,CreateKnowledgeBase,CreateKnowledgeBaseResponse,AddDocument,AddDocumentResponse,QueryKnowledgeBase,QueryKnowledgeBaseResponse,CreateSubscription,CreateSubscriptionResponse,SyncSubscription,SyncSubscriptionResponse,DeleteSubscription,DeleteSubscriptionResponse,GetKnowledgeBase,GetKnowledgeBaseResponse,ListKnowledgeBases,ListKnowledgeBasesResponse,DeleteKnowledgeBase,DeleteKnowledgeBaseResponse,OpenWorkspace,OpenWorkspaceResponse,WorkspaceStatus,RequestWorkspaceStatus,ListPolemosDevices,PolemosDeviceList,RegisterPolemosDevice,RegisterPolemosDeviceResponse,IndustrialTelemetryPush,IndustrialAlarmPush,IndustrialDiscoveryPush,DashboardLayoutPush,ViewDataPush,ViewInstancePush,PipelineProgress,PipelineDone,IndustrialWriteApprovalPush,SwitchWorkspace,SwitchWorkspaceResponse,SetClientCwd,PushWorkspaceFiles,PushWorkspaceFilesAck,RequestWorkspaceFiles,WorkspaceReady,RequestNoaHandshake,NoaHandshakeResponse,NoaAuthRequest,NoaAuthResponse,NoaReady,NoaEventSync,NoaEventSyncAck,RequestFileTree,FileTree,RequestFileRead,FileRead,RequestBridgeNetwork,BridgeNetwork,BadgeTransition,SystemMessage,WebUiControl,WebUiControlResponse,WebUiStatus,RequestWebUiStatus,AuthLogin,AuthLoginResponse,AuthRegister,AuthRegisterResponse,AuthListUsers,AuthListUsersResponse,AuthGetUser,AuthGetUserResponse,AuthDeleteUser,AuthDeleteUserResponse,AuthChangePassword,AuthChangePasswordResponse,SubscribeContainerLogs,SubscribeContainerLogsResponse,UnsubscribeContainerLogs,UnsubscribeContainerLogsResponse,ContainerLogEntry,SubscribeServerLogs,SubscribeServerLogsResponse,UnsubscribeServerLogs,UnsubscribeServerLogsResponse,ServerLogEntry,YoloStart,YoloStartResponse,YoloStop,YoloStopResponse,YoloTerminate,YoloTerminateResponse,YoloStatus,YoloStatusResponse,YoloGetConfig,YoloConfigResponse,YoloUpdateTask,YoloUpdateTaskResponse,YoloSetTierInterval,YoloSetTierIntervalResponse,YoloRunTierNow,YoloRunTierNowResponse,YoloCycleStep,YoloCycleComplete,SkillChainStart,SkillChainStep,SkillChainComplete,YoloTaskStart,YoloTaskDone,YoloTaskError,ArbiterStatus,ArbiterStatusResponse,ArbiterLockdown,ArbiterLockdownResponse,ArbiterRestore,ArbiterRestoreResponse";
+        let names = SyncMessage::VARIANTS.join(",");
+        assert_eq!(
+            names, EXPECTED,
+            "variant catalogue drifted from the hand-written enum"
+        );
+    }
+
+    /// Every variant is internally tagged by its own name and no variant carries a
+    /// serde rename: for each variant name the bare frame `{"action":"<Name>"}`
+    /// either parses as a `SyncMessage` (unit and all-optional arms) or is refused
+    /// ONLY for missing required fields — never for an unknown `action`. That is the
+    /// wire-level guarantee that the generated enum spells every tag exactly as the
+    /// hand-written enum did.
+    /// MUT:sync-action-tag-equals-variant — a `rename_all`, a renamed arm or a
+    /// different `tag` spelling turns this red with an "unknown variant" refusal.
+    #[test]
+    fn every_variant_is_tagged_by_its_own_name() {
+        use strum::VariantNames;
+        let mut parsed = 0;
+        let mut missing_fields = 0;
+        for name in SyncMessage::VARIANTS {
+            let frame = serde_json::json!({ "action": name }).to_string();
+            match serde_json::from_str::<SyncMessage>(&frame) {
+                Ok(_) => parsed += 1,
+                Err(e) => {
+                    let msg = e.to_string();
+                    assert!(
+                        !msg.contains("unknown variant"),
+                        "{name}: the tag itself was not recognised: {msg}"
+                    );
+                    missing_fields += 1;
+                }
+            }
+        }
+        // Unit and all-optional arms parse from the bare frame; the rest need their
+        // required fields. Both counts are part of the pin (captured on the
+        // hand-written enum before the yuuka migration).
+        assert_eq!(
+            (parsed, missing_fields),
+            // Measured on the hand-written enum before the yuuka migration
+            // (2026-12-31) and again on the generated one: identical.
+            (32, 195),
+            "arm shape catalogue drifted"
+        );
+    }
     #[test]
     fn prose_pairings_are_what_the_table_declares() {
         // If a request's doc says `Answered by `Y'`, the table must pair it with

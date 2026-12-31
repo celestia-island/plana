@@ -76,6 +76,7 @@ plana_text = { workspace = true }
 chrono.workspace = true
 plana.workspace = true
 plana-celestia-types.workspace = true
+yuuka = { version = "^0.11" }
 regex.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
