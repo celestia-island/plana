@@ -253,7 +253,7 @@ namespace!("Sync", Sync, SyncMethod,
     // Session-secret input (2026-12-31): scepter's raw-method arm stores one
     // conversation secret and answers with an untyped
     // `{ok, conversation_id, name, replaced, scanned}` Value
-    // (`tui_connection/handlers/session_secret_handlers.rs`); chest forwards
+    // (`scepter/src/tui_connection/handlers/session_secret_handlers.rs`); chest forwards
     // it from `chat.injectSecret` (`shittim-chest/packages/chest-app/src/proxy/handlers/chat_secret.rs`).
     InjectSecret               as SyncReq,
     AgentChunkRange            as OneWay,
