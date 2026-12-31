@@ -4578,9 +4578,10 @@ mod sync_method_table_tests {
     /// attributes, then for every variant in declaration order each field with its
     /// own `#[serde(...)]` attributes and its type. Read from `TYPES_SRC` with the
     /// same two-indentation tolerance as `variant_prose()`, so the hand-written
-    /// enum and the generated DSL scan to the same table (the one rebase the
-    /// converter applies, `super::super::` -> `super::super::super::`, is undone
-    /// here). Frozen in `sync_serde_surface.txt`.
+    /// enum and the generated DSL scan to the same table: both self-path rules
+    /// the converter applies (`super::super::` -> `super::super::super::`, and
+    /// `crate::` -> `plana_state_sync::`) are folded back here. Frozen in
+    /// `sync_serde_surface.txt`.
     ///
     /// Why text and not behaviour: `every_variant_is_tagged_by_its_own_name` sees
     /// an aggregate (32 bare-parsable / 195 refused), so a load-bearing

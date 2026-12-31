@@ -24,13 +24,13 @@
 //! generic protocol foundation is re-exported wholesale as `plana`.
 #![allow(clippy::type_complexity)]
 
-/// Agent kinds, categories and per-instance state; see `AgentInfo` and `Agent`.
 // The crate's own name as a path root. `SyncMessage` is declared with
 // `yuuka::derive_enum!` + `#[macro_export]`, and the exported `auto!` helper
 // embeds its field types verbatim — `crate::` there would mean the *calling*
 // crate (clippy::crate_in_macro_def), so the declaration names this crate.
 extern crate self as plana_state_sync;
 
+/// Agent kinds, categories and per-instance state; see `AgentInfo` and `Agent`.
 pub mod agent;
 /// The in-process agent handle (`AgentContext`); deliberately not a wire type.
 pub mod agent_context;

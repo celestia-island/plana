@@ -80,7 +80,7 @@ out.append("    " + DERIVE.replace("Debug, Clone, ", ""))
 # the crate root, so downstream crates can `auto!` the type (y2 / y3).
 out.append("    #[macro_export]")
 out.append("    " + TAG)
-# yuuka drops type attributes written before #[derive]; the doc block goes after it.
+# yuuka refuses to compile type attributes written before #[derive]; the doc block goes after it.
 out.extend("    " + line for line in enum_doc)
 # `pub enum` makes yuuka emit `pub mod __SyncMessage` + `pub use __SyncMessage::*`,
 # so the generated type keeps the original path and visibility.

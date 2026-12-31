@@ -12,7 +12,7 @@
 //! let frame = auto!(SyncMessage::Ping { timestamp: 7 });
 //! ```
 //! MUT:sync-auto-exported — removing `#[macro_export]` from the DSL makes this
-//! file fail to compile with `cannot find macro __auto_SyncMessage`.
+//! file fail to compile (`unresolved import plana_state_sync::__auto_SyncMessage`).
 
 use plana_state_sync::{__auto_SyncMessage, SyncMessage};
 use yuuka::auto;
