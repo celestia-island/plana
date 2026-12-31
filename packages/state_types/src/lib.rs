@@ -81,9 +81,10 @@ pub use gateway::{
         HistoryMessage, KeyInfo, KeyMetadata, KnowledgeBaseFilters, KnowledgeBaseInfo,
         KnowledgeBaseStatus, Layer2AgentInfo, Layer2SkillInfo, Layer2ToolInfo, LogEntryData,
         MaxConcurrentInfo, MessagesPage, ModelFsInfo, ModelFsPricing, ModelInfo, NoaEvent,
-        PeriodType, ProviderCapabilitiesInfo, ProviderFsInfo, ProviderInfo, ProviderLimitsInfo,
-        QuotaInfo, RateRuleInfo, RequestState, SearchHit, SearchResponse, TaskInfo, TaskPatch,
-        TasksSnapshot, TuiAgentInfo, UsagePeriodData, UserInfo,
+        PeriodType, PromptLevel, PromptRegistryDoc, PromptRegistryItem, ProviderCapabilitiesInfo,
+        ProviderFsInfo, ProviderInfo, ProviderLimitsInfo, QuotaInfo, RateRuleInfo, RequestState,
+        SearchHit, SearchResponse, TaskInfo, TaskPatch, TasksSnapshot, TuiAgentInfo,
+        UsagePeriodData, UserInfo,
         knowledge_base::{
             AddDocumentRequest, AddDocumentResponse, CreateKnowledgeBaseRequest,
             CreateKnowledgeBaseResponse, CreateSubscriptionRequest, CreateSubscriptionResponse,

@@ -14,18 +14,21 @@ use uuid::Uuid;
 /// `plana_config::provider_crud`).
 pub use plana_config::ConfiguredProvider;
 
-/// Billing window a usage counter is tracked over. Serialized with the variant
-/// name verbatim (`"Hour5"`, `"Day7"`, `"Month1"`), and `Display` / `FromStr`
-/// round-trip on that same token rather than on the human label.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
-pub enum PeriodType {
-    /// Rolling 5-hour window; `display_name()` renders it as `5 Hours`.
-    Hour5,
-    /// Rolling 7-day window; `display_name()` renders it as `7 Days`.
-    Day7,
-    /// One-month window; `display_name()` renders it as `1 Month`.
-    Month1,
-}
+yuuka::derive_enum!(
+    #[derive(Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+    #[macro_export]
+    /// Billing window a usage counter is tracked over. Serialized with the variant
+    /// name verbatim (`"Hour5"`, `"Day7"`, `"Month1"`), and `Display` / `FromStr`
+    /// round-trip on that same token rather than on the human label.
+    pub enum PeriodType {
+        /// Rolling 5-hour window; `display_name()` renders it as `5 Hours`.
+        Hour5,
+        /// Rolling 7-day window; `display_name()` renders it as `7 Days`.
+        Day7,
+        /// One-month window; `display_name()` renders it as `1 Month`.
+        Month1,
+    }
+);
 
 impl PeriodType {
     /// Human-readable label for the window (`5 Hours` / `7 Days` / `1 Month`),
@@ -70,25 +73,29 @@ impl std::fmt::Display for PeriodType {
     }
 }
 
-/// Usage one user accumulated inside one billing window, as sent in
-/// `Sync.UsagePeriodResponse` and `Sync.UsagePeriodUpdate`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct UsagePeriodData {
-    /// User the counters belong to.
-    pub user_id: Uuid,
-    /// Window these counters cover.
-    pub period_type: PeriodType,
-    /// Start of the current window, in UTC.
-    pub start_time: DateTime<Utc>,
-    /// Tokens consumed in the window so far.
-    pub used_tokens: u64,
-    /// Spend accumulated in the window; the wire fixes no currency, so pair it
-    /// with the provider's billing currency.
-    pub cost: f64,
-    /// Remaining token allowance for the window; `None` when the payload reports
-    /// no token cap.
-    pub remaining_tokens: Option<u64>,
-    /// Remaining spend allowance for the window; `None` when the payload reports
-    /// no cost cap.
-    pub remaining_cost: Option<f64>,
-}
+yuuka::derive_struct!(
+    #[derive(Serialize, Deserialize)]
+    #[no_default]
+    #[macro_export]
+    /// Usage one user accumulated inside one billing window, as sent in
+    /// `Sync.UsagePeriodResponse` and `Sync.UsagePeriodUpdate`.
+    pub UsagePeriodData {
+        /// User the counters belong to.
+    user_id: Uuid,
+        /// Window these counters cover.
+    period_type: PeriodType,
+        /// Start of the current window, in UTC.
+    start_time: DateTime<Utc>,
+        /// Tokens consumed in the window so far.
+    used_tokens: u64,
+        /// Spend accumulated in the window; the wire fixes no currency, so pair it
+        /// with the provider's billing currency.
+    cost: f64,
+        /// Remaining token allowance for the window; `None` when the payload reports
+        /// no token cap.
+    remaining_tokens: Option<u64>,
+        /// Remaining spend allowance for the window; `None` when the payload reports
+        /// no cost cap.
+    remaining_cost: Option<f64>,
+    }
+);

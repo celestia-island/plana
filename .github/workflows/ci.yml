@@ -145,6 +145,10 @@ jobs:
           # shadow in its collision ledger — this is the gate that would
           # have caught VersionReport shipping absent (2026-10-06 audit).
           python3 scripts/check_flat_surface.py
+          # The nested SyncMessage types are declared with yuuka; their serde
+          # surface (derive list, type attrs, every field/variant with its attrs)
+          # is frozen in a fixture and must not drift silently.
+          python3 scripts/scan_nested_serde_surface.py --check
 
   verify-versions:
     name: Verify version consistency

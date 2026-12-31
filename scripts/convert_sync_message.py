@@ -19,7 +19,10 @@ attributes, field types) or rewritten by one fixed rule:
     compile attributes written before ``#[derive]``, so they cannot stay there);
   * ``Debug, Clone`` leave the derive list (yuuka always adds them itself);
   * ``super::super::`` paths in the body gain one level, because the generated
-    type lives in ``types::__SyncMessage``;
+    type lives in ``types::__SyncMessage``, and ``super::super::super::<module>::<Type>``
+    becomes ``plana_state_sync::<Type>``: the nested types are declared with yuuka in
+    the same crate and re-exported at the crate root, which is the path a consumer
+    can resolve in the exported helper arms;
   * ``crate::`` field paths become ``plana_state_sync::`` — the enum's field types
     are embedded in the exported ``auto!`` helper macro, where ``crate`` would
     mean the calling crate;
@@ -96,7 +99,11 @@ def rebase(line: str) -> str:
     # `#[macro_export]` puts field types into an exported macro body, where `crate::`
     # means the *calling* crate; the crate's own name is the only self-path that
     # resolves at a consumer's site (clippy::crate_in_macro_def guards this).
-    return line.replace(": crate::", ": plana_state_sync::")
+    line = line.replace(": crate::", ": plana_state_sync::")
+    # The nested types live with yuuka now and are re-exported at the crate root, so a
+    # sibling path becomes the crate-root path a consumer can resolve in the exported
+    # helper arms.
+    return re.sub(r"super::super::super::\w+::([A-Z]\w*)", r"plana_state_sync::\1", line)
 
 while k < len(body):
     line = body[k]

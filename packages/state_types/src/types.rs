@@ -9,43 +9,46 @@ use std::str::FromStr;
 
 pub use plana_core::ModelTier;
 
-/// Lifecycle of a task/todo record as carried in TUI snapshots and patches
-/// (`TaskInfo::status`, `TaskPatch::status_changed`, the `TaskStatusUpdate`
-/// message).
-///
-/// Wire form: `rename_all = "snake_case"`, so the unit variants are
-/// `not_started` / `in_progress` / `paused` / `completed` / `failed` /
-/// `warning`. `Waiting` is a struct variant and therefore externally tagged:
-/// `{"waiting":{"deadline":"<rfc3339>","handle":"..."}}`; the deadline goes
-/// through explicit serde functions, so it is written and parsed as RFC 3339.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TaskStatus {
-    /// Created but not picked up yet.
-    NotStarted,
-    /// Currently being worked on.
-    InProgress,
-    /// Started and then held; not terminal, so it can still resume.
-    Paused,
-    /// Finished successfully; terminal.
-    Completed,
-    /// Finished unsuccessfully; terminal.
-    Failed,
-    /// Finished with a warning the caller should look at; not terminal.
-    Warning,
-    /// Blocked on an external event until `deadline`, tracked by `handle`.
-    Waiting {
-        /// Instant after which the wait may be treated as expired, in UTC.
-        #[serde(
-            serialize_with = "serialize_datetime",
-            deserialize_with = "deserialize_datetime"
-        )]
-        deadline: chrono::DateTime<chrono::Utc>,
-        /// Opaque wait token: compared and echoed here, never interpreted.
-        /// `new_waiting` fills it with a UUID v7 string.
-        handle: String,
-    },
-}
+yuuka::derive_enum!(
+    #[derive(PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    #[macro_export]
+    /// Lifecycle of a task/todo record as carried in TUI snapshots and patches
+    /// (`TaskInfo::status`, `TaskPatch::status_changed`, the `TaskStatusUpdate`
+    /// message).
+    ///
+    /// Wire form: `rename_all = "snake_case"`, so the unit variants are
+    /// `not_started` / `in_progress` / `paused` / `completed` / `failed` /
+    /// `warning`. `Waiting` is a struct variant and therefore externally tagged:
+    /// `{"waiting":{"deadline":"<rfc3339>","handle":"..."}}`; the deadline goes
+    /// through explicit serde functions, so it is written and parsed as RFC 3339.
+    pub enum TaskStatus {
+        /// Created but not picked up yet.
+        NotStarted,
+        /// Currently being worked on.
+        InProgress,
+        /// Started and then held; not terminal, so it can still resume.
+        Paused,
+        /// Finished successfully; terminal.
+        Completed,
+        /// Finished unsuccessfully; terminal.
+        Failed,
+        /// Finished with a warning the caller should look at; not terminal.
+        Warning,
+        /// Blocked on an external event until `deadline`, tracked by `handle`.
+        Waiting {
+            /// Instant after which the wait may be treated as expired, in UTC.
+            #[serde(
+                serialize_with = "serialize_datetime",
+                deserialize_with = "deserialize_datetime"
+            )]
+            deadline: chrono::DateTime<chrono::Utc>,
+            /// Opaque wait token: compared and echoed here, never interpreted.
+            /// `new_waiting` fills it with a UUID v7 string.
+            handle: String,
+        },
+    }
+);
 
 fn serialize_datetime<S: serde::Serializer>(
     dt: &chrono::DateTime<chrono::Utc>,

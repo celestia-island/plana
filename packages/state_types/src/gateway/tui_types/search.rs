@@ -23,16 +23,20 @@ pub struct SearchHit {
     pub metadata: serde_json::Value,
 }
 
-/// Answer to one semantic-search request: the echoed query, the match total
-/// and the page of hits the caller receives.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SearchResponse {
-    /// The query string this response answers.
-    pub query: String,
-    /// Matches the store counted for the query before the request's `limit` was
-    /// applied, so it can exceed `results.len()`.
-    pub total: u64,
-    /// Hits carried by this response, capped by the request's `limit`
-    /// (10 when the caller omits it).
-    pub results: Vec<SearchHit>,
-}
+yuuka::derive_struct!(
+    #[derive(Serialize, Deserialize)]
+    #[no_default]
+    #[macro_export]
+    /// Answer to one semantic-search request: the echoed query, the match total
+    /// and the page of hits the caller receives.
+    pub SearchResponse {
+        /// The query string this response answers.
+    query: String,
+        /// Matches the store counted for the query before the request's `limit` was
+        /// applied, so it can exceed `results.len()`.
+    total: u64,
+        /// Hits carried by this response, capped by the request's `limit`
+        /// (10 when the caller omits it).
+    results: Vec<SearchHit>,
+    }
+);

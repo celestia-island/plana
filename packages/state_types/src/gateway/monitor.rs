@@ -78,61 +78,69 @@ pub struct MetricsData {
     pub custom_metrics: std::collections::HashMap<String, serde_json::Value>,
 }
 
-/// One cosmos (agent sandbox) container as the control plane sees it, carried
-/// as `Sync.VmSnapshot.container_info`.
-///
-/// It identifies a container and its IPC endpoint only; live state such as
-/// status or resource use travels in `ContainerInfo` and `Sync.ContainerPatch`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CosmosContainerInfo {
-    /// Runtime container id; distinct from `instance_uuid` below, which is the
-    /// per-instance key used for IPC.
-    pub container_id: String,
-    /// Runtime container name (the agent-scoped name the container was created
-    /// with).
-    pub container_name: String,
-    /// Agent kind this container hosts, as a raw string rather than the `Agent`
-    /// enum the rest of this crate uses.
-    pub agent_type: String,
-    /// Per-instance uuid that keys the container IPC socket: the cosmos socket
-    /// helper resolves it to a file under the cosmos socket directory.
-    pub instance_uuid: Uuid,
-    /// Socket the control plane dials for this container, as a filesystem path
-    /// (not a URL); the cosmos socket helper derives it from `instance_uuid`.
-    pub socket_path: String,
-    /// Image reference the sandbox was created from.
-    pub image: String,
-    /// Cosmos branch label of this container; `None` — also the value of a
-    /// missing key — when the container sits on no branch.
-    #[serde(default)]
-    pub branch: Option<String>,
-    /// Instance badge (`AgentBadge`: a root (any non-empty dot-free string —
-    /// historically `demiurge` or a three-digit number) followed by up to
-    /// four `.NNN` sub-segments); `None` when no badge is assigned.
-    #[serde(default)]
-    pub badge: Option<AgentBadge>,
-}
+yuuka::derive_struct!(
+    #[derive(Serialize, Deserialize)]
+    #[no_default]
+    #[macro_export]
+    /// One cosmos (agent sandbox) container as the control plane sees it, carried
+    /// as `Sync.VmSnapshot.container_info`.
+    ///
+    /// It identifies a container and its IPC endpoint only; live state such as
+    /// status or resource use travels in `ContainerInfo` and `Sync.ContainerPatch`.
+    pub CosmosContainerInfo {
+        /// Runtime container id; distinct from `instance_uuid` below, which is the
+        /// per-instance key used for IPC.
+    container_id: String,
+        /// Runtime container name (the agent-scoped name the container was created
+        /// with).
+    container_name: String,
+        /// Agent kind this container hosts, as a raw string rather than the `Agent`
+        /// enum the rest of this crate uses.
+    agent_type: String,
+        /// Per-instance uuid that keys the container IPC socket: the cosmos socket
+        /// helper resolves it to a file under the cosmos socket directory.
+    instance_uuid: Uuid,
+        /// Socket the control plane dials for this container, as a filesystem path
+        /// (not a URL); the cosmos socket helper derives it from `instance_uuid`.
+    socket_path: String,
+        /// Image reference the sandbox was created from.
+    image: String,
+        /// Cosmos branch label of this container; `None` — also the value of a
+        /// missing key — when the container sits on no branch.
+        #[serde(default)]
+    branch: Option<String>,
+        /// Instance badge (`AgentBadge`: a root (any non-empty dot-free string —
+        /// historically `demiurge` or a three-digit number) followed by up to
+        /// four `.NNN` sub-segments); `None` when no badge is assigned.
+        #[serde(default)]
+    badge: Option<AgentBadge>,
+    }
+);
 
-/// One line of a container tool-invocation log, carried as an entry of
-/// `Sync.VmSnapshot.op_log`.
-///
-/// The two previews are already truncated by the producer: they are display
-/// strings, not re-parsable payloads.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CosmosOperationLogEntry {
-    /// When the call happened, formatted by the producer as a string rather than
-    /// a typed timestamp.
-    pub timestamp: String,
-    /// Name of the invoked tool. It is the row's only identifier: the entry
-    /// carries no call id and the previews are not attributable.
-    pub tool_name: String,
-    /// Truncated rendering of the call arguments, for display only.
-    pub params_preview: String,
-    /// Whether the call succeeded. It is the only machine-readable outcome on the
-    /// row; `result_preview` and `error` are free text.
-    pub success: bool,
-    /// Truncated rendering of the result, for display only.
-    pub result_preview: String,
-    /// Error text of a failed call, split into one string per line.
-    pub error: Vec<String>,
-}
+yuuka::derive_struct!(
+    #[derive(Serialize, Deserialize)]
+    #[no_default]
+    #[macro_export]
+    /// One line of a container tool-invocation log, carried as an entry of
+    /// `Sync.VmSnapshot.op_log`.
+    ///
+    /// The two previews are already truncated by the producer: they are display
+    /// strings, not re-parsable payloads.
+    pub CosmosOperationLogEntry {
+        /// When the call happened, formatted by the producer as a string rather than
+        /// a typed timestamp.
+    timestamp: String,
+        /// Name of the invoked tool. It is the row's only identifier: the entry
+        /// carries no call id and the previews are not attributable.
+    tool_name: String,
+        /// Truncated rendering of the call arguments, for display only.
+    params_preview: String,
+        /// Whether the call succeeded. It is the only machine-readable outcome on the
+        /// row; `result_preview` and `error` are free text.
+    success: bool,
+        /// Truncated rendering of the result, for display only.
+    result_preview: String,
+        /// Error text of a failed call, split into one string per line.
+    error: Vec<String>,
+    }
+);

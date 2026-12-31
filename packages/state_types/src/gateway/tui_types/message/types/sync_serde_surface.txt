@@ -3,17 +3,17 @@ Ping
   timestamp: [] u64
 Layer2AgentList
 Layer2AgentListResponse
-  agents: [] Vec<super::super::layer2::Layer2AgentInfo>
+  agents: [] Vec<Layer2AgentInfo>
 Layer2AgentToolTools
   agent_name: [] String
 Layer2AgentToolResponse
   agent_name: [] String
-  tools: [] Vec<super::super::layer2::Layer2ToolInfo>
+  tools: [] Vec<Layer2ToolInfo>
 Layer2AgentSkills
   agent_name: [] String
 Layer2AgentSkillsResponse
   agent_name: [] String
-  skills: [] Vec<super::super::layer2::Layer2SkillInfo>
+  skills: [] Vec<Layer2SkillInfo>
 Layer2AgentToolPrompt
   agent_name: [] String
   tool: [] String
@@ -36,17 +36,17 @@ Layer2AgentSkillPromptResponse
   name: [] String
 PromptRegistryList
 PromptRegistryListResponse
-  items: [] Vec<super::super::prompt_registry::PromptRegistryItem>
+  items: [] Vec<PromptRegistryItem>
 PromptRegistryGet
-  level: [] super::super::prompt_registry::PromptLevel
+  level: [] PromptLevel
   agent_key: [] String
   name: [] String
   lang: [] String
 PromptRegistryGetResponse
-  doc: [] super::super::prompt_registry::PromptRegistryDoc
+  doc: [] PromptRegistryDoc
 CustomAgentList
 CustomAgentListResponse
-  agents: [] Vec<super::super::layer2::CustomAgentInfo>
+  agents: [] Vec<CustomAgentInfo>
 SubscribeCustomAgent
   source: [] String
   repository: [] Option<String>
@@ -54,7 +54,7 @@ SubscribeCustomAgent
 SubscribeCustomAgentResponse
   success: [] bool
   error: [] Option<String>
-  agent: [] Option<super::super::layer2::CustomAgentInfo>
+  agent: [] Option<CustomAgentInfo>
   skills: [] Vec<String>
   permissions: [] Vec<String>
 UnsubscribeCustomAgent
@@ -85,7 +85,7 @@ UserMessage
   content: [] String
   timestamp: [deserialize_with = "deserialize_string_or_number"] String
   language: [default] Option<String>
-  images: [default] Option<Vec<plana_core::LlmImageContent>>
+  images: [default] Option<Vec<LlmImageContent>>
   workspace_id: [default] Option<Uuid>
   conversation_id: [default, skip_serializing_if = "Option::is_none"] Option<Uuid>
   actor: [default, skip_serializing_if = "Option::is_none"] Option<ActorClaims>
@@ -183,14 +183,14 @@ AgentToolCall
   agent_type: [] Agent
   agent_id: [] String
   tool: [] String
-  params: [default] Option<serde_json::Value>
+  params: [default] Option<Value>
   result: [default] Option<String>
   status: [] String
 SwarmCursorProjection
   animation_id: [] String
   seq: [] u64
   stage: [] String
-  frames: [] Vec<serde_json::Value>
+  frames: [] Vec<Value>
   cursors: [] u8
   speed: [] f64
   palette: [] String
@@ -239,9 +239,9 @@ ScepterIdentity
   device_id: [] Uuid
 ListAgents
 AgentListResponse
-  agents: [] Vec<super::super::agent::TuiAgentInfo>
+  agents: [] Vec<TuiAgentInfo>
 AgentUpdate
-  agent: [] super::super::agent::TuiAgentInfo
+  agent: [] TuiAgentInfo
 TaskCreated
   task_id: [] Uuid
   issue_id: [] Uuid
@@ -254,7 +254,7 @@ TaskCreated
   estimated_degrees: [default, skip_serializing_if = "Option::is_none"] Option<i64>
 TaskStatusUpdate
   task_id: [] Uuid
-  status: [] crate::TaskStatus
+  status: [] TaskStatus
   progress: [] u8
   token_usage: [default, skip_serializing_if = "Option::is_none"] Option<(u32, u32)>
   model_name: [default, skip_serializing_if = "Option::is_none"] Option<String>
@@ -297,7 +297,7 @@ ProviderDeleted
   error: [] Option<String>
 ListConfiguredProviders
 ConfiguredProvidersList
-  providers: [] Vec<super::super::provider::ConfiguredProvider>
+  providers: [] Vec<ConfiguredProvider>
 UpdateModelProviderConfig
   provider_name: [] String
   display_name: [] Option<String>
@@ -332,39 +332,39 @@ EndpointValidated
   error: [] Option<String>
 UsagePeriodQuery
   user_id: [] Option<String>
-  period_types: [] Vec<super::super::provider::PeriodType>
+  period_types: [] Vec<PeriodType>
 UsagePeriodResponse
-  data: [] Vec<super::super::provider::UsagePeriodData>
+  data: [] Vec<UsagePeriodData>
 UsagePeriodUpdate
-  data: [] Vec<super::super::provider::UsagePeriodData>
+  data: [] Vec<UsagePeriodData>
 RequestFullSnapshot
 AgentPatch
-  patches: [] Vec<super::super::snapshot::AgentPatch>
+  patches: [] Vec<AgentPatch>
 AgentSnapshot
-  snapshot: [] super::super::snapshot::AgentSnapshot
+  snapshot: [] AgentSnapshot
 RequestGlobalSnapshot
 GlobalSnapshot
-  snapshot: [] super::super::snapshot::GlobalSnapshot
+  snapshot: [] GlobalSnapshot
 ModelsSnapshot
-  models: [] Vec<super::super::snapshot::ModelInfo>
+  models: [] Vec<ModelInfo>
 ProvidersSnapshot
-  providers: [] Vec<super::super::snapshot::ProviderInfo>
+  providers: [] Vec<ProviderInfo>
 ContainerPatch
-  patches: [] Vec<super::super::snapshot::ContainerPatch>
+  patches: [] Vec<ContainerPatch>
 RequestContainerSnapshot
 ContainerSnapshot
-  snapshot: [] super::super::snapshot::ContainerSnapshot
+  snapshot: [] ContainerSnapshot
 TaskPatch
-  patches: [] Vec<super::super::snapshot::TaskPatch>
+  patches: [] Vec<TaskPatch>
 RequestTasksSnapshot
 TasksSnapshot
-  snapshot: [] super::super::snapshot::TasksSnapshot
+  snapshot: [] TasksSnapshot
 RequestVmSnapshot
   agent_type: [] Agent
   agent_id: [] String
 VmSnapshot
   agent_id: [] String
-  globals: [] serde_json::Value
+  globals: [] Value
   container_info: [] Option<CosmosContainerInfo>
   tool_list: [] Vec<String>
   op_log: [] Vec<CosmosOperationLogEntry>
@@ -374,10 +374,10 @@ RetryAgentRequest
 UndoRequest
 GetProvidersFromFs
 ProvidersFromFsResponse
-  providers: [] Vec<super::super::config_fs::ProviderFsInfo>
+  providers: [] Vec<ProviderFsInfo>
 GetModelsFromFs
 ModelsFromFsResponse
-  models: [] Vec<super::super::config_fs::ModelFsInfo>
+  models: [] Vec<ModelFsInfo>
 ReloadProviderConfig
   provider_id: [] String
 ReloadModelConfig
@@ -385,39 +385,39 @@ ReloadModelConfig
   model_id: [] String
 GetUserConfig
 UserConfigResponse
-  config: [] super::super::config_fs::UserInfo
+  config: [] UserInfo
 UpdateUserConfig
-  config: [] super::super::config_fs::UserInfo
+  config: [] UserInfo
 ReloadUserConfig
 ReloadAllAgentConfigs
 ReloadAgentConfig
   agent_name: [] String
 ListKeys
 KeysListResponse
-  keys: [] Vec<super::super::config_fs::KeyInfo>
+  keys: [] Vec<KeyInfo>
 SaveApiKey
   provider: [] String
   api_key: [] String
-  metadata: [] Option<super::super::config_fs::KeyMetadata>
+  metadata: [] Option<KeyMetadata>
 DeleteApiKey
   provider: [] String
 GetApiKeyInfo
   provider: [] String
 ApiKeyInfoResponse
-  info: [] super::super::config_fs::KeyInfo
+  info: [] KeyInfo
 SearchRequest
   query: [] String
   limit: [default = "default_search_limit"] u64
   source: [] Option<String>
   min_score: [default] f64
 SearchResponse
-  response: [] super::super::search::SearchResponse
+  response: [] SearchResponse
 MemoryStoreRequest
   text: [] String
   node_type: [] String
   source_episode_id: [default] Option<String>
   related_node_ids: [default] Option<Vec<String>>
-  properties: [default] Option<std::collections::HashMap<String, String>>
+  properties: [default] Option<HashMap<String, String>>
   scope: [default] Option<String>
 MemoryStoreResponse
   node_id: [] String
@@ -431,7 +431,7 @@ MemoryQueryRequest
 MemoryQueryResponse
   query: [] String
   total: [] usize
-  results: [] Vec<plana_celestia_types::tools::philia::MemoryQueryItem>
+  results: [] Vec<MemoryQueryItem>
 MemoryDeleteRequest
   node_id: [] String
 MemoryDeleteResponse
@@ -448,43 +448,43 @@ RequestOlderMessages
   limit: [default = "default_history_limit"] u64
 MessagesResponse
   conversation_id: [] Uuid
-  page: [] super::super::history::MessagesPage
+  page: [] MessagesPage
 CreateKnowledgeBase
-  request: [] super::super::knowledge_base::CreateKnowledgeBaseRequest
+  request: [] CreateKnowledgeBaseRequest
 CreateKnowledgeBaseResponse
-  response: [] super::super::knowledge_base::CreateKnowledgeBaseResponse
+  response: [] CreateKnowledgeBaseResponse
 AddDocument
-  request: [] super::super::knowledge_base::AddDocumentRequest
+  request: [] AddDocumentRequest
 AddDocumentResponse
-  response: [] super::super::knowledge_base::AddDocumentResponse
+  response: [] AddDocumentResponse
 QueryKnowledgeBase
-  request: [] super::super::knowledge_base::QueryKnowledgeBaseRequest
+  request: [] QueryKnowledgeBaseRequest
 QueryKnowledgeBaseResponse
-  response: [] super::super::knowledge_base::QueryKnowledgeBaseResponse
+  response: [] QueryKnowledgeBaseResponse
 CreateSubscription
-  request: [] super::super::knowledge_base::CreateSubscriptionRequest
+  request: [] CreateSubscriptionRequest
 CreateSubscriptionResponse
-  response: [] super::super::knowledge_base::CreateSubscriptionResponse
+  response: [] CreateSubscriptionResponse
 SyncSubscription
-  request: [] super::super::knowledge_base::SyncSubscriptionRequest
+  request: [] SyncSubscriptionRequest
 SyncSubscriptionResponse
-  response: [] super::super::knowledge_base::SyncSubscriptionResponse
+  response: [] SyncSubscriptionResponse
 DeleteSubscription
   subscription_id: [] Uuid
 DeleteSubscriptionResponse
-  response: [] super::super::knowledge_base::DeleteSubscriptionResponse
+  response: [] DeleteSubscriptionResponse
 GetKnowledgeBase
   knowledge_base_id: [] Uuid
 GetKnowledgeBaseResponse
-  knowledge_base: [] Option<super::super::knowledge_base::KnowledgeBaseInfo>
+  knowledge_base: [] Option<KnowledgeBaseInfo>
 ListKnowledgeBases
-  filters: [] Option<super::super::knowledge_base::KnowledgeBaseFilters>
+  filters: [] Option<KnowledgeBaseFilters>
 ListKnowledgeBasesResponse
-  knowledge_bases: [] Vec<super::super::knowledge_base::KnowledgeBaseInfo>
+  knowledge_bases: [] Vec<KnowledgeBaseInfo>
 DeleteKnowledgeBase
   knowledge_base_id: [] Uuid
 DeleteKnowledgeBaseResponse
-  response: [] super::super::knowledge_base::DeleteKnowledgeBaseResponse
+  response: [] DeleteKnowledgeBaseResponse
 OpenWorkspace
   uri: [] String
   extra_sources: [default, skip_serializing_if = "Option::is_none"] Option<Vec<String>>
@@ -526,19 +526,19 @@ IndustrialDiscoveryPush
   message: [] String
   found_devices: [] u64
   progress_percent: [] u32
-  raw_findings: [default] Option<serde_json::Value>
+  raw_findings: [default] Option<Value>
 DashboardLayoutPush
   layout_id: [] String
-  layout: [] serde_json::Value
+  layout: [] Value
 ViewDataPush
   layout_id: [] String
   widget_id: [] String
-  data: [] serde_json::Value
+  data: [] Value
   full_replace: [default] bool
 ViewInstancePush
   layout_id: [] String
   op: [] String
-  widget: [] serde_json::Value
+  widget: [] Value
 PipelineProgress
   run_id: [] String
   node_id: [] String
@@ -712,7 +712,7 @@ SubscribeContainerLogs
 SubscribeContainerLogsResponse
   ok: [] bool
   error: [] Option<String>
-  entries: [] Vec<super::super::snapshot::LogEntryData>
+  entries: [] Vec<LogEntryData>
 UnsubscribeContainerLogs
   instance_uuid: [] String
 UnsubscribeContainerLogsResponse
@@ -720,19 +720,19 @@ UnsubscribeContainerLogsResponse
   error: [] Option<String>
 ContainerLogEntry
   instance_uuid: [] String
-  entry: [] super::super::snapshot::LogEntryData
+  entry: [] LogEntryData
 SubscribeServerLogs
   tail: [] Option<u32>
 SubscribeServerLogsResponse
   ok: [] bool
   error: [] Option<String>
-  entries: [] Vec<super::super::snapshot::LogEntryData>
+  entries: [] Vec<LogEntryData>
 UnsubscribeServerLogs
 UnsubscribeServerLogsResponse
   ok: [] bool
   error: [] Option<String>
 ServerLogEntry
-  entry: [] super::super::snapshot::LogEntryData
+  entry: [] LogEntryData
 YoloStart
 YoloStartResponse
   ok: [] bool
@@ -751,10 +751,10 @@ YoloStatusResponse
   loop_count: [] u64
   started_at: [] Option<String>
   current_cycle: [] Option<String>
-  tiers: [default] Vec<super::super::yolo::YoloTierStatus>
+  tiers: [default] Vec<YoloTierStatus>
 YoloGetConfig
 YoloConfigResponse
-  tiers: [] Vec<super::super::yolo::YoloTierConfig>
+  tiers: [] Vec<YoloTierConfig>
 YoloUpdateTask
   tier: [] String
   agent: [] String
@@ -809,7 +809,7 @@ ArbiterStatus
   instance_uuid: [] String
 ArbiterStatusResponse
   ok: [] bool
-  status: [] Option<serde_json::Value>
+  status: [] Option<Value>
   error: [] Option<String>
 ArbiterLockdown
   instance_uuid: [] String

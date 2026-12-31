@@ -112,23 +112,27 @@ fn default_true() -> bool {
     true
 }
 
-/// Configuration of one tier: on/off switch, cadence and the tasks it fires.
-/// Sent in `Sync.YoloConfigResponse` and edited by `Sync.YoloUpdateTask`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct YoloTierConfig {
-    /// Tier this configuration block belongs to.
-    pub tier: YoloTaskTier,
-    /// Whether the tier runs; an absent key defaults to `false`, so a tier only
-    /// starts enabled through `with_defaults` or an explicit value.
-    #[serde(default)]
-    pub enabled: bool,
-    /// Tick interval in seconds; an absent key defaults to `0`, which is not
-    /// the tier's own default (see `with_defaults`).
-    #[serde(default)]
-    pub interval_secs: u64,
-    /// Tasks fired by this tier; empty when the payload omits them.
-    pub tasks: Vec<YoloTierTaskConfig>,
-}
+yuuka::derive_struct!(
+    #[derive(Serialize, Deserialize)]
+    #[no_default]
+    #[macro_export]
+    /// Configuration of one tier: on/off switch, cadence and the tasks it fires.
+    /// Sent in `Sync.YoloConfigResponse` and edited by `Sync.YoloUpdateTask`.
+    pub YoloTierConfig {
+        /// Tier this configuration block belongs to.
+    tier: YoloTaskTier,
+        /// Whether the tier runs; an absent key defaults to `false`, so a tier only
+        /// starts enabled through `with_defaults` or an explicit value.
+        #[serde(default)]
+    enabled: bool,
+        /// Tick interval in seconds; an absent key defaults to `0`, which is not
+        /// the tier's own default (see `with_defaults`).
+        #[serde(default)]
+    interval_secs: u64,
+        /// Tasks fired by this tier; empty when the payload omits them.
+    tasks: Vec<YoloTierTaskConfig>,
+    }
+);
 
 impl YoloTierConfig {
     /// Builds a config for `tier` pre-filled with that tier's default enabled
@@ -143,24 +147,28 @@ impl YoloTierConfig {
     }
 }
 
-/// Runtime status of one tier as reported to the UI: schedule bookends plus the
-/// per-task outcome of the latest run.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct YoloTierStatus {
-    /// Tier this status block describes.
-    pub tier: YoloTaskTier,
-    /// Whether the tier is currently running.
-    pub enabled: bool,
-    /// Effective tick interval in seconds.
-    pub interval_secs: u64,
-    /// Timestamp of the last execution; `None` when the tier has never run.
-    pub last_run_at: Option<String>,
-    /// Timestamp of the next scheduled execution; `None` when none is
-    /// scheduled.
-    pub next_run_at: Option<String>,
-    /// Per-task status of this tier.
-    pub tasks: Vec<YoloTaskStatus>,
-}
+yuuka::derive_struct!(
+    #[derive(Serialize, Deserialize)]
+    #[no_default]
+    #[macro_export]
+    /// Runtime status of one tier as reported to the UI: schedule bookends plus the
+    /// per-task outcome of the latest run.
+    pub YoloTierStatus {
+        /// Tier this status block describes.
+    tier: YoloTaskTier,
+        /// Whether the tier is currently running.
+    enabled: bool,
+        /// Effective tick interval in seconds.
+    interval_secs: u64,
+        /// Timestamp of the last execution; `None` when the tier has never run.
+    last_run_at: Option<String>,
+        /// Timestamp of the next scheduled execution; `None` when none is
+        /// scheduled.
+    next_run_at: Option<String>,
+        /// Per-task status of this tier.
+    tasks: Vec<YoloTaskStatus>,
+    }
+);
 
 /// Status of a single task inside a tier, including its most recent result.
 #[derive(Debug, Clone, Serialize, Deserialize)]
