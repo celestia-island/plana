@@ -3,10 +3,11 @@ mod types;
 
 pub use types::{
     ActorClaims, AuthUserInfo, ClientCapability, ClientNodeInfo, FilePayload, FileTarget,
-    FileTreeEntry, HostMetrics, IndustrialAlarmEvent, IndustrialAlarmHistory,
+    FileTargetKind, FileTreeEntry, HostMetrics, IndustrialAlarmEvent, IndustrialAlarmHistory,
     IndustrialAlarmHistoryEntry, IndustrialAlarmLevel, IndustrialAlarmThresholds,
     IndustrialDiscoveryPhase, IndustrialDiscoveryProgress, IndustrialSensorReading,
     IndustrialStationField, IndustrialStationInfo, NoaEvent, PolemosDeviceInfo,
     REPORT_ORIGIN_YOLO_TICK, ReportProvenance, SyncMessage, ThinkingStepEntry, ToolStreamKind,
-    WorkspaceNode, WriteApprovalRequest, WriteApprovalRisk,
+    WorkspaceGitStatus, WorkspaceNode, WorkspaceTokenUsage, WriteApprovalRequest,
+    WriteApprovalRisk,
 };

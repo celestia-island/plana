@@ -20,14 +20,16 @@ separate default= flag records whether the type has a Default impl, so a dropped
 produced by this scan on the hand-written declarations (plana 648476f7) and on the
 converted tree, and the two scans were identical.
 
-In --check mode it additionally checks that every listed type is declared inside a
-yuuka::derive_struct!/derive_enum! call with #[macro_export] (what the downstream
-auto! consumers need).
+In --check mode it additionally checks two contracts the downstream auto! consumers
+need: every listed type is declared inside a yuuka::derive_struct!/derive_enum!
+call with #[macro_export], and every field type that names a converted type does so
+only through a plana_state_sync:: path (bare names, super:: paths and crate:: paths
+are rejected).
 
 Usage:
     python3 scripts/scan_nested_serde_surface.py                  # print the surface
     python3 scripts/scan_nested_serde_surface.py --check          # diff against the fixture
-    python3 scripts/scan_nested_serde_surface.py --root <tree>    # print the surface of another tree
+    python3 scripts/scan_nested_serde_surface.py --root <tree>    # print another tree's surface (the list falls back to this repo's)
 """
 import pathlib
 import re
@@ -44,6 +46,8 @@ PATH_RE = re.compile(r"(?:[A-Za-z_][A-Za-z0-9_]*::)+([A-Za-z_][A-Za-z0-9_]*)")
 
 def load_list(root):
     list_path = root / "packages/state_types/src/gateway/tui_types/nested_types.txt"
+    if not list_path.exists():
+        list_path = REPO / "packages/state_types/src/gateway/tui_types/nested_types.txt"
     by_file = {}
     for line in list_path.read_text(encoding="utf-8").splitlines():
         line = line.split("#", 1)[0].strip()
@@ -80,7 +84,22 @@ def norm_type(ty):
     return PATH_RE.sub(r"\1", ty)
 
 
-def scan_file(path, names):
+def target_path_problems(ty, all_names):
+    """Every mention of a converted type must be reached through plana_state_sync::."""
+    out = []
+    alt = "|".join(re.escape(n) for n in sorted(all_names, key=len, reverse=True))
+    pat = re.compile(r"((?:[A-Za-z_][A-Za-z0-9_]*::)*)(" + alt + r")\b")
+    for m in pat.finditer(ty):
+        if m.start() > 0 and (ty[m.start() - 1].isalnum() or ty[m.start() - 1] == "_"):
+            continue
+        prefix, name = m.group(1), m.group(2)
+        if prefix.startswith("plana_state_sync::"):
+            continue
+        out.append(f"{name} is referenced without the plana_state_sync:: prefix (prefix {prefix!r})")
+    return out
+
+
+def scan_file(path, names, all_names, problems):
     text = path.read_text(encoding="utf-8")
     lines = text.splitlines()
     out = []
@@ -157,12 +176,15 @@ def scan_file(path, names):
             if kind == "struct":
                 fm = re.match(r"^(?:pub\s+)?(\w+)\s*:\s*(.+)$", s)
                 if fm:
+                    problems.extend(f"{path}: {name}.{fm.group(1)}: {p}" for p in target_path_problems(fm.group(2), all_names))
                     fields.append((fm.group(1), norm_type(fm.group(2)), pending))
                     pending = []
                     continue
             else:
                 vm = re.match(r"^([A-Z]\w*)\s*(?:\((.*)\))?\s*,?\s*$", s)
                 if vm:
+                    if vm.group(2):
+                        problems.extend(f"{path}: {name}.{vm.group(1)}: {p}" for p in target_path_problems(vm.group(2), all_names))
                     fields.append((vm.group(1), norm_type(vm.group(2) or "") if vm.group(2) else "", pending))
                     pending = []
                     continue
@@ -173,6 +195,7 @@ def scan_file(path, names):
                     continue
                 fm = re.match(r"^(?:pub\s+)?(\w+)\s*:\s*(.+)$", s)
                 if fm:
+                    problems.extend(f"{path}: {name}.{fm.group(1)}: {p}" for p in target_path_problems(fm.group(2), all_names))
                     fields.append(("  " + fm.group(1), norm_type(fm.group(2)), pending))
                     pending = []
                     continue
@@ -188,18 +211,41 @@ def scan_file(path, names):
             out.append(f"   {f}: {ty} [{' | '.join(sorted(a))}]")
         infos.append((name, is_yuuka, has_macro_export))
         i = j + 1
+    # SyncMessage itself is not in the nested type list; check its field paths too.
+    sm = next((idx for idx, l in enumerate(lines) if l.strip() == "pub enum SyncMessage {"), None)
+    if sm is not None:
+        depth = 0
+        j = sm
+        while j < len(lines):
+            depth += lines[j].count("{") - lines[j].count("}")
+            if depth == 0 and j > sm:
+                break
+            j += 1
+        for k in range(sm + 1, j):
+            s = lines[k].strip()
+            if not s or s.startswith("//") or s.startswith("#["):
+                continue
+            fm = re.match(r"^(?:pub\s+)?(\w+)\s*:\s*(.+?),?$", s)
+            if fm:
+                problems.extend(f"{path}: SyncMessage.{fm.group(1)}: {p}" for p in target_path_problems(fm.group(2), all_names))
     return out, infos
 
 
 def surface(root):
+    listing = load_list(root)
+    all_names = set()
+    for names in listing.values():
+        all_names.update(names)
+    all_names.add("SyncMessage")
     out = []
     infos = []
-    for rel, names in sorted(load_list(root).items()):
+    problems = []
+    for rel, names in sorted(listing.items()):
         out.append(f"## {rel}")
-        lines, info = scan_file(root / rel, names)
+        lines, info = scan_file(root / rel, names, all_names, problems)
         out.extend(lines)
         infos.extend(info)
-    return "\n".join(out) + "\n", infos
+    return "\n".join(out) + "\n", infos, problems
 
 
 def main():
@@ -207,10 +253,10 @@ def main():
     root = REPO
     if "--root" in args:
         root = pathlib.Path(args[args.index("--root") + 1]).resolve()
-    text, infos = surface(root)
+    text, infos, surface_problems = surface(root)
 
     if "--check" in args:
-        problems = []
+        problems = list(surface_problems)
         for name, is_yuuka, has_macro_export in infos:
             if root == REPO:
                 if not is_yuuka:

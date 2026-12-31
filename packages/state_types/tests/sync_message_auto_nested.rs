@@ -9,8 +9,10 @@
 //! expression.
 //!
 //! MUT:sync-auto-nested — removing #[macro_export] from a converted type, or
-//! naming a converted type by a bare name / relative path in a field, breaks
-//! this test.
+//! reverting one of the tested field paths (MessagesResponse.page,
+//! AuthGetUserResponse.user, PromptRegistryDoc.item) to a bare name or a
+//! relative path, breaks this test; the scan's --check contract catches ANY
+//! converted-type field path that is not plana_state_sync::-prefixed.
 
 use uuid::Uuid;
 use yuuka::auto;

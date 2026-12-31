@@ -67,11 +67,12 @@ pub use prompt_registry::{PromptLevel, PromptRegistryDoc, PromptRegistryItem};
 /// Industrial telemetry, alarm, discovery and write-approval types (defined in
 /// `message::types`, re-exported here for the shorter `gateway::` import path).
 pub use message::{
-    FileTarget, FileTreeEntry, HostMetrics, IndustrialAlarmEvent, IndustrialAlarmHistory,
-    IndustrialAlarmHistoryEntry, IndustrialAlarmLevel, IndustrialAlarmThresholds,
-    IndustrialDiscoveryPhase, IndustrialDiscoveryProgress, IndustrialSensorReading,
-    IndustrialStationField, IndustrialStationInfo, ThinkingStepEntry, WorkspaceNode,
-    WriteApprovalRequest, WriteApprovalRisk,
+    FileTarget, FileTargetKind, FileTreeEntry, HostMetrics, IndustrialAlarmEvent,
+    IndustrialAlarmHistory, IndustrialAlarmHistoryEntry, IndustrialAlarmLevel,
+    IndustrialAlarmThresholds, IndustrialDiscoveryPhase, IndustrialDiscoveryProgress,
+    IndustrialSensorReading, IndustrialStationField, IndustrialStationInfo, ThinkingStepEntry,
+    WorkspaceGitStatus, WorkspaceNode, WorkspaceTokenUsage, WriteApprovalRequest,
+    WriteApprovalRisk,
 };
 /// Configured-provider rows, usage-period kinds and usage counters.
 pub use provider::{ConfiguredProvider, PeriodType, UsagePeriodData};
