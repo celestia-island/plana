@@ -13,6 +13,9 @@ name = "plana-celestia-types"
 # constructible struct, so the added field is major-requiring
 # (`constructible_struct_adds_field`).
 # Takes the umbrella ^0.17.
+# 0.16.1 (0.18.0 wave): dependency-only re-ship - yuuka ^0.10 -> ^0.12 with #725 while the
+# version stayed at 0.16.0, so the publish gate would have skipped it; the published copy
+# takes the umbrella through the workspace table (^0.18 as of this wave).
 version = "0.16.1"
 edition = "2021"
 rust-version.workspace = true
