@@ -1,6 +1,9 @@
 [package]
 name = "plana-core"
-version.workspace = true
+# Own line as of the 0.18.0 wave: the yuuka requirement moved to ^0.12 with the
+# nested-message wave (#725) while the version stayed on the workspace line, so the
+# publish gate would have skipped it and left the published copy on yuuka ^0.10.
+version = "0.16.1"
 edition.workspace = true
 rust-version.workspace = true
 publish = true

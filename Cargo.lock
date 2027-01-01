@@ -6709,7 +6709,7 @@ version = "0.16.0"
 
 [[package]]
 name = "plana-celestia-types"
-version = "0.16.0"
+version = "0.16.1"
 dependencies = [
  "anyhow",
  "plana",
@@ -6759,7 +6759,7 @@ dependencies = [
 
 [[package]]
 name = "plana-core"
-version = "0.16.0"
+version = "0.16.1"
 dependencies = [
  "anyhow",
  "async-trait",
