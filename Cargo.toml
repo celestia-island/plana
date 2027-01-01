@@ -70,7 +70,7 @@ plana_prompt = { path = "packages/prompt", version = "^0.16", package = "plana-p
 plana_state_sync = { path = "packages/state_types", version = "^0.18", package = "plana-state-sync" }
 plana_text = { path = "packages/text", version = "^0.16", package = "plana-text" }
 
-plana = { version = "^0.17", path = "packages/plana" }
+plana = { version = "^0.18", path = "packages/plana" }
 # 0.16 carries the optional conversation_id on AgentStreamingChunkParams (T1e).
 plana-celestia-types = { version = "^0.16", path = "packages/celestia-types" }
 
