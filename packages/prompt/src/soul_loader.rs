@@ -75,6 +75,10 @@ impl SoulLoader {
             });
         }
 
+        if !crate::front_matter::validate_safe_stem(agent) {
+            return Err(anyhow!("invalid agent name: {:?}", agent));
+        }
+
         let path = Self::get_soul_path(agent, lang);
 
         if !path.exists() {
@@ -111,6 +115,9 @@ impl SoulLoader {
     }
 
     pub fn load_named_prompt(name: &str) -> Option<String> {
+        if !crate::front_matter::validate_safe_stem(name) {
+            return None;
+        }
         let path = PathBuf::from("res/prompts/system").join(format!("{}.md", name));
         if path.exists() {
             std::fs::read_to_string(&path)
@@ -229,5 +236,30 @@ Some content here."#;
         let path = SoulLoader::get_soul_path("web_automation", "zh-Hans");
         assert_eq!(path, PathBuf::from("res/prompts/soul/web_automation.md"));
         Ok(())
+    }
+
+    #[test]
+    fn test_load_rejects_path_traversal() {
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../secret",
+            "..\\secret",
+            "a/b",
+            "a\\b",
+            "/etc/passwd",
+            "C:foo",
+            "bad\0name",
+        ] {
+            assert!(
+                SoulLoader::load_sync(bad, "en").is_err(),
+                "SoulLoader::load_sync({bad:?}) must fail"
+            );
+            assert!(
+                SoulLoader::load_named_prompt(bad).is_none(),
+                "SoulLoader::load_named_prompt({bad:?}) must return None"
+            );
+        }
     }
 }

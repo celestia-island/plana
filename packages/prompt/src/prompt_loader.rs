@@ -271,6 +271,9 @@ impl PromptLoader {
 
     /// Load Prompt template
     pub async fn load(&self, skill_name: &str) -> Result<PromptTemplate> {
+        if !crate::front_matter::validate_safe_stem(skill_name) {
+            return Err(anyhow!("invalid skill name: {:?}", skill_name));
+        }
         let file_path = self.base_path.join(format!("{}.md", skill_name));
 
         if tokio::fs::metadata(&file_path).await.is_err() {
@@ -325,15 +328,24 @@ impl PromptLoader {
 
     /// Replace Prompt template variables
     pub fn render(&self, template: &str, variables: &HashMap<&str, String>) -> Result<String> {
-        let mut result = template.to_string();
-
-        for (key, value) in variables {
-            let pattern_spaced = format!("{{{{ {} }}}}", key);
-            let pattern_tight = format!("{{{{{}}}}}", key);
-            result = result.replace(&pattern_spaced, value);
-            result = result.replace(&pattern_tight, value);
+        let mut result = String::with_capacity(template.len());
+        let mut rest = template;
+        while let Some(open) = rest.find("{{") {
+            result.push_str(&rest[..open]);
+            let after_open = &rest[open + 2..];
+            let Some(close) = after_open.find("}}") else {
+                result.push_str(&rest[open..]);
+                return Ok(result);
+            };
+            let key = after_open[..close].trim();
+            if let Some(value) = variables.get(key) {
+                result.push_str(value);
+            } else {
+                result.push_str(&rest[open..open + 2 + close + 2]);
+            }
+            rest = &after_open[close + 2..];
         }
-
+        result.push_str(rest);
         Ok(result)
     }
 
@@ -522,14 +534,69 @@ body"#;
         Ok(())
     }
 
-    #[tokio::test]
-    async fn test_render_template() -> Result<()> {
+    #[test]
+    fn test_render_template() -> Result<()> {
         let loader = PromptLoader::new(PathBuf::new());
         let template = "Hello {{name}}, your age is {{age}}";
         let variables = HashMap::from([("name", "Alice".to_string()), ("age", "30".to_string())]);
 
         let result = loader.render(template, &variables)?;
         assert_eq!(result, "Hello Alice, your age is 30");
+
+        // Substituted values must never be re-expanded as template placeholders,
+        // and unknown / unclosed braces stay verbatim.
+        let chained = HashMap::from([
+            ("first", "{{second}}".to_string()),
+            ("second", "EXPANDED".to_string()),
+        ]);
+        assert_eq!(
+            loader.render(
+                "A={{first}} B={{ second }} C={{missing}} D={{unclosed",
+                &chained
+            )?,
+            "A={{second}} B=EXPANDED C={{missing}} D={{unclosed"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn load_rejects_path_traversal_and_loads_valid_prompt() -> Result<()> {
+        let parent =
+            std::env::temp_dir().join(format!("plana-prompt-loader-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&parent);
+        let base = parent.join("prompts");
+        std::fs::create_dir_all(&base)?;
+        std::fs::write(
+            parent.join("secret.md"),
+            "+++\nname = \"secret\"\n+++\nleaked",
+        )?;
+        std::fs::write(
+            base.join("hello.md"),
+            "+++\nname = \"hello\"\ndescription = \"ok\"\nagent = \"A\"\n+++\nbody",
+        )?;
+
+        let loader = PromptLoader::new(&base);
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../secret",
+            "..\\secret",
+            "sub/name",
+            "sub\\name",
+            "/etc/passwd",
+            "C:foo",
+            "bad\0name",
+        ] {
+            let err = loader.load(bad).await;
+            assert!(err.is_err(), "traversal skill name {bad:?} must fail");
+        }
+
+        let loaded = loader.load("hello").await?;
+        assert_eq!(loaded.metadata.name, "hello");
+        assert_eq!(loaded.template, "body");
+
+        let _ = std::fs::remove_dir_all(&parent);
         Ok(())
     }
 }
