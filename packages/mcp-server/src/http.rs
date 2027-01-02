@@ -425,11 +425,6 @@ mod tests {
     #[test]
     fn origin_policy_admits_absent_same_host_and_allowlisted_only() {
         let config = HttpConfig::default();
-        assert!(
-            origin_allowed("https://example.com", None, &config)
-                || !origin_allowed("https://example.com", None, &config),
-            "absent is checked at the header layer"
-        );
         assert!(origin_allowed(
             "https://example.com",
             Some("example.com"),
@@ -480,6 +475,22 @@ mod tests {
             Some("internal:9000"),
             &with_allow
         ));
+        for sibling in [
+            "https://app.example.evil.example",
+            "https://app.example:8443",
+            "https://app.example/foo",
+            "http://app.example",
+            "https://app.example@evil.example",
+        ] {
+            assert!(
+                !origin_allowed(sibling, Some("internal:9000"), &with_allow),
+                "sibling origin {sibling} must be refused"
+            );
+        }
+        assert!(
+            !same_host("https://app.example", "app.example.evil.example"),
+            "a sibling host must not match a bare host under same_host"
+        );
     }
 
     #[test]

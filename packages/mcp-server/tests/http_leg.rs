@@ -371,14 +371,17 @@ async fn absent_and_same_host_origins_are_admitted() {
 }
 
 /// A present `Origin` that is not this host and not allow-listed is refused
-/// with `403`: another site, the same host on another port, and `null`.
+/// with `403`: another site, sibling hosts, the same host on another port,
+/// and `null`.
 /// MUT:origin-policy
 #[tokio::test]
 async fn foreign_port_and_null_origins_are_forbidden() {
     let url = spawn(open()).await;
+    let host = origin_of(&url).strip_prefix("http://").unwrap().to_owned();
     for origin in [
         "http://evil.example".to_owned(),
         "http://127.0.0.1:1".to_owned(),
+        format!("http://{host}.evil.example"),
         "null".to_owned(),
     ] {
         let response = client()
@@ -394,30 +397,47 @@ async fn foreign_port_and_null_origins_are_forbidden() {
 }
 
 /// An explicitly allow-listed origin is admitted even when the `Host` names
-/// an internal address; another origin stays forbidden.
+/// an internal address; another origin or a prefix-extension sibling stays
+/// forbidden.
 /// MUT:origin-policy
 #[tokio::test]
 async fn an_allowlisted_origin_is_admitted() {
-    let leg = HttpLeg::new(server(), open()).allow_origin("https://app.example");
+    let leg = HttpLeg::new(server(), open())
+        .allow_origin("https://app.example.com")
+        .allow_origin("http://127.0.0.1:9000");
     let url = spawn_leg(leg).await;
-    let allowed = client()
-        .post(&url)
-        .bearer_auth(TOKEN)
-        .header("origin", "https://app.example")
-        .json(&request(1, "ping", json!({})))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(allowed.status(), StatusCode::OK);
-    let other = client()
-        .post(&url)
-        .bearer_auth(TOKEN)
-        .header("origin", "https://other.example")
-        .json(&request(1, "ping", json!({})))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(other.status(), StatusCode::FORBIDDEN);
+    for origin in ["https://app.example.com", "http://127.0.0.1:9000"] {
+        let allowed = client()
+            .post(&url)
+            .bearer_auth(TOKEN)
+            .header("origin", origin)
+            .json(&request(1, "ping", json!({})))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(allowed.status(), StatusCode::OK, "origin {origin}");
+    }
+    for origin in [
+        "https://other.example",
+        "https://app.example.com.evil.example",
+        "https://app.example.co",
+        "https://app.example.com:8443",
+        "https://app.example.com/path",
+        "http://app.example.com",
+        "https://app.example.com@evil.example",
+        "http://127.0.0.1:9000.evil.example",
+        "http://127.0.0.1:90001",
+    ] {
+        let refused = client()
+            .post(&url)
+            .bearer_auth(TOKEN)
+            .header("origin", origin)
+            .json(&request(2, "ping", json!({})))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "origin {origin}");
+    }
 }
 
 /// A body over the configured cap answers `413`; a body within it is served.
