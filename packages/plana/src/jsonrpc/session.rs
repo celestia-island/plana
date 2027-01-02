@@ -19,7 +19,7 @@
 //! reconnect use that shape — and logs a warning so a hijack attempt is
 //! at least visible in the trace.
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use axum::{
@@ -58,19 +58,66 @@ const MAX_SESSIONS: usize = 1_000;
 /// fails for real once the queue is full.
 type SessionSender = tokio::sync::mpsc::Sender<String>;
 
+#[derive(Default)]
+struct SessionStore {
+    sessions: HashMap<SessionId, SessionSender>,
+    /// Insertion order of live session ids — FIFO eviction at [`MAX_SESSIONS`].
+    insertion_order: VecDeque<SessionId>,
+}
+
+impl SessionStore {
+    fn lock_unpoisoned(mutex: &Mutex<Self>) -> MutexGuard<'_, Self> {
+        mutex.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn forget_order(&mut self, session_id: &str) {
+        self.insertion_order.retain(|id| id != session_id);
+    }
+
+    fn evict_if_full(&mut self) {
+        while self.sessions.len() >= MAX_SESSIONS {
+            match self.insertion_order.pop_front() {
+                Some(oldest) => {
+                    self.sessions.remove(&oldest);
+                }
+                None => break,
+            }
+        }
+    }
+
+    fn insert_or_remount(&mut self, session_id: &str, tx: SessionSender) -> bool {
+        if self.sessions.contains_key(session_id) {
+            // Audit R1-JR-1: the session id is a bearer credential; a
+            // mount over a LIVE id is either a reconnect or a hijack —
+            // the trace should say which happened and when.
+            tracing::warn!(
+                target: "plana_jsonrpc::session",
+                session = %session_id,
+                "SSE mount replaced a live session sender (reconnect or takeover)"
+            );
+            self.sessions.insert(session_id.to_string(), tx);
+            // A remounted id replaces its stale order entry first (audit R1
+            // follow-up: duplicate pushes would grow the queue per reconnect).
+            self.forget_order(session_id);
+            self.insertion_order.push_back(session_id.to_string());
+            return true;
+        }
+        self.evict_if_full();
+        self.sessions.insert(session_id.to_string(), tx);
+        self.insertion_order.push_back(session_id.to_string());
+        false
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct SessionManager {
-    sessions: Arc<Mutex<HashMap<SessionId, SessionSender>>>,
-    /// Insertion order of live session ids — FIFO eviction at
-    /// [`MAX_SESSIONS`].
-    insertion_order: Arc<Mutex<VecDeque<SessionId>>>,
+    store: Arc<Mutex<SessionStore>>,
 }
 
 impl SessionManager {
     pub fn new() -> Self {
         Self {
-            sessions: Arc::new(Mutex::new(HashMap::new())),
-            insertion_order: Arc::new(Mutex::new(VecDeque::new())),
+            store: Arc::new(Mutex::new(SessionStore::default())),
         }
     }
 
@@ -83,20 +130,10 @@ impl SessionManager {
     /// an unbounded-memory lever).
     pub fn create_id(&self) -> SessionId {
         let id = Uuid::new_v4().to_string();
-        let mut guard = self.sessions.lock().unwrap();
-        if guard.len() >= MAX_SESSIONS {
-            let mut order = self.insertion_order.lock().unwrap();
-            while guard.len() >= MAX_SESSIONS {
-                match order.pop_front() {
-                    Some(oldest) => {
-                        guard.remove(&oldest);
-                    }
-                    None => break,
-                }
-            }
-        }
-        self.insertion_order.lock().unwrap().push_back(id.clone());
-        guard.insert(
+        let mut store = SessionStore::lock_unpoisoned(&self.store);
+        store.evict_if_full();
+        store.insertion_order.push_back(id.clone());
+        store.sessions.insert(
             id.clone(),
             tokio::sync::mpsc::channel(SESSION_QUEUE_CAPACITY).0,
         );
@@ -111,12 +148,12 @@ impl SessionManager {
     ///   likewise reclaimed — bounded memory beats buffering a wedged
     ///   client forever, and the client's EventSource reconnects fresh.
     pub fn send(&self, session_id: &str, msg: &str) -> bool {
-        let mut guard = self.sessions.lock().unwrap();
-        if let Some(tx) = guard.get(session_id) {
+        let mut store = SessionStore::lock_unpoisoned(&self.store);
+        if let Some(tx) = store.sessions.get(session_id) {
             let ok = tx.try_send(msg.to_string()).is_ok();
             if !ok {
-                guard.remove(session_id);
-                self.forget_order(session_id);
+                store.sessions.remove(session_id);
+                store.forget_order(session_id);
             }
             ok
         } else {
@@ -124,23 +161,18 @@ impl SessionManager {
         }
     }
 
-    /// Drop a session id from the FIFO order (all removal paths).
-    fn forget_order(&self, session_id: &str) {
-        self.insertion_order
-            .lock()
-            .unwrap()
-            .retain(|id| id != session_id);
-    }
-
     /// Explicitly drop a session entry (callers that know a session is
     /// finished). Idempotent.
     pub fn close(&self, session_id: &str) {
-        self.sessions.lock().unwrap().remove(session_id);
-        self.forget_order(session_id);
+        let mut store = SessionStore::lock_unpoisoned(&self.store);
+        store.sessions.remove(session_id);
+        store.forget_order(session_id);
     }
 
     pub fn exists(&self, session_id: &str) -> bool {
-        self.sessions.lock().unwrap().contains_key(session_id)
+        SessionStore::lock_unpoisoned(&self.store)
+            .sessions
+            .contains_key(session_id)
     }
 }
 
@@ -193,25 +225,8 @@ fn mount_session(
 ) -> (tokio::sync::mpsc::Receiver<String>, SessionJanitor) {
     let (tx, rx) = tokio::sync::mpsc::channel(SESSION_QUEUE_CAPACITY);
     {
-        let mut guard = sessions.sessions.lock().unwrap();
-        if guard.insert(session_id.to_string(), tx.clone()).is_some() {
-            // Audit R1-JR-1: the session id is a bearer credential; a
-            // mount over a LIVE id is either a reconnect or a hijack —
-            // the trace should say which happened and when.
-            tracing::warn!(
-                target: "plana_jsonrpc::session",
-                session = %session_id,
-                "SSE mount replaced a live session sender (reconnect or takeover)"
-            );
-        }
-        // Track insertion order for the FIFO ceiling on live sessions.
-        // A remounted id replaces its stale order entry first (audit R1
-        // follow-up: duplicate pushes would grow the queue per reconnect).
-        {
-            let mut order = sessions.insertion_order.lock().unwrap();
-            order.retain(|id| id != session_id);
-            order.push_back(session_id.to_string());
-        }
+        let mut store = SessionStore::lock_unpoisoned(&sessions.store);
+        store.insert_or_remount(session_id, tx.clone());
     }
     // END-OF-STREAM RECLAMATION (round-9's V9-3): the send-failure
     // path (round-8) only reclaims when something pushes NEXT; a
@@ -226,8 +241,7 @@ fn mount_session(
     // mount (the old shape left the EventSource open with events silently
     // black-holed after every reconnect race).
     let janitor = SessionJanitor {
-        sessions: std::sync::Arc::clone(&sessions.sessions),
-        insertion_order: std::sync::Arc::clone(&sessions.insertion_order),
+        store: Arc::clone(&sessions.store),
         session_id: session_id.to_string(),
         own_tx: tx,
     };
@@ -302,8 +316,7 @@ fn heartbeat_payload() -> String {
 /// Closes a session entry when dropped — the end-of-stream reclamation
 /// for the SSE subscription path.
 struct SessionJanitor {
-    sessions: std::sync::Arc<std::sync::Mutex<HashMap<SessionId, SessionSender>>>,
-    insertion_order: std::sync::Arc<std::sync::Mutex<VecDeque<SessionId>>>,
+    store: Arc<Mutex<SessionStore>>,
     session_id: String,
     /// The sender THIS mount registered — the drop guard compares it
     /// against the map (same_receiver) so a reconnected mount's fresh
@@ -313,20 +326,17 @@ struct SessionJanitor {
 
 impl Drop for SessionJanitor {
     fn drop(&mut self) {
-        let mut guard = self.sessions.lock().unwrap();
-        if let Some(current) = guard.get(&self.session_id) {
+        let mut store = SessionStore::lock_unpoisoned(&self.store);
+        if let Some(current) = store.sessions.get(&self.session_id) {
             // tokio senders expose channel identity via `same_channel`
             // (the futures counterpart was `same_receiver`).
             if current.same_channel(&self.own_tx) {
-                guard.remove(&self.session_id);
+                store.sessions.remove(&self.session_id);
                 // Audit R1 follow-up (must-fix): the FIFO order queue is
                 // part of the manager's state — a zombie id here would be
                 // the same unbounded growth JR-1 set out to kill, just
                 // moved into the helper structure.
-                self.insertion_order
-                    .lock()
-                    .unwrap()
-                    .retain(|id| id != &self.session_id);
+                store.forget_order(&self.session_id);
             }
         }
     }
@@ -374,7 +384,9 @@ mod reclamation_tests {
         let sid = mgr.create_id();
         // Attach a live receiver the way the SSE handler does.
         let (tx, rx) = tokio::sync::mpsc::channel(16);
-        mgr.sessions.lock().unwrap().insert(sid.clone(), tx);
+        SessionStore::lock_unpoisoned(&mgr.store)
+            .sessions
+            .insert(sid.clone(), tx);
         assert!(mgr.send(&sid, "hello"));
         assert!(mgr.exists(&sid), "live sessions stay");
         use futures::StreamExt;
@@ -432,9 +444,8 @@ mod reconnect_race_tests {
         // (dedupe) rather than appending — without the dedupe this count
         // is 2 and the queue grows once per reconnect.
         assert_eq!(
-            mgr.insertion_order
-                .lock()
-                .unwrap()
+            SessionStore::lock_unpoisoned(&mgr.store)
+                .insertion_order
                 .iter()
                 .filter(|id| *id == &sid)
                 .count(),
@@ -461,7 +472,9 @@ mod reconnect_race_tests {
         let sid = mgr.create_id();
         // Mount a sender whose receiver nobody drains.
         let (tx, _rx) = tokio::sync::mpsc::channel::<String>(2);
-        mgr.sessions.lock().unwrap().insert(sid.clone(), tx);
+        SessionStore::lock_unpoisoned(&mgr.store)
+            .sessions
+            .insert(sid.clone(), tx);
         // Two sends fill the queue; the third finds it full.
         assert!(mgr.send(&sid, "1"));
         assert!(mgr.send(&sid, "2"));
@@ -483,7 +496,7 @@ mod reconnect_race_tests {
             let _ = mgr.create_id();
         }
         assert!(
-            mgr.sessions.lock().unwrap().len() <= MAX_SESSIONS,
+            SessionStore::lock_unpoisoned(&mgr.store).sessions.len() <= MAX_SESSIONS,
             "the map must stay at or under the ceiling"
         );
         assert!(
@@ -492,6 +505,13 @@ mod reconnect_race_tests {
         );
         let newest = mgr.create_id();
         assert!(mgr.exists(&newest), "the newest session must survive");
+        assert!(
+            SessionStore::lock_unpoisoned(&mgr.store)
+                .insertion_order
+                .len()
+                <= MAX_SESSIONS,
+            "the FIFO order queue must stay bounded at or under the ceiling"
+        );
     }
 
     /// Audit R1 follow-up (must-fix): the FIFO order queue is manager
@@ -506,9 +526,57 @@ mod reconnect_race_tests {
         drop(sse);
         assert!(!mgr.exists(&sid), "map entry reclaimed");
         assert!(
-            mgr.insertion_order.lock().unwrap().is_empty(),
+            SessionStore::lock_unpoisoned(&mgr.store)
+                .insertion_order
+                .is_empty(),
             "the order queue must not hold zombie ids"
         );
+    }
+
+    /// Mounting fresh session IDs directly via SSE must enforce MAX_SESSIONS
+    /// just like create_id(), keeping both the session map and FIFO queue bounded.
+    #[tokio::test]
+    async fn direct_sse_mounts_stay_bounded_by_max_sessions() {
+        let mgr = SessionManager::default();
+        let mut streams = Vec::with_capacity(MAX_SESSIONS + 5);
+        let mut ids = Vec::with_capacity(MAX_SESSIONS + 5);
+        for i in 0..(MAX_SESSIONS + 5) {
+            let sid = format!("direct-mount-{i}");
+            ids.push(sid.clone());
+            streams.push(sse_events_handler_impl(mgr.clone(), sid).await);
+        }
+        let store = SessionStore::lock_unpoisoned(&mgr.store);
+        assert_eq!(store.sessions.len(), MAX_SESSIONS);
+        assert_eq!(store.insertion_order.len(), MAX_SESSIONS);
+        drop(store);
+        assert!(!mgr.exists(&ids[0]), "oldest direct mount must be evicted");
+        assert!(
+            mgr.exists(&ids[MAX_SESSIONS + 4]),
+            "newest direct mount survives"
+        );
+        drop(streams);
+        assert!(
+            SessionStore::lock_unpoisoned(&mgr.store)
+                .insertion_order
+                .is_empty(),
+            "dropping all mounted streams leaves no FIFO entries"
+        );
+    }
+
+    /// A poisoned mutex must not crash subsequent session operations.
+    #[test]
+    fn mutex_poison_does_not_panic_session_operations() {
+        let mgr = SessionManager::new();
+        let store_clone = Arc::clone(&mgr.store);
+        let _ = std::thread::spawn(move || {
+            let _guard = store_clone.lock().unwrap();
+            panic!("intentional poison");
+        })
+        .join();
+        let sid = mgr.create_id();
+        assert!(mgr.exists(&sid));
+        mgr.close(&sid);
+        assert!(!mgr.exists(&sid));
     }
 }
 
@@ -550,12 +618,13 @@ mod heartbeat_tests {
         let sid = mgr.create_id();
         let (tx, rx) = tokio::sync::mpsc::channel(8);
         let janitor = SessionJanitor {
-            sessions: std::sync::Arc::clone(&mgr.sessions),
-            insertion_order: std::sync::Arc::clone(&mgr.insertion_order),
+            store: Arc::clone(&mgr.store),
             session_id: sid.clone(),
             own_tx: tx.clone(),
         };
-        mgr.sessions.lock().unwrap().insert(sid.clone(), tx);
+        SessionStore::lock_unpoisoned(&mgr.store)
+            .sessions
+            .insert(sid.clone(), tx);
         let stream = sse_event_stream(rx, janitor, Duration::from_millis(20));
         tokio::pin!(stream);
         // No pushes at all: connected + immediately-ticking heartbeats must
@@ -599,32 +668,28 @@ mod heartbeat_tests {
     async fn pushed_frames_still_flow_alongside_heartbeats() {
         let mgr = SessionManager::default();
         let sid = mgr.create_id();
-        let (tx, rx) = tokio::sync::mpsc::channel(8);
-        let janitor = SessionJanitor {
-            sessions: std::sync::Arc::clone(&mgr.sessions),
-            insertion_order: std::sync::Arc::clone(&mgr.insertion_order),
-            session_id: sid.clone(),
-            own_tx: tx.clone(),
-        };
-        mgr.sessions.lock().unwrap().insert(sid.clone(), tx.clone());
+        let (rx, janitor) = mount_session(&mgr, &sid);
         let stream = sse_event_stream(rx, janitor, Duration::from_millis(50));
         tokio::pin!(stream);
-        tx.send("pushed-notification".to_string()).await.unwrap();
-        // Whatever mix of connected/heartbeat/pushed frames comes first, the
-        // stream must stay healthy and deliver frames; the push queue being
-        // drained is observable via try_recv on a fresh clone — here we
-        // assert frames keep arriving and the sender's buffer is consumed.
-        let first = tokio::time::timeout(Duration::from_secs(2), stream.next())
-            .await
-            .expect("a frame arrives within 2s");
-        assert!(matches!(first, Some(Ok(_))));
-        tokio::time::timeout(Duration::from_secs(2), tx.send("second".to_string()))
-            .await
-            .unwrap()
-            .unwrap();
-        let second = tokio::time::timeout(Duration::from_secs(2), stream.next())
-            .await
-            .expect("another frame within 2s");
-        assert!(matches!(second, Some(Ok(_))));
+        assert!(mgr.send(&sid, "pushed-notification-1"));
+        assert!(mgr.send(&sid, "pushed-notification-2"));
+
+        let mut seen = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while seen.len() < 2 {
+            let frame = tokio::time::timeout_at(deadline, stream.next())
+                .await
+                .expect("frame arrives within 2s")
+                .expect("stream stays open")
+                .expect("infallible SSE event");
+            let text = format!("{frame:?}");
+            if text.contains("pushed-notification-1") {
+                seen.push("pushed-notification-1");
+            } else if text.contains("pushed-notification-2") {
+                seen.push("pushed-notification-2");
+            }
+        }
+        assert!(seen.contains(&"pushed-notification-1"));
+        assert!(seen.contains(&"pushed-notification-2"));
     }
 }
