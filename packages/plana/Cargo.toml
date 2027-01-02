@@ -16,7 +16,7 @@ name = "plana"
 # 0.18.0 is the opt-in socket ACL wave (#722, additive alone: the unix_socket::acl
 # module) carrying the SyncMethod variant InjectSecret (#724) - the variant is the
 # minor driver on the 0.x line, as 0.17.0 above.
-version = "0.18.0"
+version = "0.19.0"
 edition = "2021"
 rust-version.workspace = true
 authors.workspace = true

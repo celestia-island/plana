@@ -7,7 +7,7 @@ pub mod tui_socket;
 
 pub use acl::{
     bind_interprocess_tokio_with, bind_interprocess_with, BindOptions, PeerIdentity,
-    PeerIdentityExt,
+    PeerIdentityExt, SharedModes, SharedModesError, DEFAULT_SOCKET_MODE, PRIVATE_DIR_MODE,
 };
 pub use cosmos_socket::{
     cosmos_bridge_socket_path, cosmos_socket_dir, cosmos_socket_path, COSMOS_BRIDGE_SOCKET,
